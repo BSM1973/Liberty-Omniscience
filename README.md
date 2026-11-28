@@ -1,4 +1,4 @@
-# Liberty Omniscience — v0.7.9 COSMOS PRE-COMMERCIAL QUALITY CONTROL
+# Liberty Omniscience — v0.8.0 DARK COSMOS REBORN — interface development
 
 Four layers, 20 oscillators, 32 voices, 370 factory presets, 100 native effects in 40 slots and 300 FX profiles. AU/VST3 Apple Silicon and VST3 Windows x64.
 
@@ -8,3 +8,6 @@ Four layers, 20 oscillators, 32 voices, 370 factory presets, 100 native effects 
 - [Roadmap](docs/ROADMAP.md)
 
 Native packaging is performed by the established Liberty Release Center in BSM1973/Liberty-ECHO-86. Manual listening and host validation remain required before commercial delivery.
+
+## UI reset
+Original Studio front end, permanent preset browser, Main and layer A–D views, four visible FX modules with access to all 40 slots. Existing expert editors retained. ARP, multitimbral multi/parts, licensed multisample library and bespoke effect panels remain unfinished; no fake controls. Pre-commercial v0.7.9 documentation is retained as historical reference, not a release claim for v0.8.0.

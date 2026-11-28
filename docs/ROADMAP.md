@@ -224,3 +224,7 @@ Follow-up: correct routing parameter QA to fxroute5, accumulate sample peaks bef
 ## v0.7.9 — COSMOS PRE-COMMERCIAL QUALITY CONTROL
 
 No DSP changes. Version and interface footer updated; bilingual user guides, documented measured baseline, explicit reference-signal coverage/peak/endurance gates and Release Center handoff. See QC-v0.7.9.md. Manual listening, physical 13-inch and real DAW checks remain open.
+
+
+## v0.8.0 DARK COSMOS REBORN
+UI reset, commercial qualification paused. Dedicated native StudioShell: permanent searchable library and categories, MAIN 4 layer strips, integrated A–D with real oscillator, LFO, filter and ADSR controls, FX rack of four visible modules and two banks per layer/master. APVTS IDs and DSP preserved. Legacy advanced panels accessible, original vector artwork. New native screenshots and overlap checks across widths. No fabricated ARP or Multi UI; these require actual DSP and state development. No launch of new commercial signing workflow for v0.8.0.
