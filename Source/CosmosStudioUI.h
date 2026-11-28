@@ -12,7 +12,7 @@ class StudioShell final : public juce::Component, private juce::ListBoxModel {
  juce::TextButton previous{"<"},next{">"},expert{"ÉDITION AVANCÉE"};
  std::array<juce::TextButton,7> nav;
  juce::Slider master;
- std::unique_ptr<SA> masterAtt;
+ std::unique_ptr<SA> masterAtt;std::array<juce::Slider,4> footerGain;std::array<std::unique_ptr<SA>,4> footerAtt;std::array<juce::TextButton,4> footerLayer;
  std::vector<int> visible;bool selecting=false;int shownProgram=-1,page=0,layer=0,osc=0,lfo=0,rack=4,bank=0;
  struct Strip {
   juce::ToggleButton active{"Actif"};juce::TextButton edit;
@@ -56,7 +56,7 @@ class StudioShell final : public juce::Component, private juce::ListBoxModel {
   add(parent,s);
  }
  static void button(juce::Component& parent,juce::TextButton& b,juce::String text,std::function<void()> action){
-  b.setButtonText(text);b.onClick=std::move(action);add(parent,b);
+  b.setButtonText(text);b.setColour(juce::TextButton::buttonColourId,juce::Colour(0xff303744));b.setColour(juce::TextButton::buttonOnColourId,juce::Colour(0xff187f9c));b.setColour(juce::TextButton::textColourOnId,juce::Colours::white);b.onClick=std::move(action);add(parent,b);
  }
  static void box(juce::Component& parent,juce::ComboBox& b,const juce::StringArray& names){b.addItemList(names,1);add(parent,b);}
  static void frame(juce::Graphics& g,juce::Rectangle<float> r,juce::String title,juce::Colour colour=card()){
@@ -152,7 +152,7 @@ class StudioShell final : public juce::Component, private juce::ListBoxModel {
    frame(g,{280.f,float(y),908.f,102.f},{},colour);
    g.setGradientFill(juce::ColourGradient(juce::Colour(0xffb2b7c2),280.f,float(y),juce::Colour(0xff515966),280.f,float(y+102),false));g.fillRoundedRectangle(287.f,float(y+6),42.f,90.f,4.f);
    textAt(g,juce::String(slot+1),289,y+33,38,30,20.f,juce::Colour(0xff171b23));
-   const char* k[]={"MIX","A","B","SORTIE"};for(int m=0;m<4;++m)textAt(g,k[m],629+94*m,y+7,91,16);
+   juce::String a="A",b="B";if(type>=79){a=juce::String::fromUTF8(cosmos::creativeA[type-79]);b=juce::String::fromUTF8(cosmos::creativeB[type-79]);}juce::String k[]={"MIX",a,b,"SORTIE"};for(int m=0;m<4;++m)textAt(g,k[m],629+94*m,y+7,91,16);
   }
  }
 public:
@@ -172,6 +172,7 @@ public:
   knob(*this,master);masterAtt=std::make_unique<SA>(p.state,"master",master);
   const char* titles[]={"NEXUS","MAIN","A","B","C","D","FX"};
   for(int j=0;j<7;++j)button(*this,nav[j],titles[j],[this,j]{if(j==0){if(openAdvanced)openAdvanced(7,layer,0);}else if(j==1)showPage(0);else if(j==6)showPage(2);else{layer=j-2;osc=0;bindLayer();showPage(1);}});
+  for(int k=0;k<4;++k){footerGain[k].setSliderStyle(juce::Slider::LinearHorizontal);footerGain[k].setTextBoxStyle(juce::Slider::NoTextBox,false,0,0);footerGain[k].setTooltip("Niveau de la couche "+letter(k));addAndMakeVisible(footerGain[k]);footerAtt[k]=std::make_unique<SA>(p.state,id(k,"gain"),footerGain[k]);button(*this,footerLayer[k],letter(k),[this,k]{layer=k;osc=0;bindLayer();showPage(1);});}
   for(int k=0;k<4;++k){auto& s=strips[k];add(mainPage,s.active);s.enable=std::make_unique<BA>(p.state,id(k,"enabled"),s.active);button(mainPage,s.edit,"ÉDITER "+letter(k),[this,k]{layer=k;osc=0;bindLayer();showPage(1);});
    const char* sk[]={"gain","pan","cutoff","attack","release"};for(int j=0;j<5;++j){knob(mainPage,s.value[j],j==0);s.att[j]=std::make_unique<SA>(p.state,id(k,sk[j]),s.value[j]);}
   }
@@ -225,12 +226,13 @@ public:
   textAt(g,"MASTER",1096,11,88,17,11.f);
   if(page==0)paintMain(g);else if(page==1){textAt(g,"COUCHE "+letter(layer)+"   /   SYNTHÈSE HYBRIDE",280,164,896,28,18.f,accent());paintLayer(g);}else paintRack(g);
   g.setColour(juce::Colour(0xff282e45));g.fillRoundedRectangle(272,695,924,57,4);
-  textAt(g,"DARK COSMOS REBORN   •   4 COUCHES   /   20 OSCILLATEURS   /   100 FX",288,705,892,34,13.f,juce::Colour(0xffa8b6d0));
+  textAt(g,"MIXAGE DES COUCHES",280,697,900,17,11.f,juce::Colour(0xffa8b6d0));
  }
  void resized()override{
   library.setBounds(14,67,240,30);category.setBounds(14,119,240,30);query.setBounds(14,157,240,30);list.setBounds(14,316,240,383);previous.setBounds(14,709,116,32);next.setBounds(138,709,116,32);
   patchName.setBounds(510,87,531,29);master.setBounds(1106,28,76,77);expert.setBounds(1060,118,124,29);
   for(int j=0;j<7;++j)nav[j].setBounds(280+j*110,118,105,29);
+  for(int j=0;j<4;++j){footerLayer[j].setBounds(287+224*j,719,38,25);footerGain[j].setBounds(331+224*j,719,169,25);}
   for(auto* c:{&mainPage,&layerPage,&rackPage})c->setBounds(0,0,1200,760);
   // Page containers must not intercept the persistent header/browser.
   for(auto* c:{&mainPage,&layerPage,&rackPage})c->setInterceptsMouseClicks(false,true);
@@ -260,7 +262,8 @@ public:
   bool ok=true;for(int i=0;i<6;++i){if(i==0)showPage(0);else if(i==5){rack=4;bank=0;bindRack();showPage(2);}else{layer=i-1;osc=0;bindLayer();showPage(1);}
    auto* panel=page==0?&mainPage:page==1?&layerPage:&rackPage;
    for(int j=0;j<panel->getNumChildComponents();++j){auto* a=panel->getChildComponent(j);if(!a->isVisible())continue;ok&=panel->getLocalBounds().contains(a->getBounds());for(int k=j+1;k<panel->getNumChildComponents();++k){auto* b=panel->getChildComponent(k);if(b->isVisible()&&a->getBounds().intersects(b->getBounds())){ok=false;juce::Logger::writeToLog("Studio layout overlap: "+juce::String(i)+" "+a->getBounds().toString()+" / "+b->getBounds().toString());}}}
-   auto img=createComponentSnapshot(getLocalBounds());juce::FileOutputStream stream(dir.getChildFile("studio-"+juce::String(width)+"-page-"+juce::String(i)+".png"));juce::PNGImageFormat png;ok&=stream.openedOk()&&png.writeImageToStream(img,stream);
+   for(int j=0;j<getNumChildComponents();++j){auto* a=getChildComponent(j);if(!a->isVisible()||a==&mainPage||a==&layerPage||a==&rackPage)continue;ok&=getLocalBounds().contains(a->getBounds());for(int k=j+1;k<getNumChildComponents();++k){auto* b=getChildComponent(k);if(!b->isVisible()||b==&mainPage||b==&layerPage||b==&rackPage)continue;ok&=!a->getBounds().intersects(b->getBounds());}for(int k=0;k<panel->getNumChildComponents();++k){auto* b=panel->getChildComponent(k);if(b->isVisible())ok&=!a->getBounds().intersects(b->getBounds());}}
+   auto img=createComponentSnapshot(getLocalBounds(),true,float(width)/1200.f);juce::FileOutputStream stream(dir.getChildFile("studio-"+juce::String(width)+"-page-"+juce::String(i)+".png"));juce::PNGImageFormat png;ok&=stream.openedOk()&&png.writeImageToStream(img,stream);
   }showPage(0);return ok;
  }
 };

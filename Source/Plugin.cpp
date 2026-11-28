@@ -1054,6 +1054,7 @@ public:
   }
   #ifdef COSMOS_PRESET_QA
   bool qualifyModulationUI(const juce::File& folder){
+    if(studio){studio->setVisible(false);canvas.setVisible(true);}
     p.setCurrentProgram(0);selectLayer(1);setLfoPage(false);
     juce::DragAndDropTarget::SourceDetails drop(juce::var("cosmos-source:155"),&dragChip,{0,0});
     juce::DragAndDropTarget::SourceDetails invalid(juce::var("cosmos-source:999"),&dragChip,{0,0});
