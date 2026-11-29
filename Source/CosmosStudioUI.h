@@ -496,14 +496,23 @@ public:
   auto key=[&](const char* k){return p.state.getParameter(fxid(rack,0,k));};
   std::array<float,18> saved{};for(int i=0;i<18;++i)saved[i]=key(fxKeys[i])->getValue();
   auto type=key("type");
-  auto sliderCheck=[&](int i,const char* k){auto* par=key(k);float v=par->convertFrom0to1(.71f);rows[0].knobs[i].setValue(v,juce::sendNotificationSync);ok&=std::abs(par->getValue()-par->convertTo0to1(float(rows[0].knobs[i].getValue())))<.0001f;};
+  auto check=[&](bool pass,const juce::String& field,float expected,float actual){if(!pass)juce::Logger::writeToLog("Studio FX PLUS FAILED: "+field+" expected="+juce::String(expected,6)+" actual="+juce::String(actual,6));ok&=pass;};
+  auto sliderCheck=[&](int i,const char* k){auto* par=key(k);float old=par->getValue(),v=par->convertFrom0to1(old>.5f?.29f:.71f);rows[0].knobs[i].setValue(v,juce::sendNotificationSync);float expected=par->convertTo0to1(v),actual=par->getValue();check(std::abs(actual-expected)<.0001f,juce::String(k),expected,actual);};
   for(int t:{19,49,64,79}){
    type->setValueNotifyingHost(type->convertTo0to1(float(t)));rows[0].expanded=true;refreshRackRow(0);bindRackKnobs(0);
    sliderCheck(0,"depth");if(t==49||t==64){sliderCheck(1,"delayFeedbackR");sliderCheck(2,"delayTone");}if(t==64)sliderCheck(3,"stereo");
-   rows[0].macro.setSelectedId(3,juce::sendNotificationSync);ok&=std::abs(key("macro")->convertFrom0to1(key("macro")->getValue())-2.f)<.01f;
-   for(int profile=1;profile<=3;++profile){applyRackProfile(0,profile);ok&=std::abs(key("output")->convertFrom0to1(key("output")->getValue())-cosmos::fxProfileTrim(t,profile))<.0001f;}
+   auto* macro=key("macro");int wanted=macro->convertFrom0to1(macro->getValue())==2.f?3:2;rows[0].macro.setSelectedId(wanted+1,juce::sendNotificationSync);float actual=macro->convertFrom0to1(macro->getValue());check(std::abs(actual-wanted)<.01f,"FX "+juce::String(t)+" macro",float(wanted),actual);
+   for(int profile=1;profile<=3;++profile){
+    auto* output=key("output");float trim=cosmos::fxProfileTrim(t,profile);
+    // JUCE 8.0.6 AudioParameterFloat(min,max,default) uses a 0.01 interval.
+    // Verify the actual legal value, exactly as the existing expert profile selector does.
+    float expected=output->convertFrom0to1(output->convertTo0to1(trim));
+    output->setValueNotifyingHost(output->convertTo0to1(expected>.5f?.2f:1.5f));
+    applyRackProfile(0,profile);actual=output->convertFrom0to1(output->getValue());
+    check(std::abs(actual-expected)<.0001f,"FX "+juce::String(t)+" profile "+juce::String(profile),expected,actual);
+   }
   }
-  for(int i=0;i<18;++i)key(fxKeys[i])->setValueNotifyingHost(saved[i]);bindRack();juce::Logger::writeToLog(ok?"Studio FX PLUS binding/profile QA passed":"Studio FX PLUS binding/profile QA FAILED");return ok;
+  for(int i=0;i<18;++i){key(fxKeys[i])->setValueNotifyingHost(saved[i]);}bindRack();juce::Logger::writeToLog(ok?"Studio FX PLUS binding/profile QA passed":"Studio FX PLUS binding/profile QA FAILED");return ok;
  }
  bool qualify(const juce::File& dir,int width){
   bool ok=qualifyBindings();if(width==1200)ok&=qualifyRackPlus();library.setSelectedId(1,juce::dontSendNotification);category.setSelectedId(1,juce::dontSendNotification);query.clear();refreshList();ok&=visible.size()==370;query.setText("Dawn",false);refreshList();ok&=!visible.empty()&&visible.size()<370;query.clear();const bool old=p.browserFavorites[0].load();p.browserFavorites[0].store(true);onlyFavorites.setToggleState(true,juce::dontSendNotification);refreshList();ok&=std::find(visible.begin(),visible.end(),0)!=visible.end();for(int index:visible)ok&=p.browserFavorites[index].load();p.browserFavorites[0].store(old);onlyFavorites.setToggleState(false,juce::dontSendNotification);refreshList();for(int i=0;i<10;++i){if(i==0)showPage(0);else if(i==5){rack=4;bank=0;bindRack();showPage(2);}else{layer=i<=4?i-1:0;osc=0;module=i>=6?i-5:0;bindLayer();showPage(1);}
@@ -513,6 +522,7 @@ public:
    auto img=createComponentSnapshot(getLocalBounds(),true,float(width)/1200.f);juce::FileOutputStream stream(dir.getChildFile("studio-"+juce::String(width)+"-page-"+juce::String(i)+".png"));juce::PNGImageFormat png;ok&=stream.openedOk()&&png.writeImageToStream(img,stream);
   }
   if(width==1200||width==1024){
+   const bool precedingOk=ok;ok=true;
    rack=4;bank=0;bindRack();showPage(2);
    std::array<float,4> savedType{},savedEnabled{};for(int j=0;j<4;++j){savedType[j]=p.state.getParameter(fxid(rack,j,"type"))->getValue();savedEnabled[j]=p.state.getParameter(fxid(rack,j,"enabled"))->getValue();}
    for(int group=0;group<25;++group){
@@ -522,7 +532,7 @@ public:
     auto img=createComponentSnapshot(getLocalBounds(),true,float(width)/1200.f);juce::FileOutputStream stream(dir.getChildFile("studio-fx-"+juce::String(width)+"-types-"+juce::String(group*4+1)+(detailMode?"-plus":"")+".png"));juce::PNGImageFormat png;ok&=stream.openedOk()&&png.writeImageToStream(img,stream);}
    }
    for(int j=0;j<4;++j){p.state.getParameter(fxid(rack,j,"type"))->setValueNotifyingHost(savedType[j]);p.state.getParameter(fxid(rack,j,"enabled"))->setValueNotifyingHost(savedEnabled[j]);}bindRack();
-   juce::Logger::writeToLog(ok?"Studio 100 FX face layout QA passed":"Studio FX face layout QA FAILED");
+   juce::Logger::writeToLog(ok?"Studio 100 FX face layout QA passed":"Studio FX face layout QA FAILED");ok&=precedingOk;
   }
   module=0;bindModule();showPage(0);return ok;
  }
