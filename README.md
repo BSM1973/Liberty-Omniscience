@@ -1,4 +1,4 @@
-# Liberty Omniscience — v0.8.3 PROFESSIONAL FX DESIGNS — interface development
+# Liberty Omniscience — v0.8.3.1 FX RACK VISUAL PERFECTION — interface development
 
 Four layers, 20 oscillators, 32 voices, 370 factory presets, 100 native effects in 40 slots and 300 FX profiles. AU/VST3 Apple Silicon and VST3 Windows x64.
 
@@ -17,3 +17,5 @@ Browser favorites are saved per project; audition requires an active host audio 
 Integrated WAVE / UNISON / FM / RING MOD / GRAINS parameter banks, selected LFO waveform, editable normalized ADSR and dual filter response. Module selection is separate from the oscillator synthesis mode.
 
 Studio rack: seven visual families, model-specific labels for 100 effects, live sample peak/GR meters, context quality/tempo/freeze and existing expert editor. Automated screenshots for every effect at 1024/1200 widths.
+
+100 authored panel finishes; native cached textures, model identity, BASE/PLUS controls, calibrated profiles and per-visible-spectral-slot telemetry. Nominal delay/RT60 readouts are not measurements. No new FX.

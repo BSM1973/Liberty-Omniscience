@@ -97,26 +97,64 @@ static StudioFxFace studioFxFace(int type){
  if(type<=78)return {"ACOUSTIC SPACE","Décroissance","Diffusion",0xff294748,6};
  return {"SPECTRAL / CREATIVE",cosmos::creativeA[type-79],type==79||type==81?"":cosmos::creativeB[type-79],0xff303b60,7};
 }
+
+// Each model has an authored finish, not merely a shared family tint.
+struct StudioFxFinish{unsigned base,trim;int texture;};
+static constexpr StudioFxFinish studioFxFinishes[101]={
+ {0x30333c,0x74808c,0},
+ // Utility
+ {0x273b48,0x8fc3d5,0},{0x47362b,0xd6ae77,1},{0x432b34,0xe5978d,2},{0x243e3d,0x8acbb8,0},{0x293c54,0x98b5eb,0},{0x332d4c,0xc3a4f2,3},{0x253c4d,0x86d6ed,3},{0x3e3449,0xd2a8e8,1},
+ // Dynamics
+ {0x303942,0xaac3ce,0},{0x473629,0xf2c982,1},{0x344137,0xbcd59c,2},{0x473037,0xf0b6a8,1},{0x30394d,0x8cb9eb,3},{0x3f3030,0xf1a796,0},{0x3c4531,0xc9d28b,2},{0x273b3e,0x8dd1c7,3},{0x4a392b,0xe3b57e,1},{0x393c50,0xb1b8f0,0},
+ // Analog
+ {0x49352b,0xf2c181,1},{0x3f382c,0xb6d0a3,2},{0x303b43,0xa6c8da,0},{0x482e33,0xe89f9b,1},{0x45372f,0xe2ac81,2},{0x383044,0xc4a3dd,3},{0x4b3030,0xf1a063,2},{0x263b3b,0x84d5ba,0},{0x36304c,0xc3b1f3,3},{0x3d432e,0xd1d689,1},
+ // Modulation
+ {0x28464a,0x81d0c5,0},{0x29415b,0x9bb8f2,3},{0x3d3959,0xc1aceb,1},{0x31484b,0x91cfd2,2},{0x403247,0xdab3ec,2},{0x293849,0x86bde1,0},{0x45342e,0xe6ba8d,1},{0x353d4e,0xb3c4ef,0},{0x443044,0xe6a8d5,3},{0x354638,0xb8dca2,2},{0x49382a,0xefc085,1},{0x343953,0xa1b4ee,3},{0x294947,0x8de0c5,0},{0x493345,0xefafd9,2},{0x343d52,0xb9c9ef,3},{0x3f4430,0xcad58d,2},{0x29404d,0x9cc8e3,0},{0x354248,0xadd6d9,1},{0x423b2d,0xe9cd8e,2},{0x34344c,0xc3b6ed,3},
+ // Delays
+ {0x283d54,0x86c7f2,0},{0x3d432e,0xc8d495,2},{0x49372c,0xeac190,1},{0x303d50,0x94dbdf,3},{0x353552,0xb6b0ed,3},{0x43334c,0xd8acec,2},{0x41303f,0xe6a8d2,1},{0x303d37,0xa4d4a6,2},{0x29494c,0x8edfd0,0},{0x3a3154,0xb6a6f3,3},{0x453b54,0xe0c1f5,1},{0x2d424f,0x9ad3ee,0},{0x293c53,0x9bb8eb,3},{0x3d4932,0xcedb91,2},{0x48392c,0xeac78f,1},
+ // Reverbs
+ {0x37483d,0xa9d0a6,2},{0x30454d,0xa0ccd8,0},{0x4a4032,0xe1c39a,1},{0x29474a,0x8fd9d0,0},{0x3c4540,0xb4e0cb,2},{0x38354d,0xd3bfeb,1},{0x3c454e,0xc5d7e4,0},{0x49402d,0xe5c882,2},{0x2c4050,0x98caeb,3},{0x443856,0xe1b5f3,3},{0x3e3048,0xd9a7d9,2},{0x3e3731,0xe0bb9b,1},{0x2d4946,0x8fddc7,3},{0x363d55,0xb6bff2,3},{0x293d47,0x9bdee3,0},
+ // Creative
+ {0x293b56,0xa6d5f7,3},{0x3c3557,0xd1b2f5,3},{0x32434f,0x9cdce7,0},{0x43354e,0xe3afee,2},{0x293e48,0x93cfcf,0},{0x393e52,0xb9c8eb,3},{0x35354a,0xbcb4ee,3},{0x3e324a,0xe5b4d9,1},{0x2f4355,0x98c8f4,0},{0x3b3d31,0xd8dba0,2},{0x493532,0xe7a9a0,1},{0x344b47,0x9de2cb,3},{0x2d4257,0x93c3ef,3},{0x403244,0xd7a9df,2},{0x443534,0xf2b0a0,3},{0x303b4d,0x9bc8ed,0},{0x374431,0xc8dc9c,2},{0x453d30,0xe7c48a,1},{0x3a3451,0xd0b4f0,3},{0x2d454c,0x99d9e1,0},{0x4a352c,0xf1bd8a,1},{0x323f56,0xb7c9f3,3}
+};
+static juce::Colour fxFinishColour(int t){return juce::Colour(0xff000000u|studioFxFinishes[std::clamp(t,0,100)].base);}
+static juce::Colour fxFinishTrim(int t){return juce::Colour(0xff000000u|studioFxFinishes[std::clamp(t,0,100)].trim);}
+static juce::Image makeFxPlate(int t){
+ auto spec=studioFxFinishes[std::clamp(t,0,100)];juce::Image img(juce::Image::RGB,908,102,true);juce::Graphics g(img);auto base=fxFinishColour(t),trim=fxFinishTrim(t);
+ g.setGradientFill(juce::ColourGradient(base.brighter(.18f),0,0,base.darker(.48f),0,102,false));g.fillAll();
+ juce::Random rng(1709+t*811);
+ if(spec.texture==0){for(int y=2;y<100;++y){g.setColour(juce::Colours::white.withAlpha(rng.nextFloat()*.055f));g.drawHorizontalLine(y,50,900);}}
+ else if(spec.texture==1){for(int x=54;x<900;x+=3){g.setColour(juce::Colours::black.withAlpha(.055f+rng.nextFloat()*.08f));g.drawVerticalLine(x,2,100);}}
+ else if(spec.texture==2){for(int n=0;n<3200;++n){float x=50+rng.nextFloat()*850,y=2+rng.nextFloat()*98;g.setColour((n%2?juce::Colours::white:juce::Colours::black).withAlpha(.09f));g.fillEllipse(x,y,1.3f,1.3f);}}
+ else {for(int x=54;x<900;x+=9){g.setColour(trim.withAlpha(.045f));g.drawLine(float(x),2,float(x+42),100,.65f);}}
+ g.setColour(trim.withAlpha(.35f));g.drawRoundedRectangle(2,2,904,98,4,1);g.setColour(juce::Colours::black.withAlpha(.35f));g.fillRoundedRectangle(287,18,395,80,5);g.setColour(trim.withAlpha(.19f));g.drawRoundedRectangle(287,18,395,80,5,.7f);
+ return img;
+}
+
 class StudioFxMeter final:public juce::Component{
- int type=0;bool enabled=false;float peak=0,gr=0;
+ int type=0;bool enabled=false;float peak=0,gr=0;juce::String setting;std::array<float,24> spectrum{};
 public:
- void update(int t,bool on,float p,float reduction){type=t;enabled=on;peak=on&&std::isfinite(p)?std::max(0.f,p):0.f;gr=on&&std::isfinite(reduction)?std::max(0.f,reduction):0.f;repaint();}
+ void update(int t,bool on,float p,float reduction,juce::String readout,const std::array<float,24>& bins){type=t;enabled=on;peak=on&&std::isfinite(p)?std::max(0.f,p):0.f;gr=on&&std::isfinite(reduction)?std::max(0.f,reduction):0.f;setting=readout;spectrum=bins;repaint();}
  void paint(juce::Graphics& g)override{
   auto bounds=getLocalBounds().toFloat();g.setColour(juce::Colour(0xff0b1017));g.fillRoundedRectangle(bounds,4);g.setColour(juce::Colour(0xff65707b));g.drawRoundedRectangle(bounds,4,1);
   if(type==0){g.setFont(12.f);g.setColour(juce::Colour(0xff7f8998));g.drawText("LIBRE",getLocalBounds(),juce::Justification::centred);return;}
   bool dynamics=type>=9&&type<=18;float db=20*std::log10(std::max(peak,.000001f));
-  g.setFont(10.f);g.setColour(juce::Colour(0xffc2d1de));g.drawText(dynamics?juce::String("GR (dB)"):juce::String::fromUTF8("CRÊTE (dBFS)"),4,2,getWidth()-8,14,juce::Justification::centred);
+  g.setFont(10.f);g.setColour(juce::Colour(0xffc2d1de));g.drawText(dynamics?juce::String("GR (dB)"):cosmos::creativeSpectral(type)?juce::String("SPECTRE 24 BANDES"):juce::String::fromUTF8("CRÊTE (dBFS)"),4,2,getWidth()-8,14,juce::Justification::centred);
   if(dynamics){
    auto b=bounds.reduced(8);auto center=juce::Point<float>(b.getCentreX(),b.getBottom()-8);float radius=std::min(b.getWidth()*.44f,b.getHeight()*.7f);
    g.setColour(juce::Colour(0xffb8a17e));g.fillRoundedRectangle(b.withTrimmedTop(12),3);
    for(int i=0;i<=12;++i){float a=-1.1f+2.2f*i/12.f;g.setColour(juce::Colour(0xff4b3d2b));g.drawLine(center.x+std::sin(a)*radius*.8f,center.y-std::cos(a)*radius*.8f,center.x+std::sin(a)*radius,center.y-std::cos(a)*radius,1.f);}
    float a=-1.1f+2.2f*std::clamp(gr/30.f,0.f,1.f);g.setColour(juce::Colour(0xff642e25));g.drawLine(center.x,center.y,center.x+std::sin(a)*radius*.86f,center.y-std::cos(a)*radius*.86f,1.7f);
    g.setColour(juce::Colour(0xff302719));g.setFont(11.f);g.drawText(juce::String(gr,1),4,getHeight()-16,getWidth()-8,14,juce::Justification::centred);
+  }else if(cosmos::creativeSpectral(type)){
+   auto track=bounds.reduced(8).withTrimmedTop(15).withTrimmedBottom(22);float step=track.getWidth()/24.f;
+   for(int i=0;i<24;++i){float v=enabled&&std::isfinite(spectrum[i])?std::clamp(spectrum[i],0.f,1.f):0.f;g.setColour(fxFinishTrim(type));g.fillRect(track.getX()+i*step,track.getBottom()-v*track.getHeight(),std::max(1.f,step-1),v*track.getHeight());}
+   g.setColour(fxFinishTrim(type));g.setFont(11.f);g.drawText(setting,4,getHeight()-20,getWidth()-8,16,juce::Justification::centred);
   }else{
-   auto track=bounds.reduced(9).withTrimmedTop(15).withTrimmedBottom(19);
+   auto track=bounds.reduced(9).withTrimmedTop(15).withTrimmedBottom(30);
    float level=std::clamp((db+60.f)/60.f,0.f,1.f);
    for(int i=0;i<16;++i){float width=track.getWidth()/16.f;auto bar=juce::Rectangle<float>(track.getX()+i*width,track.getY(),std::max(1.f,width-2),track.getHeight());auto c=i>=14?juce::Colour(0xffd66b59):i>=11?juce::Colour(0xffdeb265):juce::Colour(0xff55c9b0);g.setColour(c.withAlpha(enabled&&level>float(i)/16.f?1.f:.12f));g.fillRoundedRectangle(bar,1);}
-   g.setColour(juce::Colour(0xffd8e1ea));g.setFont(12.f);g.drawText(!enabled?"OFF":db<=-119?"-inf":juce::String(db,1),4,getHeight()-22,getWidth()-8,18,juce::Justification::centred);
+   g.setColour(juce::Colour(0xffd8e1ea));g.setFont(12.f);g.drawText(!enabled?"OFF":db<=-119?"-inf":juce::String(db,1),4,getHeight()-30,getWidth()-8,15,juce::Justification::centred);g.setFont(10.f);g.setColour(fxFinishTrim(type));g.drawFittedText(setting,4,getHeight()-15,getWidth()-8,13,juce::Justification::centred,1);
   }
  }
 };
@@ -159,7 +197,7 @@ class StudioShell final : public juce::Component, private juce::ListBoxModel {
  struct RackRow {
   juce::ToggleButton active{"Actif"};
   juce::ComboBox type;
-  std::array<juce::Slider,5> knobs;StudioFxMeter meter;juce::ComboBox quality;juce::ToggleButton special,secondary;std::unique_ptr<CA> qualityAtt;std::unique_ptr<BA> specialAtt,secondaryAtt;int displayedType=-1;
+  std::array<juce::Slider,5> knobs;StudioFxMeter meter;juce::Image plate;juce::TextButton detail{"PLUS"};bool expanded=false;juce::ComboBox profile,macro;std::unique_ptr<CA> macroAtt;juce::ComboBox quality;juce::ToggleButton special,secondary;std::unique_ptr<CA> qualityAtt;std::unique_ptr<BA> specialAtt,secondaryAtt;int displayedType=-1;
   juce::TextButton edit{juce::String::fromUTF8("ÉDITER")},up{juce::String::fromUTF8("▲")},down{juce::String::fromUTF8("▼")};
   std::unique_ptr<BA> enabled;
   std::unique_ptr<CA> typeAtt;
@@ -244,9 +282,30 @@ class StudioShell final : public juce::Component, private juce::ListBoxModel {
   lfoAtt[0]=std::make_unique<SA>(p.state,lid(lfo,"rate"),lfoKnob[0]);lfoAtt[1]=std::make_unique<SA>(p.state,lid(lfo,"depth"),lfoKnob[1]);
   for(int j=0;j<8;++j)lfoButtons[j].setToggleState(j==lfo,juce::dontSendNotification);for(auto& k:lfoKnob)format(k);
  }
+ void applyRackProfile(int j,int profile){
+  int slot=bank*4+j,t=rows[j].displayedType;if(t<=0||profile<1||profile>3)return;
+  auto set=[&](const char* key,float value){if(auto* par=p.state.getParameter(fxid(rack,slot,key))){par->beginChangeGesture();par->setValueNotifyingHost(par->convertTo0to1(value));par->endChangeGesture();}};
+  set("output",cosmos::fxProfileTrim(t,profile));
+  if(t>=79){auto q=cosmos::creativePreset(t,profile);set("a",q[0]);set("b",q[1]);set("delayFreeze",0);}
+  else if(t>=64){auto q=cosmos::reverbPreset(t,profile);const char* k[]={"a","b","delayFeedbackR","delayTone","stereo"};for(int m=0;m<5;++m)set(k[m],q[m]);set("delayFreeze",0);}
+  else if(t>=49){auto q=cosmos::echoPreset(t,profile);const char* k[]={"a","b","delayFeedbackR","delayTone"};for(int m=0;m<4;++m)set(k[m],q[m]);set("delayFreeze",0);}
+  else{set("a",profile==1?.2f:profile==2?.5f:.8f);set("b",profile==1?.2f:profile==2?.5f:.8f);}
+  rows[j].profile.setSelectedId(0,juce::dontSendNotification);
+ }
+ void bindRackKnobs(int j){
+  auto& r=rows[j];int slot=bank*4+j,t=r.displayedType;auto face=studioFxFace(t);bool delay=t>=49&&t<=63,reverb=t>=64&&t<=78,mod=t>=29&&t<=48&&t!=45&&t!=46&&t!=48;
+  for(auto& a:r.att)a.reset();r.macroAtt.reset();
+  const char* basic[]={"mix","input","a","b","output"};const char* more[]={"depth","delayFeedbackR","delayTone","stereo","output"};
+  if(!delay&&!reverb){more[1]="input";more[2]="mix";}
+  if(delay)more[3]="input";
+  for(int m=0;m<5;++m){bool show=t>0&&(r.expanded?(m==0||(m==1&&(delay||reverb))||(m==2&&(delay||reverb))||(m==3&&(reverb||mod))):((m!=2||face.a[0])&&(m!=3||face.b[0])));
+   r.knobs[m].setVisible(show);if(show){r.att[m]=std::make_unique<SA>(p.state,fxid(rack,slot,r.expanded?more[m]:basic[m]),r.knobs[m]);format(r.knobs[m]);}}
+  r.profile.setVisible(t>0&&r.expanded);r.macro.setVisible(t>0&&r.expanded);if(r.expanded&&t>0)r.macroAtt=std::make_unique<CA>(p.state,fxid(rack,slot,"macro"),r.macro);
+  r.detail.setEnabled(t>0);r.detail.setButtonText(r.expanded?"BASE":"PLUS");repaint();
+ }
  void refreshRackRow(int j){
   auto& r=rows[j];int slot=bank*4+j;int type=std::clamp(int(p.fxParams[rack][slot][0]->load()),0,cosmos::fxTypes-1);
-  if(r.displayedType==type)return;r.displayedType=type;
+  if(r.displayedType==type)return;r.displayedType=type;r.plate=makeFxPlate(type);
   r.qualityAtt.reset();r.specialAtt.reset();r.secondaryAtt.reset();r.quality.clear(juce::dontSendNotification);
   bool analog=type>=19&&type<=28,spectral=cosmos::creativeSpectral(type);
   r.quality.setVisible(analog||spectral);if(analog){r.quality.addItemList({"1x","2x","4x","8x","16x"},1);r.qualityAtt=std::make_unique<CA>(p.state,fxid(rack,slot,"quality"),r.quality);}else if(spectral){r.quality.addItemList({"512","1024","2048","4096"},1);r.qualityAtt=std::make_unique<CA>(p.state,fxid(rack,slot,"fftQuality"),r.quality);}
@@ -258,9 +317,9 @@ class StudioShell final : public juce::Component, private juce::ListBoxModel {
   else if(canFreeze){r.special.setButtonText("Freeze");r.specialAtt=std::make_unique<BA>(p.state,fxid(rack,slot,"delayFreeze"),r.special);}
   else if(canAuto){r.special.setButtonText("Auto");r.specialAtt=std::make_unique<BA>(p.state,fxid(rack,slot,"autoGain"),r.special);}
   if(canSync&&canFreeze&&!analog&&!spectral){r.secondary.setButtonText("Freeze");r.secondaryAtt=std::make_unique<BA>(p.state,fxid(rack,slot,"delayFreeze"),r.secondary);}
-  auto face=studioFxFace(type);for(int m=0;m<5;++m)r.knobs[m].setVisible(type>0&&(m!=2||face.a[0])&&(m!=3||face.b[0]));
+  bindRackKnobs(j);
   r.active.setEnabled(type>0);r.edit.setEnabled(type>0);
-  r.type.setColour(juce::ComboBox::backgroundColourId,juce::Colour(face.colour).darker(.45f));r.type.setColour(juce::ComboBox::outlineColourId,juce::Colour(face.colour).brighter(.75f));
+  r.type.setColour(juce::ComboBox::backgroundColourId,fxFinishColour(type).darker(.65f));r.type.setColour(juce::ComboBox::outlineColourId,fxFinishTrim(type).withAlpha(.6f));
   repaint();
  }
  void bindRack(){
@@ -271,10 +330,7 @@ class StudioShell final : public juce::Component, private juce::ListBoxModel {
    r.enabled.reset();r.typeAtt.reset();for(auto& a:r.att)a.reset();
    r.typeAtt=std::make_unique<CA>(p.state,fxid(rack,slot,"type"),r.type);
    r.enabled=std::make_unique<BA>(p.state,fxid(rack,slot,"enabled"),r.active);
-   const char* k[]={"mix","input","a","b","output"};for(int m=0;m<5;++m){
-    r.att[m]=std::make_unique<SA>(p.state,fxid(rack,slot,k[m]),r.knobs[m]);
-    format(r.knobs[m]);
-   }
+   r.expanded=false;
    r.up.setEnabled(slot>0);r.down.setEnabled(slot<7);r.displayedType=-1;refreshRackRow(j);
   }
   repaint();
@@ -303,16 +359,15 @@ class StudioShell final : public juce::Component, private juce::ListBoxModel {
   for(int j=0;j<4;++j){int y=240+j*110;int slot=bank*4+j;int type=std::clamp(int(p.fxParams[rack][slot][0]->load()),0,cosmos::fxTypes-1);auto face=studioFxFace(type);auto colour=juce::Colour(face.colour);bool on=type>0&&p.fxParams[rack][slot][1]->load()>.5f;
    auto panel=juce::Rectangle<float>(280.f,float(y),908.f,102.f);
    g.setColour(juce::Colour(0xff090c12));g.fillRoundedRectangle(panel.expanded(1),4);
-   frame(g,panel,{},colour);
-   // Brushed finish with model-dependent stripe pattern, not a borrowed hardware texture.
-   for(int n=0;n<40;++n){g.setColour(colour.brighter(.55f).withAlpha(.028f+.008f*((n+type)%4)));g.drawHorizontalLine(y+5+n*2,331,1114);}
+   if(rows[j].plate.isValid())g.drawImageAt(rows[j].plate,280,y);else frame(g,panel,{},colour);
    g.setGradientFill(juce::ColourGradient(juce::Colour(0xffc1c7d0),280.f,float(y),juce::Colour(0xff4a515c),280.f,float(y+102),false));g.fillRoundedRectangle(287.f,float(y+6),42.f,90.f,4);
    for(int dy:{13,88}){g.setColour(juce::Colour(0xff20252c));g.fillEllipse(299.f,float(y+dy-3),7,7);g.setColour(juce::Colour(0xffa4aab3));g.drawLine(301,float(y+dy),304,float(y+dy),1);}
    textAt(g,juce::String(slot+1),289,y+34,38,30,20.f,juce::Colour(0xff171b23));
    g.setColour(on?accent():juce::Colour(0xff58606c));g.fillEllipse(303.f,float(y+69),10,10);
-   textAt(g,juce::String::fromUTF8(face.family),575,y+3,387,15,10.f,colour.brighter(2.f));
+   textAt(g,fxNames[type].toUpperCase()+juce::String("  /  FX ")+juce::String(type).paddedLeft('0',3),575,y+3,387,15,12.f,fxFinishTrim(type));
    const juce::String labels[]={"MIX",juce::String::fromUTF8("ENTRÉE"),juce::String::fromUTF8(face.a),juce::String::fromUTF8(face.b),"SORTIE"};
-   if(type>0)for(int m=0;m<5;++m)if(labels[m].isNotEmpty())textAt(g,labels[m],570+78*m,y+20,77,15,10.5f);
+   const juce::String more[]={"MOD. MACRO",type>=64?"REFLEXIONS":"FEEDBACK D",type>=64?"AMORTIS.":"FILTRE FB",type>=64?"MODULATION":"PHASE", ""};
+   if(type>0)for(int m=0;m<5;++m)if(rows[j].knobs[m].isVisible())textAt(g,rows[j].expanded?more[m]:labels[m],570+78*m,y+20,77,15,10.5f);
    if(type==0)textAt(g,"Choisir un effet",575,y+38,387,35,15.f);
   }
  }
@@ -364,16 +419,16 @@ public:
   for(int j=0;j<5;++j)button(rackPage,rackButtons[j],j==4?juce::String("MASTER"):letter(j),[this,j]{rack=j;bindRack();});
   for(int j=0;j<2;++j)button(rackPage,bankButtons[j],j==0?juce::String::fromUTF8("1 – 4"):juce::String::fromUTF8("5 – 8"),[this,j]{bank=j;bindRack();});
   add(rackPage,parallel);
-  for(int j=0;j<4;++j){auto& r=rows[j];box(rackPage,r.type,fxNames);add(rackPage,r.active);for(auto& s:r.knobs)knob(rackPage,s);add(rackPage,r.meter);add(rackPage,r.quality);add(rackPage,r.special);add(rackPage,r.secondary);r.quality.setTooltip(juce::String::fromUTF8("Suréchantillonnage / FFT"));
+  for(int j=0;j<4;++j){auto& r=rows[j];box(rackPage,r.type,fxNames);add(rackPage,r.active);for(auto& s:r.knobs)knob(rackPage,s);add(rackPage,r.meter);button(rackPage,r.detail,"PLUS",[this,j]{rows[j].expanded=!rows[j].expanded;bindRackKnobs(j);});box(rackPage,r.profile,{"Doux",juce::String::fromUTF8("Équilibré"),"Intense"});r.profile.setTextWhenNothingSelected("Profil");r.profile.onChange=[this,j]{applyRackProfile(j,rows[j].profile.getSelectedId());};box(rackPage,r.macro,nexusMacroChoices);add(rackPage,r.quality);add(rackPage,r.special);add(rackPage,r.secondary);r.quality.setTooltip(juce::String::fromUTF8("Suréchantillonnage / FFT"));
    button(rackPage,r.edit,juce::String::fromUTF8("ÉDITER"),[this,j]{if(openAdvanced)openAdvanced(6,rack,bank*4+j);});
    button(rackPage,r.up,juce::String::fromUTF8("▲"),[this,j]{int slot=bank*4+j;if(slot>0){p.swapFX(rack,slot,slot-1);bindRack();}});
    button(rackPage,r.down,juce::String::fromUTF8("▼"),[this,j]{int slot=bank*4+j;if(slot<7){p.swapFX(rack,slot,slot+1);bindRack();}});
   }
   bindLayer();bindLfo();bindRack();refreshList();showPage(0);
  }
- ~StudioShell()override{p.requestBrowserPreview(-1);list.setModel(nullptr);setLookAndFeel(nullptr);}
- void stopAudition(){audition=false;previewButton.setToggleState(false,juce::dontSendNotification);p.requestBrowserPreview(-1);}
- void showPage(int which){page=which;mainPage.setVisible(which==0);layerPage.setVisible(which==1);rackPage.setVisible(which==2);for(int j=0;j<7;++j)nav[j].setToggleState(j==(which==0?1:which==1?layer+2:6),juce::dontSendNotification);repaint();}
+ ~StudioShell()override{p.studioSpectrumBank.store(-1);p.requestBrowserPreview(-1);list.setModel(nullptr);setLookAndFeel(nullptr);}
+ void stopAudition(){p.studioSpectrumBank.store(-1);audition=false;previewButton.setToggleState(false,juce::dontSendNotification);p.requestBrowserPreview(-1);}
+ void showPage(int which){if(which!=2)p.studioSpectrumBank.store(-1);page=which;mainPage.setVisible(which==0);layerPage.setVisible(which==1);rackPage.setVisible(which==2);for(int j=0;j<7;++j)nav[j].setToggleState(j==(which==0?1:which==1?layer+2:6),juce::dontSendNotification);repaint();}
  void update(const cosmos::Patch& patch){
   syncPreset();favorite.setToggleState(p.browserFavorites[p.getCurrentProgram()].load(),juce::dontSendNotification);
   if(page==1){const auto& l=patch.layer[layer];lfoGraph.update(patch.lfo[lfo],p.lfoPhaseView[lfo].load());miniFilter.update(l.filter1,l.filter2,p.getSampleRate()>0?p.getSampleRate():48000.);std::array<float,4> values{};for(int j=0;j<4;++j)if(auto* par=p.state.getParameter(id(layer,keys[j+4])))values[j]=par->getValue();adsrGraph.update(values);auto o=l.osc[osc];auto* sample=l.sample;
@@ -382,7 +437,7 @@ public:
    sourcePreview.update(o,sample,positions);bool audio=o.mode==cosmos::OscMode::sample||o.mode==cosmos::OscMode::granular;sourceArt.setVisible(audio);sourcePreview.setBounds(audio?juce::Rectangle<int>(535,407,333,37):juce::Rectangle<int>(535,305,333,139));if(audio)sourceArt.set(o.mode==cosmos::OscMode::granular&&o.grain.source?10+o.grain.source:15,0,o.mode==cosmos::OscMode::granular&&o.grain.source?juce::String{}:p.sampleArtworkPath(layer));
    juce::String title=oscModeBox.getText();if(o.mode==cosmos::OscMode::sample||o.mode==cosmos::OscMode::granular)title=o.grain.source&&o.mode==cosmos::OscMode::granular?juce::String("Source granulaire d'usine"):p.sampleName(layer);else if(o.mode==cosmos::OscMode::wavetable)title=o.tableSource==2?p.tableName(layer):juce::String(juce::String::fromUTF8("Wavetable • "))+oscWaveBox.getText();else title+=juce::String::fromUTF8(" • ")+oscWaveBox.getText();sourceName.setText(title,juce::dontSendNotification);
   }
-  if(page==2){for(int j=0;j<4;++j){refreshRackRow(j);int slot=bank*4+j;rows[j].meter.update(rows[j].displayedType,p.fxParams[rack][slot][1]->load()>.5f,p.fxPeakView[rack][slot].load(),p.fxReductionView[rack][slot].load());}repaint(280,240,908,444);}
+  if(page==2){p.studioSpectrumBank.store(rack*2+bank);for(int j=0;j<4;++j){refreshRackRow(j);int slot=bank*4+j,t=rows[j].displayedType;const auto& z=patch.fx[rack].slots[slot];juce::String readout;float a=z.a;double bpm=p.studioTempo.load();if(t>=49&&t<=63)readout=juce::String(cosmos::delaySeconds(a,z.sync,bpm)*1000,0)+" ms";else if(t>=64&&t<=78)readout="RT60 "+juce::String(std::clamp(.25f*std::exp2(5*a)*cosmos::reverbProfiles[t-64].decay,.12f,24.f),2)+" s";else if(cosmos::creativeSpectral(t))readout="FFT "+juce::String(cosmos::fftSize(z.fftQuality));else if(t>=19&&t<=28)readout="FIR "+juce::String(1<<z.quality)+"x";else readout=juce::String::fromUTF8(studioFxFace(t).family);std::array<float,24> spec{};if(cosmos::creativeSpectral(t))for(int b=0;b<24;++b)spec[b]=p.studioSpectrum[rack][slot][b].load(std::memory_order_relaxed);rows[j].meter.update(t,z.enabled,p.fxPeakView[rack][slot].load(),p.fxReductionView[rack][slot].load(),readout,spec);}repaint(280,240,908,444);}else p.studioSpectrumBank.store(-1);
  }
  void paint(juce::Graphics& g)override{
   g.fillAll(bg());
@@ -425,8 +480,8 @@ public:
   for(int j=0;j<2;++j)bankButtons[j].setBounds(850+83*j,203,78,28);
   parallel.setBounds(1018,203,170,28);
   for(int j=0;j<4;++j){int y=240+j*110;auto& r=rows[j];r.type.setBounds(338,y+8,222,29);r.active.setBounds(338,y+40,77,26);r.quality.setBounds(420,y+40,140,26);r.special.setBounds(438,y+70,122,26);r.secondary.setBounds(420,y+40,140,26);r.edit.setBounds(338,y+70,95,26);
-   for(int m=0;m<5;++m)r.knobs[m].setBounds(574+78*m,y+35,69,61);r.meter.setBounds(971,y+10,138,82);
-   r.up.setBounds(1118,y+12,58,31);r.down.setBounds(1118,y+52,58,31);}
+   for(int m=0;m<5;++m)r.knobs[m].setBounds(574+78*m,y+35,69,61);r.meter.setBounds(971,y+10,138,82);r.profile.setBounds(884,y+39,78,25);r.macro.setBounds(884,y+68,78,25);r.detail.setBounds(1118,y+70,58,26);
+   r.up.setBounds(1118,y+8,58,27);r.down.setBounds(1118,y+39,58,27);}
  }
  bool qualifyBindings(){
   bool ok=true;layer=2;osc=3;bindLayer();auto verify=[&](juce::Slider& slider,const juce::String& key){auto* par=p.state.getParameter(key);if(!par){ok=false;return;}float old=par->getValue();float value=par->convertFrom0to1(.65f);slider.setValue(value,juce::sendNotificationSync);ok&=std::abs(par->getValue()-par->convertTo0to1(float(slider.getValue())))<.0001f;par->setValueNotifyingHost(old);};
@@ -447,10 +502,10 @@ public:
    rack=4;bank=0;bindRack();showPage(2);
    std::array<float,4> savedType{},savedEnabled{};for(int j=0;j<4;++j){savedType[j]=p.state.getParameter(fxid(rack,j,"type"))->getValue();savedEnabled[j]=p.state.getParameter(fxid(rack,j,"enabled"))->getValue();}
    for(int group=0;group<25;++group){
-    for(int j=0;j<4;++j){int t=1+group*4+j;auto* type=p.state.getParameter(fxid(rack,j,"type"));type->setValueNotifyingHost(type->convertTo0to1(float(t)));p.state.getParameter(fxid(rack,j,"enabled"))->setValueNotifyingHost(1.f);refreshRackRow(j);auto face=studioFxFace(t);ok&=rows[j].displayedType==t&&face.family[0]&&rows[j].knobs[2].isVisible()==bool(face.a[0])&&rows[j].knobs[3].isVisible()==bool(face.b[0]);}
-    update(p.patch());
+    for(int j=0;j<4;++j){rows[j].expanded=false;int t=1+group*4+j;auto* type=p.state.getParameter(fxid(rack,j,"type"));type->setValueNotifyingHost(type->convertTo0to1(float(t)));p.state.getParameter(fxid(rack,j,"enabled"))->setValueNotifyingHost(1.f);refreshRackRow(j);auto face=studioFxFace(t);ok&=rows[j].displayedType==t&&face.family[0]&&rows[j].knobs[2].isVisible()==bool(face.a[0])&&rows[j].knobs[3].isVisible()==bool(face.b[0]);}
+    for(int detailMode=0;detailMode<2;++detailMode){for(int j=0;j<4;++j){rows[j].expanded=detailMode!=0;bindRackKnobs(j);}update(p.patch());
     for(int j=0;j<rackPage.getNumChildComponents();++j){auto* a=rackPage.getChildComponent(j);if(!a->isVisible())continue;ok&=rackPage.getLocalBounds().contains(a->getBounds());for(int k=j+1;k<rackPage.getNumChildComponents();++k){auto* b=rackPage.getChildComponent(k);if(b->isVisible())ok&=!a->getBounds().intersects(b->getBounds());}}
-    auto img=createComponentSnapshot(getLocalBounds(),true,float(width)/1200.f);juce::FileOutputStream stream(dir.getChildFile("studio-fx-"+juce::String(width)+"-types-"+juce::String(group*4+1)+".png"));juce::PNGImageFormat png;ok&=stream.openedOk()&&png.writeImageToStream(img,stream);
+    auto img=createComponentSnapshot(getLocalBounds(),true,float(width)/1200.f);juce::FileOutputStream stream(dir.getChildFile("studio-fx-"+juce::String(width)+"-types-"+juce::String(group*4+1)+(detailMode?"-plus":"")+".png"));juce::PNGImageFormat png;ok&=stream.openedOk()&&png.writeImageToStream(img,stream);}
    }
    for(int j=0;j<4;++j){p.state.getParameter(fxid(rack,j,"type"))->setValueNotifyingHost(savedType[j]);p.state.getParameter(fxid(rack,j,"enabled"))->setValueNotifyingHost(savedEnabled[j]);}bindRack();
    juce::Logger::writeToLog(ok?"Studio 100 FX face layout QA passed":"Studio FX face layout QA FAILED");

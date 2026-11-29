@@ -152,7 +152,7 @@ public:
   void requestBrowserPreview(int note)noexcept{browserPreviewRequest.store(note,std::memory_order_release);}
   juce::String sampleArtworkPath(int layer)const{std::lock_guard<std::mutex> lock(sampleMutex);if(layer<0||layer>=4||samplePaths[layer].isEmpty())return {};return samplePaths[layer];}
   cosmos::Engine engine;
-  std::array<std::array<std::array<std::atomic<float>*,18>,8>,5> fxParams{};std::array<std::array<std::atomic<float>,8>,5> fxPhaseView{};std::array<std::array<std::atomic<float>,8>,5> fxReductionView{};std::array<std::atomic<float>,128> fxCCValue{};std::atomic<int> fxLearn{-1},fxLearnResult{-1},fxSpectrumSlot{-1};std::array<std::atomic<float>,24> fxSpectrumView{};std::array<std::array<std::atomic<float>,8>,5> fxPeakView{},fxCorrView{};std::array<std::atomic<float>*,5> fxRoute{};std::array<std::atomic<bool>,cosmos::fxTypes> fxFav{};
+  std::array<std::array<std::array<std::atomic<float>*,18>,8>,5> fxParams{};std::array<std::array<std::atomic<float>,8>,5> fxPhaseView{};std::array<std::array<std::atomic<float>,8>,5> fxReductionView{};std::array<std::atomic<float>,128> fxCCValue{};std::atomic<int> fxLearn{-1},fxLearnResult{-1},fxSpectrumSlot{-1},studioSpectrumBank{-1};std::atomic<float> studioTempo{120.f};std::array<std::array<std::array<std::atomic<float>,24>,8>,5> studioSpectrum{};std::array<std::atomic<float>,24> fxSpectrumView{};std::array<std::array<std::atomic<float>,8>,5> fxPeakView{},fxCorrView{};std::array<std::atomic<float>*,5> fxRoute{};std::array<std::atomic<bool>,cosmos::fxTypes> fxFav{};
   void resetFX(){fxLearn.store(-1);fxLearnResult.store(-1);for(auto& v:fxCCValue)v.store(-1);for(int k=0;k<5;++k){if(auto* par=state.getParameter(fxroute(k)))par->setValueNotifyingHost(par->getDefaultValue());for(int j=0;j<8;++j)for(auto key:fxKeys)if(auto* par=state.getParameter(fxid(k,j,key)))par->setValueNotifyingHost(par->getDefaultValue());}}
   void swapFX(int k,int a,int b){if(k<0||k>=5||a<0||a>=8||b<0||b>=8||a==b)return;for(auto key:fxKeys){auto* x=state.getParameter(fxid(k,a,key));auto* y=state.getParameter(fxid(k,b,key));if(x&&y){float u=x->getValue(),v=y->getValue();x->setValueNotifyingHost(v);y->setValueNotifyingHost(u);}}}
 
@@ -422,7 +422,7 @@ public:
     juce::ScopedNoDenormals nd;b.clear();if(b.getNumChannels()<2)return;
     auto p=patch();
     if(auto* ph=getPlayHead())if(auto position=ph->getPosition()){if(auto bpm=position->getBpm())p.bpm=*bpm;if(auto ppq=position->getPpqPosition()){p.ppq=*ppq;p.transportValid=position->getIsPlaying()&&std::isfinite(*ppq);}}
-    for(auto& rack:p.fx)for(auto& f:rack.slots)f.bpm=p.bpm;
+    studioTempo.store(float(p.bpm),std::memory_order_relaxed);for(auto& rack:p.fx)for(auto& f:rack.slots)f.bpm=p.bpm;
     processMotion(p,b.getNumSamples());
     auto* l=b.getWritePointer(0);auto* r=b.getWritePointer(1);int pos=0,n=b.getNumSamples();
     int preview=browserPreviewRequest.exchange(-2,std::memory_order_acq_rel);if(preview>=0){engine.startBrowserPreview(preview);previewSamplesLeft=std::max(1,int(getSampleRate()*.65));}else if(preview==-1){engine.stopBrowserPreview();previewSamplesLeft=0;}
@@ -439,6 +439,7 @@ public:
       else if(m.isChannelPressure())engine.pressure(ch,m.getChannelPressureValue());else if(m.isAftertouch())engine.polyAftertouch(ch,m.getNoteNumber(),m.getAfterTouchValue());
     }
     engine.render(l+pos,r+pos,n-pos,p);for(int k=0;k<5;++k)for(int j=0;j<8;++j){fxReductionView[k][j].store(engine.fxReduction(k,j),std::memory_order_relaxed);fxPeakView[k][j].store(engine.fxOutputPeak(k,j),std::memory_order_relaxed);fxPhaseView[k][j].store(engine.fxPhase(k,j),std::memory_order_relaxed);}
+    if(int bank=studioSpectrumBank.load(std::memory_order_relaxed);bank>=0&&bank<10){int k=bank/2;for(int j=(bank%2)*4;j<(bank%2)*4+4;++j){const auto& z=p.fx[k].slots[j];if(z.enabled&&cosmos::creativeSpectral(z.type)){const auto& bins=engine.fxSpectrum(k,j);for(int b=0;b<24;++b)studioSpectrum[k][j][b].store(bins[b],std::memory_order_relaxed);}else for(auto& b:studioSpectrum[k][j])b.store(0.f,std::memory_order_relaxed);}}
     if(int selected=fxSpectrumSlot.load(std::memory_order_relaxed);selected>=0&&selected<40){fxPeakView[selected/8][selected%8].store(engine.fxOutputPeak(selected/8,selected%8),std::memory_order_relaxed);fxCorrView[selected/8][selected%8].store(engine.fxCorrelation(selected/8,selected%8),std::memory_order_relaxed);const auto& spec=engine.fxSpectrum(selected/8,selected%8);for(int j=0;j<24;++j)fxSpectrumView[j].store(spec[j],std::memory_order_relaxed);}
     auto nx=engine.nexusPosition();auto nw=engine.nexusGains(p.nexus.power);for(int j=0;j<2;++j)nexusView[j].store(nx[j],std::memory_order_relaxed);for(int j=0;j<4;++j)nexusGainView[j].store(nw[j],std::memory_order_relaxed);auto phases=engine.lfoPhases();for(int j=0;j<8;++j)lfoPhaseView[j].store(phases[j],std::memory_order_relaxed);auto mv=engine.matrixValues();for(int j=0;j<cosmos::matrixCount;++j)matrixView[j].store(mv[j],std::memory_order_relaxed);
     for(int i=0;i<n;++i){l[i]=std::tanh(l[i]);r[i]=std::tanh(r[i]);}
@@ -1105,7 +1106,7 @@ public:
     g.setColour(cyan);g.setFont(17);g.drawText("BIBLIOTHÈQUE  /  370",25,162,242,28,juce::Justification::centred);
     g.setColour(juce::Colour(0xff35495e));if(!oscPage&&!filterPage&&!lfoPage)for(int j=0;j<8;++j)g.drawRoundedRectangle(310.f+216.f*(j%4),316.f+180.f*(j/4),204.f,168.f,6.f,1.f);
     if(oscPage)for(int j=0;j<10;++j)g.drawRoundedRectangle(310.f+172.f*(j%5),449.f+132.f*(j/5),164.f,126.f,6.f,1.f);
-    g.setColour(juce::Colour(0xff9ab6ce));g.setFont(13);g.drawText("v0.8.3  PROFESSIONAL FX DESIGNS  •  4 couches / 20 oscillateurs / 32 voix",18,733,1155,24,juce::Justification::centredRight);
+    g.setColour(juce::Colour(0xff9ab6ce));g.setFont(13);g.drawText("v0.8.3.1  FX RACK VISUAL PERFECTION  •  4 couches / 20 oscillateurs / 32 voix",18,733,1155,24,juce::Justification::centredRight);
   }
   void resized()override{
     canvas.setTransform(juce::AffineTransform::scale(float(getWidth())/1200.f));canvas.setBounds(0,0,1200,760);if(studio){studio->setTransform(juce::AffineTransform::scale(float(getWidth())/1200.f));studio->setBounds(0,0,1200,760);}studioReturn.setBounds(26,110,242,28);
