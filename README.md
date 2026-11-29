@@ -1,4 +1,4 @@
-# Liberty Omniscience — v0.8.1 PROFESSIONAL SOUND BROWSER — interface development
+# Liberty Omniscience — v0.8.2 ADVANCED SYNTHESIS STUDIO — interface development
 
 Four layers, 20 oscillators, 32 voices, 370 factory presets, 100 native effects in 40 slots and 300 FX profiles. AU/VST3 Apple Silicon and VST3 Windows x64.
 
@@ -13,3 +13,5 @@ Native packaging is performed by the established Liberty Release Center in BSM19
 Original Studio front end, permanent preset browser, Main and layer A–D views, four visible FX modules with access to all 40 slots. Existing expert editors retained. ARP, multitimbral multi/parts, licensed multisample library and bespoke effect panels remain unfinished; no fake controls. Pre-commercial v0.7.9 documentation is retained as historical reference, not a release claim for v0.8.0.
 
 Browser favorites are saved per project; audition requires an active host audio callback. Artwork sidecars: Piano.wav + Piano.png (or .jpg/.jpeg) display the supplied image in the source editor. Factory category art is original vector artwork, not a recording of an acoustic instrument. Multisample engine is not yet implemented.
+
+Integrated WAVE / UNISON / FM / RING MOD / GRAINS parameter banks, selected LFO waveform, editable normalized ADSR and dual filter response. Module selection is separate from the oscillator synthesis mode.
