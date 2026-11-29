@@ -74,7 +74,7 @@ State::ParameterLayout layout(){
   p.add(std::make_unique<C>(ID{"arpDivision",1},"ARP Division",juce::StringArray{"1/4","1/8","1/16","1/32","1/8T","1/16T","1/32T"},2));
   p.add(std::make_unique<F>(ID{"arpLength",1},"ARP Pas",juce::NormalisableRange<float>(1,32,1),16));p.add(std::make_unique<F>(ID{"arpOctaves",1},"ARP Octaves",juce::NormalisableRange<float>(1,4,1),1));
   p.add(std::make_unique<F>(ID{"arpSwing",1},"ARP Swing",0.f,.48f,0.f));p.add(std::make_unique<F>(ID{"arpHuman",1},"ARP Humanize",0.f,.4f,0.f));p.add(std::make_unique<F>(ID{"arpGate",1},"ARP Gate",.05f,1.f,.85f));
-  for(int j=0;j<32;++j){p.add(std::make_unique<B>(ID{arpId(j,"on"),1},"ARP pas actif",true));p.add(std::make_unique<F>(ID{arpId(j,"velocity"),1},"ARP vitesse",.01f,1.f,.8f));p.add(std::make_unique<F>(ID{arpId(j,"gate"),1},"ARP durée",.05f,1.f,.85f));p.add(std::make_unique<F>(ID{arpId(j,"pitch"),1},"ARP transposition",juce::NormalisableRange<float>(-24,24,1),0));}
+  for(int j=0;j<32;++j){p.add(std::make_unique<B>(ID{arpId(j,"on"),1},"ARP pas actif",true));p.add(std::make_unique<F>(ID{arpId(j,"velocity"),1},"ARP vitesse",.01f,1.f,.8f));p.add(std::make_unique<F>(ID{arpId(j,"gate"),1},juce::String::fromUTF8("ARP durée"),.05f,1.f,.85f));p.add(std::make_unique<F>(ID{arpId(j,"pitch"),1},"ARP transposition",juce::NormalisableRange<float>(-24,24,1),0));}
   for(int k=0;k<4;++k){
     auto add=[&](const char* key,const char* name,float lo,float hi,float def,float skew=1.f){
       p.add(std::make_unique<F>(ID{id(k,key),1},id(k,name),juce::NormalisableRange<float>(lo,hi,0.f,skew),def));
@@ -442,7 +442,7 @@ public:
     auto* l=b.getWritePointer(0);auto* r=b.getWritePointer(1);int pos=0,n=b.getNumSamples();
     int preview=browserPreviewRequest.exchange(-2,std::memory_order_acq_rel);if(preview>=0){engine.startBrowserPreview(preview);previewSamplesLeft=std::max(1,int(getSampleRate()*.65));}else if(preview==-1){engine.stopBrowserPreview();previewSamplesLeft=0;}
     if(previewSamplesLeft>0){previewSamplesLeft-=n;if(previewSamplesLeft<=0)engine.stopBrowserPreview();}
-    auto config=arpConfig();auto emit=[&](bool on,int ch,int note,float vel){if(on)engine.noteOn(ch,note,vel);else engine.noteOff(ch,note);};
+    auto config=arpGlobals[0]->load()>.5f?arpConfig():cosmos::ArpConfig{};auto emit=[&](bool on,int ch,int note,float vel){if(on)engine.noteOn(ch,note,vel);else engine.noteOff(ch,note);};
     if(config.enabled!=arp.config.enabled){for(int ch=0;ch<16;++ch){engine.sustain(ch,false);engine.allOff(ch,false);}}
     arp.configure(config,emit);
     auto render=[&](int frames){int start=pos;auto chunk=[&](int offset,int size){engine.render(l+start+offset,r+start+offset,size,p);if(p.transportValid)p.ppq+=size*std::clamp(p.bpm,20.,400.)/(60*std::max(8000.,getSampleRate()));};if(config.enabled)arp.advance(frames,std::max(8000.,getSampleRate()),p.bpm,emit,chunk);else chunk(0,frames);pos+=frames;};

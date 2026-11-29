@@ -17,15 +17,15 @@ inline ArpConfig arpFactory(int index){
 }
 struct ArpEngine{
  struct Key{int channel=0,note=0;float velocity=0;bool down=false;};
- std::array<Key,128> keys{};int count=0,physical=0,index=0,order=0,playingStep=-1,activeChannel=-1,activeNote=-1;double until=0,off=0;uint32_t rng=0x1234abcd;ArpConfig config{};
+ std::array<Key,128> keys{};int count=0,physical=0,index=0,order=0,playingStep=-1,activeChannel=-1,activeNote=-1;double until=0,off=0,timingOffset=0;uint32_t rng=0x1234abcd;ArpConfig config{};
  float random(){rng=rng*1664525u+1013904223u;return float(rng>>8)/16777216.f;}
  template<class Emit> void release(Emit emit){if(activeNote>=0)emit(false,activeChannel,activeNote,0.f);activeNote=activeChannel=-1;off=0;}
- template<class Emit> void clear(Emit emit){release(emit);count=physical=index=order=0;playingStep=-1;until=0;}
+ template<class Emit> void clear(Emit emit){release(emit);count=physical=index=order=0;playingStep=-1;until=timingOffset=0;}
  template<class Emit> void configure(const ArpConfig& c,Emit emit){if(c.enabled!=config.enabled)clear(emit);else if(config.latch&&!c.latch&&physical==0)clear(emit);config=c;}
  void noteOn(int ch,int note,float vel){
-  if(count>0&&physical==0&&config.latch){count=0;index=order=0;until=0;}
+  if(count>0&&physical==0&&config.latch){count=0;index=order=0;until=timingOffset=0;}
   for(int i=0;i<count;++i)if(keys[i].channel==ch&&keys[i].note==note){if(!keys[i].down)++physical;keys[i].down=true;keys[i].velocity=vel;return;}
-  if(count>=int(keys.size()))return;if(count==0){index=order=0;until=0;}
+  if(count>=int(keys.size()))return;if(count==0){index=order=0;until=timingOffset=0;}
   keys[count++]={ch,note,vel,true};++physical;
  }
  template<class Emit> void noteOff(int ch,int note,Emit emit){
@@ -35,7 +35,7 @@ struct ArpEngine{
  template<class Emit> void step(double sr,double bpm,Emit emit){
   release(emit);if(count==0){playingStep=-1;return;}
   const int length=std::clamp(config.length,1,32),octaves=std::clamp(config.octaves,1,4);int n=index%length;playingStep=n;const auto& st=config.steps[n];
-  double base=sr*60/std::clamp(bpm,20.,400.)*arpBeats(config.division);double interval=base*(1+(order%2==0?1:-1)*std::clamp(config.swing,0.f,.48f));interval=std::max(1.,interval);until+=interval;
+  double base=sr*60/std::clamp(bpm,20.,400.)*arpBeats(config.division);double interval=base*(1+(order%2==0?1:-1)*std::clamp(config.swing,0.f,.48f));double nextOffset=base*.10*std::clamp(double(config.human)/.4,0.,1.)*random();interval=std::max(1.,interval+nextOffset-timingOffset);timingOffset=nextOffset;until+=interval;
   if(st.on){std::array<int,128> sorted{};for(int j=0;j<count;++j)sorted[j]=j;if(config.mode!=4)std::sort(sorted.begin(),sorted.begin()+count,[&](int a,int b){return keys[a].note==keys[b].note?a<b:keys[a].note<keys[b].note;});
    int total=count*octaves,k=order%total;if(config.mode==1)k=total-1-k;else if(config.mode==2&&total>1){int cycle=2*total-2;k=order%cycle;if(k>=total)k=cycle-k;}else if(config.mode==3)k=std::min(total-1,int(random()*total));
    auto key=keys[sorted[k%count]];activeNote=std::clamp(key.note+12*(k/count)+st.pitch,0,127);activeChannel=key.channel;float v=std::clamp(key.velocity*st.velocity*(1+(random()*2-1)*config.human),.01f,1.f);
