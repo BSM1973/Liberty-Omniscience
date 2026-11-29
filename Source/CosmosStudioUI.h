@@ -176,6 +176,53 @@ public:
  }
 };
 
+
+class StudioArpGrid final:public juce::Component{
+ Processor& p;int mode=0,selected=0,drag=-1;juce::RangedAudioParameter* editing=nullptr;
+ juce::Rectangle<float> plot()const{return getLocalBounds().toFloat().reduced(8).withTrimmedTop(8).withTrimmedBottom(50);}
+ int stepAt(float x)const{auto b=plot();return std::clamp(int((x-b.getX())/std::max(1.f,b.getWidth())*32),0,31);}
+ void apply(float y){if(!editing)return;auto b=plot();float v=std::clamp((b.getBottom()-y)/b.getHeight(),0.f,1.f);editing->setValueNotifyingHost(v);repaint();}
+public:
+ explicit StudioArpGrid(Processor& x):p(x){}
+ void setMode(int v){mode=v;repaint();}
+ void mouseDown(const juce::MouseEvent& e)override{selected=stepAt(e.position.x);auto b=plot();if(e.position.y>b.getBottom()){auto key=arpId(selected,"on");p.setArpValue(key,p.arpSteps[selected][0]->load()>.5f?0.f:1.f);repaint();return;}drag=selected;editing=p.state.getParameter(arpId(drag,mode==0?"velocity":mode==1?"gate":"pitch"));if(editing){editing->beginChangeGesture();apply(e.position.y);}}
+ void mouseDrag(const juce::MouseEvent& e)override{apply(e.position.y);}
+ void mouseUp(const juce::MouseEvent&)override{if(editing)editing->endChangeGesture();editing=nullptr;drag=-1;}
+ void paint(juce::Graphics& g)override{
+  auto b=plot();g.fillAll(juce::Colour(0xff0d121c));auto q=p.arpConfig();float dx=b.getWidth()/32;int play=p.arpPlayStep.load();
+  for(int k=0;k<=4;++k){g.setColour(juce::Colour(0xff2c3949));g.drawHorizontalLine(int(b.getY()+b.getHeight()*k/4),b.getX(),b.getRight());}
+  for(int j=0;j<32;++j){auto st=q.steps[j];float x=b.getX()+j*dx;auto cell=juce::Rectangle<float>(x+1,b.getY(),dx-2,b.getHeight());if(j>=q.length){g.setColour(juce::Colour(0xff080b11));g.fillRect(cell);}else if(j==play){g.setColour(juce::Colour(0xff233c52));g.fillRect(cell);}
+   float v=mode==0?st.velocity:mode==1?st.gate:(st.pitch+24)/48.f;auto colour=st.on&&j<q.length?juce::Colour(0xff3b9ec4):juce::Colour(0xff343b47);g.setGradientFill(juce::ColourGradient(colour.brighter(.25f),x,b.getBottom()-v*b.getHeight(),colour.darker(.45f),x,b.getBottom(),false));g.fillRoundedRectangle(cell.withTrimmedTop((1-v)*cell.getHeight()),2);
+   g.setColour(juce::Colour(j%4==0?0xff455a70:0xff263343));g.drawVerticalLine(int(x),b.getY(),b.getBottom());
+   auto button=juce::Rectangle<float>(x+2,b.getBottom()+7,dx-4,24);g.setColour(st.on&&j<q.length?juce::Colour(0xff297d9a):juce::Colour(0xff222831));g.fillRoundedRectangle(button,2);if(j==selected||j==play){g.setColour(juce::Colour(0xff92eaff));g.drawRoundedRectangle(button,2,1);}
+   g.setColour(juce::Colour(0xffbdcbd9));g.setFont(11.f);g.drawText(juce::String(j+1),int(x),int(b.getBottom()+34),int(dx),15,juce::Justification::centred);
+  }
+  if(mode==2){g.setColour(juce::Colour(0xff94a6bb));g.drawHorizontalLine(int(b.getCentreY()),b.getX(),b.getRight());}
+ }
+};
+class StudioArpPage final:public juce::Component{
+ Processor& p;using SA=State::SliderAttachment;using CA=State::ComboBoxAttachment;using BA=State::ButtonAttachment;
+ StudioArpGrid grid;juce::ToggleButton enabled{"ARP"},latch{"Latch"};juce::ComboBox direction,division,patterns;std::array<juce::Slider,5> sliders;std::array<juce::TextButton,3> modes;juce::TextButton reset{"RESET"},importMidi{"IMPORT MIDI"},exportMidi{"EXPORT MIDI"};juce::Label status;
+ std::array<std::unique_ptr<SA>,5> sa;std::array<std::unique_ptr<CA>,2> ca;std::array<std::unique_ptr<BA>,2> ba;std::unique_ptr<juce::FileChooser> chooser;
+ void file(bool save){chooser=std::make_unique<juce::FileChooser>(save?"Exporter le pattern MIDI":"Importer un pattern MIDI",juce::File::getSpecialLocation(juce::File::userDocumentsDirectory).getChildFile("Cosmos-Arp.mid"),"*.mid;*.midi");auto safe=juce::Component::SafePointer<StudioArpPage>(this);chooser->launchAsync((save?juce::FileBrowserComponent::saveMode|juce::FileBrowserComponent::warnAboutOverwriting:juce::FileBrowserComponent::openMode)|juce::FileBrowserComponent::canSelectFiles,[safe,save](const juce::FileChooser& fc){if(!safe||fc.getResult()==juce::File())return;bool ok=save?safe->writeMidi(fc.getResult().withFileExtension("mid")):safe->readMidi(fc.getResult());safe->status.setText(ok?(save?juce::String::fromUTF8("Pattern MIDI exporté"):juce::String::fromUTF8("Pattern MIDI importé")):juce::String::fromUTF8("Échec : fichier MIDI incompatible"),juce::dontSendNotification);});}
+ bool writeMidi(const juce::File& f){auto q=p.arpConfig();juce::MidiMessageSequence seq;double tick=960*cosmos::arpBeats(q.division),pos=0;for(int j=0;j<q.length;++j){auto st=q.steps[j];double dur=tick*(1+(j%2==0?1:-1)*q.swing);if(st.on){auto on=juce::MidiMessage::noteOn(1,60+st.pitch,st.velocity);on.setTimeStamp(pos);seq.addEvent(on);auto off=juce::MidiMessage::noteOff(1,60+st.pitch);off.setTimeStamp(pos+std::max(1.,dur*st.gate*q.gate));seq.addEvent(off);}pos+=dur;}seq.updateMatchedPairs();juce::MidiFile midi;midi.setTicksPerQuarterNote(960);midi.addTrack(seq);juce::FileOutputStream out(f);if(!out.openedOk())return false;out.setPosition(0);out.truncate();return midi.writeTo(out,0);}
+ bool readMidi(const juce::File& f){if(f.getSize()>8*1024*1024)return false;juce::FileInputStream in(f);juce::MidiFile midi;if(!in.openedOk()||!midi.readFrom(in)||midi.getTimeFormat()<=0)return false;auto q=p.arpConfig();double tick=midi.getTimeFormat()*cosmos::arpBeats(q.division);for(auto& st:q.steps)st.on=false;int last=-1;for(int k=0;k<midi.getNumTracks();++k){auto* seq=midi.getTrack(k);if(!seq)continue;for(int i=0;i<seq->getNumEvents();++i){auto* ev=seq->getEventPointer(i);auto m=ev->message;if(!m.isNoteOn())continue;int j=int(std::round(m.getTimeStamp()/tick));if(j<0||j>=32||q.steps[j].on)continue;auto& st=q.steps[j];st.on=true;st.velocity=m.getFloatVelocity();st.pitch=std::clamp(m.getNoteNumber()-60,-24,24);int end=seq->getIndexOfMatchingKeyUp(i);st.gate=end>=0?std::clamp(float((seq->getEventPointer(end)->message.getTimeStamp()-m.getTimeStamp())/tick),.05f,1.f):.85f;last=std::max(last,j);}}if(last<0)return false;q.length=last+1;q.swing=0;q.gate=1;p.loadArp(q);grid.repaint();return true;}
+public:
+ explicit StudioArpPage(Processor& x):p(x),grid(x){
+  for(auto* c:std::array<juce::Component*,9>{&enabled,&latch,&direction,&division,&patterns,&reset,&importMidi,&exportMidi,&status})addAndMakeVisible(*c);addAndMakeVisible(grid);
+  ba[0]=std::make_unique<BA>(p.state,"arpEnabled",enabled);ba[1]=std::make_unique<BA>(p.state,"arpLatch",latch);
+  direction.addItemList({"Up","Down","Up/Down","Random","As Played"},1);division.addItemList({"1/4","1/8","1/16","1/32","1/8T","1/16T","1/32T"},1);ca[0]=std::make_unique<CA>(p.state,"arpMode",direction);ca[1]=std::make_unique<CA>(p.state,"arpDivision",division);
+  const char* keys[]={"arpLength","arpOctaves","arpSwing","arpHuman","arpGate"};for(int i=0;i<5;++i){auto& v=sliders[i];v.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);v.setTextBoxStyle(juce::Slider::TextBoxBelow,false,62,18);addAndMakeVisible(v);sa[i]=std::make_unique<SA>(p.state,keys[i],v);v.setNumDecimalPlacesToDisplay(i<2?0:2);}
+  const char* names[]={"Pulse","Octave","Groove","Staccato","Minimal","Shuffle","Triplets","Evolution","Melodic","Human"};for(int i=0;i<100;++i)patterns.addItem(juce::String(names[i/10])+" "+juce::String(i%10+1),i+1);patterns.setTextWhenNothingSelected("100 patterns");patterns.onChange=[this]{if(int i=patterns.getSelectedId();i>0){auto q=cosmos::arpFactory(i-1);q.enabled=p.arpConfig().enabled;p.loadArp(q);grid.repaint();}};
+  const char* labels[]={"VELOCITY","GATE","PITCH"};for(int j=0;j<3;++j){modes[j].setButtonText(labels[j]);addAndMakeVisible(modes[j]);modes[j].onClick=[this,j]{for(int k=0;k<3;++k)modes[k].setToggleState(k==j,juce::dontSendNotification);grid.setMode(j);};}modes[0].setToggleState(true,juce::dontSendNotification);
+  reset.onClick=[this]{auto q=cosmos::ArpConfig{};q.enabled=p.arpConfig().enabled;p.loadArp(q);patterns.setSelectedId(0,juce::dontSendNotification);grid.repaint();};importMidi.onClick=[this]{file(false);};exportMidi.onClick=[this]{file(true);};status.setJustificationType(juce::Justification::centredLeft);status.setText("MIDI : pattern monodique, note de base C4",juce::dontSendNotification);
+ }
+ void update(){grid.repaint();}
+ void paint(juce::Graphics& g)override{g.fillAll(juce::Colour(0xff151922));g.setColour(juce::Colour(0xff57cbe8));g.setFont(juce::Font(juce::FontOptions(22.f,juce::Font::bold)));g.drawText("COSMOS ARPEGGIATOR",12,4,getWidth()-24,32,juce::Justification::centred);g.setColour(juce::Colour(0xffc2cedc));g.setFont(12.f);const char* names[]={"PAS","OCTAVES","SWING","HUMANIZE","GATE"};for(int j=0;j<5;++j)g.drawText(names[j],320+j*108,52,104,16,juce::Justification::centred);g.drawText("TEMPO DAW / "+juce::String(p.studioTempo.load(),1)+" BPM",14,124,282,22,juce::Justification::centredLeft);}
+ void resized()override{enabled.setBounds(14,42,88,28);latch.setBounds(108,42,90,28);patterns.setBounds(14,76,282,29);direction.setBounds(14,155,139,30);division.setBounds(158,155,138,30);for(int j=0;j<5;++j)sliders[j].setBounds(333+j*108,70,80,90);for(int j=0;j<3;++j)modes[j].setBounds(320+j*124,166,118,28);grid.setBounds(12,205,getWidth()-24,236);reset.setBounds(12,451,100,32);importMidi.setBounds(122,451,142,32);exportMidi.setBounds(274,451,142,32);status.setBounds(426,451,getWidth()-438,32);}
+ bool qualify(){bool ok=true;for(int i=0;i<getNumChildComponents();++i){auto* a=getChildComponent(i);ok&=getLocalBounds().contains(a->getBounds());for(int j=i+1;j<getNumChildComponents();++j)ok&=!a->getBounds().intersects(getChildComponent(j)->getBounds());}return ok;}
+};
+
 class StudioShell final : public juce::Component, private juce::ListBoxModel {
  using SA=State::SliderAttachment;using CA=State::ComboBoxAttachment;using BA=State::ButtonAttachment;
  static juce::Colour bg(){return juce::Colour(0xff15171e);}
@@ -183,10 +230,10 @@ class StudioShell final : public juce::Component, private juce::ListBoxModel {
  static juce::Colour accent(){return juce::Colour(0xff55cce8);}
  static juce::String letter(int k){return juce::String::charToString(juce::juce_wchar('A'+k));}
  Processor& p;StudioLook studioLook;
- juce::Component mainPage,layerPage,rackPage;
+ juce::Component mainPage,layerPage,rackPage;StudioArpPage arpPage;
  juce::Label patchName;juce::TextEditor query;juce::ComboBox library,category;juce::ListBox list;
  juce::TextButton previous{"<"},next{">"},expert{juce::String::fromUTF8("ÉDITION AVANCÉE")},favorite{"FAVORI"},previewButton{juce::String::fromUTF8("PRÉÉCOUTE")};juce::ToggleButton onlyFavorites{"Favoris"};juce::ComboBox sort;juce::Label metadata;CosmosSourceArt presetArt,sourceArt;bool audition=false;
- std::array<juce::TextButton,7> nav;
+ std::array<juce::TextButton,8> nav;
  juce::Slider master;
  std::unique_ptr<SA> masterAtt;std::array<juce::Slider,4> footerGain;std::array<std::unique_ptr<SA>,4> footerAtt;std::array<juce::TextButton,4> footerLayer;
  std::vector<int> visible;bool selecting=false;int shownProgram=-1,page=0,layer=0,osc=0,lfo=0,rack=4,bank=0;
@@ -392,9 +439,9 @@ class StudioShell final : public juce::Component, private juce::ListBoxModel {
 public:
  std::function<void(int,int,int)> openAdvanced; // page: 0 layer,1 oscillator,2 grains,3 filters,4 matrix,5 envelopes,6 FX,7 NEXUS
  std::function<void(int,int)> importAudio;
- explicit StudioShell(Processor& processor):p(processor){
+ explicit StudioShell(Processor& processor):p(processor),arpPage(processor){
   setLookAndFeel(&studioLook);
-  addAndMakeVisible(mainPage);addAndMakeVisible(layerPage);addAndMakeVisible(rackPage);
+  addAndMakeVisible(mainPage);addAndMakeVisible(layerPage);addAndMakeVisible(rackPage);addAndMakeVisible(arpPage);
   box(*this,library,{"Toutes les collections",juce::String::fromUTF8("Synthèse"),"Granulaire","Filtres","Mutations"});library.setSelectedId(1,juce::dontSendNotification);
   juce::StringArray cats{juce::String::fromUTF8("Toutes les catégories")};for(auto* name:categories)cats.add(name);
   box(*this,category,cats);category.setSelectedId(1,juce::dontSendNotification);
@@ -409,8 +456,8 @@ public:
   button(*this,previous,"<",[this]{step(-1);});button(*this,next,">",[this]{step(1);});
   button(*this,expert,juce::String::fromUTF8("AVANCÉ"),[this]{if(openAdvanced)openAdvanced(page==2?6:page==1?0:7,page==2?rack:layer,page==2?bank*4:osc);});
   knob(*this,master);masterAtt=std::make_unique<SA>(p.state,"master",master);format(master);
-  const char* titles[]={"NEXUS","MAIN","A","B","C","D","FX"};
-  for(int j=0;j<7;++j)button(*this,nav[j],titles[j],[this,j]{if(j==0){if(openAdvanced)openAdvanced(7,layer,0);}else if(j==1)showPage(0);else if(j==6)showPage(2);else{layer=j-2;osc=0;bindLayer();showPage(1);}});
+  const char* titles[]={"NEXUS","MAIN","A","B","C","D","FX","ARP"};
+  for(int j=0;j<8;++j)button(*this,nav[j],titles[j],[this,j]{if(j==0){if(openAdvanced)openAdvanced(7,layer,0);}else if(j==1)showPage(0);else if(j==6)showPage(2);else if(j==7)showPage(3);else{layer=j-2;osc=0;bindLayer();showPage(1);}});
   for(int k=0;k<4;++k){footerGain[k].setSliderStyle(juce::Slider::LinearHorizontal);footerGain[k].setTextBoxStyle(juce::Slider::NoTextBox,false,0,0);footerGain[k].setTooltip("Niveau de la couche "+letter(k));addAndMakeVisible(footerGain[k]);footerAtt[k]=std::make_unique<SA>(p.state,id(k,"gain"),footerGain[k]);button(*this,footerLayer[k],letter(k),[this,k]{layer=k;osc=0;bindLayer();showPage(1);});}
   for(int k=0;k<4;++k){auto& s=strips[k];add(mainPage,s.active);s.enable=std::make_unique<BA>(p.state,id(k,"enabled"),s.active);button(mainPage,s.edit,juce::String::fromUTF8("ÉDITER ")+letter(k),[this,k]{layer=k;osc=0;bindLayer();showPage(1);});
    const char* sk[]={"gain","pan","cutoff","attack","release"};for(int j=0;j<5;++j){knob(mainPage,s.value[j],j==0);s.att[j]=std::make_unique<SA>(p.state,id(k,sk[j]),s.value[j]);format(s.value[j],j==2?0:j>=3?3:2);}
@@ -446,9 +493,9 @@ public:
  }
  ~StudioShell()override{p.studioSpectrumBank.store(-1);p.requestBrowserPreview(-1);list.setModel(nullptr);setLookAndFeel(nullptr);}
  void stopAudition(){p.studioSpectrumBank.store(-1);audition=false;previewButton.setToggleState(false,juce::dontSendNotification);p.requestBrowserPreview(-1);}
- void showPage(int which){if(which!=2)p.studioSpectrumBank.store(-1);page=which;mainPage.setVisible(which==0);layerPage.setVisible(which==1);rackPage.setVisible(which==2);for(int j=0;j<7;++j)nav[j].setToggleState(j==(which==0?1:which==1?layer+2:6),juce::dontSendNotification);repaint();}
+ void showPage(int which){if(which!=2)p.studioSpectrumBank.store(-1);page=which;mainPage.setVisible(which==0);layerPage.setVisible(which==1);rackPage.setVisible(which==2);arpPage.setVisible(which==3);for(int j=0;j<8;++j)nav[j].setToggleState(j==(which==0?1:which==1?layer+2:which==2?6:7),juce::dontSendNotification);repaint();}
  void update(const cosmos::Patch& patch){
-  syncPreset();favorite.setToggleState(p.browserFavorites[p.getCurrentProgram()].load(),juce::dontSendNotification);
+  if(page==3)arpPage.update();syncPreset();favorite.setToggleState(p.browserFavorites[p.getCurrentProgram()].load(),juce::dontSendNotification);
   if(page==1){const auto& l=patch.layer[layer];lfoGraph.update(patch.lfo[lfo],p.lfoPhaseView[lfo].load());miniFilter.update(l.filter1,l.filter2,p.getSampleRate()>0?p.getSampleRate():48000.);std::array<float,4> values{};for(int j=0;j<4;++j)if(auto* par=p.state.getParameter(id(layer,keys[j+4])))values[j]=par->getValue();adsrGraph.update(values);auto o=l.osc[osc];auto* sample=l.sample;
    if(o.mode==cosmos::OscMode::granular&&o.grain.source>0&&o.grain.source<=int(cosmos::factoryGrains().size()))sample=&cosmos::factoryGrains()[size_t(o.grain.source-1)];
    std::array<float,16> positions{};for(int i=0;i<16;++i)positions[i]=p.grainView[layer][osc][i].load(std::memory_order_relaxed);
@@ -467,14 +514,14 @@ public:
   textAt(g,"O M N I S C I E N C E",377,36,715,48,32.f);
   textAt(g,"HYBRID POWER SYNTHESIZER",285,87,220,18,11.f);
   textAt(g,"MASTER",1096,11,88,17,11.f);
-  if(page==0)paintMain(g);else if(page==1){textAt(g,"COUCHE "+letter(layer)+juce::String::fromUTF8("   /   SYNTHÈSE HYBRIDE"),280,164,896,28,18.f,accent());paintLayer(g);}else paintRack(g);
+  if(page==0)paintMain(g);else if(page==1){textAt(g,"COUCHE "+letter(layer)+juce::String::fromUTF8("   /   SYNTHÈSE HYBRIDE"),280,164,896,28,18.f,accent());paintLayer(g);}else if(page==2)paintRack(g);
   g.setColour(juce::Colour(0xff282e45));g.fillRoundedRectangle(272,695,924,57,4);
   textAt(g,"MIXAGE DES COUCHES",280,697,900,17,11.f,juce::Colour(0xffa8b6d0));
  }
  void resized()override{
   library.setBounds(14,67,240,30);category.setBounds(14,119,240,30);query.setBounds(14,157,240,30);presetArt.setBounds(14,198,240,108);metadata.setBounds(14,309,240,19);sort.setBounds(14,333,130,26);onlyFavorites.setBounds(149,333,105,26);list.setBounds(14,365,240,304);favorite.setBounds(14,674,116,29);previewButton.setBounds(138,674,116,29);previous.setBounds(14,709,116,32);next.setBounds(138,709,116,32);
   patchName.setBounds(510,87,531,29);master.setBounds(1106,28,76,77);expert.setBounds(1060,118,124,29);
-  for(int j=0;j<7;++j)nav[j].setBounds(280+j*110,118,105,29);
+  for(int j=0;j<8;++j)nav[j].setBounds(280+j*97,118,92,29);arpPage.setBounds(280,168,908,520);
   for(int j=0;j<4;++j){footerLayer[j].setBounds(287+224*j,719,38,25);footerGain[j].setBounds(331+224*j,719,169,25);}
   for(auto* c:{&mainPage,&layerPage,&rackPage})c->setBounds(0,0,1200,760);
   // Page containers must not intercept the persistent header/browser.
@@ -545,9 +592,10 @@ public:
   bool ok=qualifyBindings();if(width==1200){ok&=qualifyRackPlus();ok&=qualifyRackMove();}library.setSelectedId(1,juce::dontSendNotification);category.setSelectedId(1,juce::dontSendNotification);query.clear();refreshList();ok&=visible.size()==370;query.setText("Dawn",false);refreshList();ok&=!visible.empty()&&visible.size()<370;query.clear();const bool old=p.browserFavorites[0].load();p.browserFavorites[0].store(true);onlyFavorites.setToggleState(true,juce::dontSendNotification);refreshList();ok&=std::find(visible.begin(),visible.end(),0)!=visible.end();for(int index:visible)ok&=p.browserFavorites[index].load();p.browserFavorites[0].store(old);onlyFavorites.setToggleState(false,juce::dontSendNotification);refreshList();for(int i=0;i<10;++i){if(i==0)showPage(0);else if(i==5){rack=4;bank=0;bindRack();showPage(2);}else{layer=i<=4?i-1:0;osc=0;module=i>=6?i-5:0;bindLayer();showPage(1);}
    update(p.patch());auto* panel=page==0?&mainPage:page==1?&layerPage:&rackPage;
    for(int j=0;j<panel->getNumChildComponents();++j){auto* a=panel->getChildComponent(j);if(!a->isVisible())continue;ok&=panel->getLocalBounds().contains(a->getBounds());for(int k=j+1;k<panel->getNumChildComponents();++k){auto* b=panel->getChildComponent(k);if(b->isVisible()&&a->getBounds().intersects(b->getBounds())){ok=false;juce::Logger::writeToLog("Studio layout overlap: "+juce::String(i)+" "+a->getBounds().toString()+" / "+b->getBounds().toString());}}}
-   for(int j=0;j<getNumChildComponents();++j){auto* a=getChildComponent(j);if(!a->isVisible()||a==&mainPage||a==&layerPage||a==&rackPage)continue;ok&=getLocalBounds().contains(a->getBounds());for(int k=j+1;k<getNumChildComponents();++k){auto* b=getChildComponent(k);if(!b->isVisible()||b==&mainPage||b==&layerPage||b==&rackPage)continue;ok&=!a->getBounds().intersects(b->getBounds());}for(int k=0;k<panel->getNumChildComponents();++k){auto* b=panel->getChildComponent(k);if(b->isVisible())ok&=!a->getBounds().intersects(b->getBounds());}}
+   for(int j=0;j<getNumChildComponents();++j){auto* a=getChildComponent(j);if(!a->isVisible()||a==&mainPage||a==&layerPage||a==&rackPage||a==&arpPage)continue;ok&=getLocalBounds().contains(a->getBounds());for(int k=j+1;k<getNumChildComponents();++k){auto* b=getChildComponent(k);if(!b->isVisible()||b==&mainPage||b==&layerPage||b==&rackPage||b==&arpPage)continue;ok&=!a->getBounds().intersects(b->getBounds());}for(int k=0;k<panel->getNumChildComponents();++k){auto* b=panel->getChildComponent(k);if(b->isVisible())ok&=!a->getBounds().intersects(b->getBounds());}}
    auto img=createComponentSnapshot(getLocalBounds(),true,float(width)/1200.f);juce::FileOutputStream stream(dir.getChildFile("studio-"+juce::String(width)+"-page-"+juce::String(i)+".png"));juce::PNGImageFormat png;ok&=stream.openedOk()&&png.writeImageToStream(img,stream);
   }
+  {showPage(3);ok&=arpPage.qualify();auto img=createComponentSnapshot(getLocalBounds(),true,float(width)/1200.f);juce::FileOutputStream stream(dir.getChildFile("studio-arp-"+juce::String(width)+".png"));juce::PNGImageFormat png;ok&=stream.openedOk()&&png.writeImageToStream(img,stream);}
   if(width==1200||width==1024){
    const bool precedingOk=ok;ok=true;
    rack=4;bank=0;bindRack();showPage(2);

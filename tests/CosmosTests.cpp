@@ -1,4 +1,5 @@
 #include "CosmosEngine.h"
+#include "CosmosArp.h"
 #include "CosmosMotion.h"
 #include "CosmosTrajectory.h"
 #include "CosmosMutation.h"
@@ -563,5 +564,8 @@ int main(){
   int trimmed=0;for(int type=1;type<cosmos::fxTypes;++type)for(int profile=1;profile<=3;++profile){float g=cosmos::fxProfileTrim(type,profile);check(g>0&&g<=1,"profile trim safe");trimmed+=g<1;}check(trimmed==47,"47 calibrated profiles");
  }
  {auto e=std::make_unique<cosmos::Engine>();e->prepare(48000);e->noteOn(0,60,.8f);e->startBrowserPreview(60);check(e->browserPreviewVoices()==1,"Browser preview voice allocated");e->noteOff(0,60);check(e->browserPreviewVoices()==1,"Host note off leaves browser preview held");e->stopBrowserPreview();check(e->browserPreviewVoices()==0,"Browser preview released");}
+ {
+  cosmos::ArpEngine arp;cosmos::ArpConfig c;c.enabled=true;c.length=4;c.gate=1;std::vector<int> notes,starts;int sample=0;auto emit=[&](bool on,int,int note,float){if(on){notes.push_back(note);starts.push_back(sample);}};arp.configure(c,emit);arp.noteOn(0,64,.8f);arp.noteOn(0,60,.8f);arp.noteOn(0,67,.8f);for(int n=0;n<24000;n+=128)arp.advance(std::min(128,24000-n),48000,120,emit,[&](int,int count){sample+=count;});check(notes==std::vector<int>({60,64,67,60}),"ARP up ordering");check(starts==std::vector<int>({0,6000,12000,18000}),"ARP tempo sample timing");arp.noteOff(0,60,emit);arp.noteOff(0,64,emit);arp.noteOff(0,67,emit);check(arp.count==0&&arp.activeNote<0,"ARP no hanging note");for(int j=0;j<100;++j){auto q=cosmos::arpFactory(j);check(q.length>=1&&q.length<=32&&q.steps[0].on,"ARP factory pattern");}
+ }
  std::cout<<"Cosmos foundation, hybrid, granular, HD, grouped, tiled, SIMD interpolation and Hann A/B tests passed\n";
 }
