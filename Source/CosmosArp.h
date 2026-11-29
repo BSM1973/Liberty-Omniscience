@@ -17,11 +17,15 @@ inline ArpConfig arpFactory(int index){
 }
 struct ArpEngine{
  struct Key{int channel=0,note=0;float velocity=0;bool down=false;};
- std::array<Key,128> keys{};int count=0,physical=0,index=0,order=0,playingStep=-1,activeChannel=-1,activeNote=-1;double until=0,off=0,timingOffset=0;uint32_t rng=0x1234abcd;ArpConfig config{};
+ std::array<Key,128> keys{};std::array<bool,16> pedal{};int count=0,physical=0,index=0,order=0,playingStep=-1,activeChannel=-1,activeNote=-1;double until=0,off=0,timingOffset=0;uint32_t rng=0x1234abcd;ArpConfig config{};
  float random(){rng=rng*1664525u+1013904223u;return float(rng>>8)/16777216.f;}
  template<class Emit> void release(Emit emit){if(activeNote>=0)emit(false,activeChannel,activeNote,0.f);activeNote=activeChannel=-1;off=0;}
- template<class Emit> void clear(Emit emit){release(emit);count=physical=index=order=0;playingStep=-1;until=timingOffset=0;}
- template<class Emit> void configure(const ArpConfig& c,Emit emit){if(c.enabled!=config.enabled)clear(emit);else if(config.latch&&!c.latch&&physical==0)clear(emit);config=c;}
+ template<class Emit> void clearNotes(Emit emit){release(emit);count=physical=index=order=0;playingStep=-1;until=timingOffset=0;}
+ template<class Emit> void clear(Emit emit){clearNotes(emit);pedal.fill(false);}
+ bool sustained(int ch)const{return ch>=0&&ch<int(pedal.size())&&pedal[ch];}
+ template<class Emit> void prune(Emit emit){int keep=0;for(int i=0;i<count;++i)if(keys[i].down||sustained(keys[i].channel))keys[keep++]=keys[i];count=keep;if(count==0)clearNotes(emit);}
+ template<class Emit> void configure(const ArpConfig& c,Emit emit){if(c.enabled!=config.enabled)clear(emit);else if(config.latch&&!c.latch)prune(emit);config=c;}
+ template<class Emit> void sustain(int ch,bool down,Emit emit){if(ch<0||ch>=int(pedal.size()))return;pedal[ch]=down;if(!down&&!config.latch)prune(emit);}
  void noteOn(int ch,int note,float vel){
   if(count>0&&physical==0&&config.latch){count=0;index=order=0;until=timingOffset=0;}
   for(int i=0;i<count;++i)if(keys[i].channel==ch&&keys[i].note==note){if(!keys[i].down)++physical;keys[i].down=true;keys[i].velocity=vel;return;}
@@ -29,8 +33,8 @@ struct ArpEngine{
   keys[count++]={ch,note,vel,true};++physical;
  }
  template<class Emit> void noteOff(int ch,int note,Emit emit){
-  for(int i=0;i<count;++i)if(keys[i].channel==ch&&keys[i].note==note&&keys[i].down){keys[i].down=false;--physical;if(!config.latch){for(int j=i;j<count-1;++j)keys[j]=keys[j+1];--count;}break;}
-  if(count==0)clear(emit);
+  for(int i=0;i<count;++i)if(keys[i].channel==ch&&keys[i].note==note&&keys[i].down){keys[i].down=false;--physical;if(!config.latch&&!sustained(ch)){for(int j=i;j<count-1;++j)keys[j]=keys[j+1];--count;}break;}
+  if(count==0)clearNotes(emit);
  }
  template<class Emit> void step(double sr,double bpm,Emit emit){
   release(emit);if(count==0){playingStep=-1;return;}
