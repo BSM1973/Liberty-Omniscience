@@ -62,7 +62,7 @@ public:
   if(phase>=0&&phase<=1){g.setColour(juce::Colour(0xff79ddbc));g.drawVerticalLine(int(b.getX()+phase*b.getWidth()),b.getY(),b.getBottom());}
  }
 };
-class StudioAdsrGraph final:public juce::Component{
+class StudioAdsrGraph final:public juce::Component,public juce::SettableTooltipClient{
  std::array<float,4> values{};int handle=-1;float initial=0;juce::Point<float> origin;
  juce::Rectangle<float> graph()const{return getLocalBounds().toFloat().reduced(8);}
  std::array<juce::Point<float>,5> nodes()const{auto b=graph();auto x=[&](float q){return b.getX()+q*b.getWidth();};return {{{x(0),b.getBottom()},{x(.04f+.24f*values[0]),b.getY()},{x(.32f+.24f*values[1]),b.getBottom()-values[2]*b.getHeight()},{x(.66f),b.getBottom()-values[2]*b.getHeight()},{x(.73f+.27f*values[3]),b.getBottom()}}};}
@@ -178,7 +178,7 @@ class StudioShell final : public juce::Component, private juce::ListBoxModel {
   for(auto& a:oscAtt)a.reset();grainSourceAtt.reset();grainWindowAtt.reset();for(auto& a:grainFlagsAtt)a.reset();
   static constexpr const char* controls[5][4]={{"level","tune","morph","drive"},{"unison","detune","drift","level"},{"ratio","depth","tune","level"},{"ratio","depth","drive","level"},{"gSize","gDensity","gPosition","gSpread"}};
   for(int j=0;j<4;++j){oscAtt[j]=std::make_unique<SA>(p.state,oid(layer,osc,controls[module][j]),oscKnob[j]);format(oscKnob[j],module==1&&j==0?0:module==4&&j<2?1:2);}
-  bool grains=module==4;grainSource.setVisible(grains);grainWindow.setVisible(grains);grainFreeze.setVisible(grains);grainReverse.setVisible(grains);grainSync.setVisible(grains);grainDetail.setVisible(!grains);hardSync.setVisible(!grains);ringMod.setVisible(!grains);
+  bool grains=module==4;grainSource.setVisible(grains);grainWindow.setVisible(grains);grainFreeze.setVisible(grains);grainReverse.setVisible(grains);grainSync.setVisible(grains);oscDetail.setVisible(!grains);grainDetail.setVisible(true);hardSync.setVisible(!grains);ringMod.setVisible(!grains);
   if(grains){grainSourceAtt=std::make_unique<CA>(p.state,oid(layer,osc,"gSource"),grainSource);grainWindowAtt=std::make_unique<CA>(p.state,oid(layer,osc,"gWindow"),grainWindow);std::array<juce::ToggleButton*,3> buttons{&grainFreeze,&grainReverse,&grainSync};for(int j=0;j<3;++j)grainFlagsAtt[j]=std::make_unique<BA>(p.state,oid(layer,osc,grainFlags[j]),*buttons[j]);}
   for(int j=0;j<5;++j)moduleButtons[j].setToggleState(j==module,juce::dontSendNotification);repaint();
  }
@@ -206,7 +206,7 @@ class StudioShell final : public juce::Component, private juce::ListBoxModel {
    r.enabled.reset();r.typeAtt.reset();for(auto& a:r.att)a.reset();
    r.typeAtt=std::make_unique<CA>(p.state,fxid(rack,slot,"type"),r.type);
    r.enabled=std::make_unique<BA>(p.state,fxid(rack,slot,"enabled"),r.active);
-   const char* k[]={"mix","a","b","output"};for(int m=0;m<4;++m)r.att[m]=std::make_unique<SA>(p.state,fxid(rack,slot,k[m]),r.knobs[m]);
+   const char* k[]={"mix","a","b","output"};for(int m=0;m<4;++m)r.att[m]=std::make_unique<SA>(p.state,fxid(rack,slot,k[m]),r.knobs[m]);format(r.knobs[m]);
    r.up.setEnabled(slot>0);r.down.setEnabled(slot<7);
   }
   repaint();
@@ -259,12 +259,12 @@ public:
   patchName.setJustificationType(juce::Justification::centred);patchName.setColour(juce::Label::textColourId,accent());patchName.setFont(juce::Font(juce::FontOptions(19.f)));addAndMakeVisible(patchName);
   button(*this,previous,"<",[this]{step(-1);});button(*this,next,">",[this]{step(1);});
   button(*this,expert,juce::String::fromUTF8("AVANCÉ"),[this]{if(openAdvanced)openAdvanced(page==2?6:page==1?0:7,page==2?rack:layer,page==2?bank*4:osc);});
-  knob(*this,master);masterAtt=std::make_unique<SA>(p.state,"master",master);
+  knob(*this,master);masterAtt=std::make_unique<SA>(p.state,"master",master);format(master);
   const char* titles[]={"NEXUS","MAIN","A","B","C","D","FX"};
   for(int j=0;j<7;++j)button(*this,nav[j],titles[j],[this,j]{if(j==0){if(openAdvanced)openAdvanced(7,layer,0);}else if(j==1)showPage(0);else if(j==6)showPage(2);else{layer=j-2;osc=0;bindLayer();showPage(1);}});
   for(int k=0;k<4;++k){footerGain[k].setSliderStyle(juce::Slider::LinearHorizontal);footerGain[k].setTextBoxStyle(juce::Slider::NoTextBox,false,0,0);footerGain[k].setTooltip("Niveau de la couche "+letter(k));addAndMakeVisible(footerGain[k]);footerAtt[k]=std::make_unique<SA>(p.state,id(k,"gain"),footerGain[k]);button(*this,footerLayer[k],letter(k),[this,k]{layer=k;osc=0;bindLayer();showPage(1);});}
   for(int k=0;k<4;++k){auto& s=strips[k];add(mainPage,s.active);s.enable=std::make_unique<BA>(p.state,id(k,"enabled"),s.active);button(mainPage,s.edit,juce::String::fromUTF8("ÉDITER ")+letter(k),[this,k]{layer=k;osc=0;bindLayer();showPage(1);});
-   const char* sk[]={"gain","pan","cutoff","attack","release"};for(int j=0;j<5;++j){knob(mainPage,s.value[j],j==0);s.att[j]=std::make_unique<SA>(p.state,id(k,sk[j]),s.value[j]);}
+   const char* sk[]={"gain","pan","cutoff","attack","release"};for(int j=0;j<5;++j){knob(mainPage,s.value[j],j==0);s.att[j]=std::make_unique<SA>(p.state,id(k,sk[j]),s.value[j]);format(s.value[j],j==2?0:j>=3?3:2);}
   }
   add(layerPage,layerOn);add(layerPage,hardSync);add(layerPage,ringMod);
   box(layerPage,oscModeBox,{"Analogique","Wavetable HD","FM / PM","AM","Sample","Granulaire"});box(layerPage,oscWaveBox,{"Sinus","Dent de scie",juce::String::fromUTF8("Carrée"),"Triangle"});box(layerPage,filterBox,filterNames);
@@ -272,7 +272,7 @@ public:
   for(int j=0;j<5;++j)button(layerPage,oscButtons[j],"OSC "+juce::String(j+1),[this,j]{osc=j;bindOsc();});
   for(int j=0;j<8;++j)button(layerPage,lfoButtons[j],juce::String(j+1),[this,j]{lfo=j;bindLfo();});
   for(auto& s:layerKnob)knob(layerPage,s);for(auto& s:adsr)knob(layerPage,s,true);for(auto& s:oscKnob)knob(layerPage,s);for(auto& s:lfoKnob)knob(layerPage,s);
-  add(layerPage,sourcePreview);add(layerPage,sourceArt);add(layerPage,lfoGraph);add(layerPage,adsrGraph);add(layerPage,miniFilter);
+  add(layerPage,sourcePreview);add(layerPage,sourceArt);add(layerPage,lfoGraph);add(layerPage,adsrGraph);adsrGraph.setTooltip(juce::String::fromUTF8("ADSR : glisser les quatre poignées (échelle normalisée)."));add(layerPage,miniFilter);
   adsrGraph.edit=[this](int j,float v,bool begin,bool end){if(auto* par=p.state.getParameter(id(layer,keys[j+4]))){if(begin)par->beginChangeGesture();if(!end)par->setValueNotifyingHost(v);if(end)par->endChangeGesture();}};
   miniFilter.onCutoff=[this](int which,float hz,bool begin,bool end){if(auto* par=p.state.getParameter(id(layer,which?"f2Cutoff":"cutoff"))){if(begin)par->beginChangeGesture();par->setValueNotifyingHost(par->convertTo0to1(juce::jlimit(20.f,20000.f,hz)));if(end)par->endChangeGesture();}};
   button(layerPage,filterSelect,"FILTRE A",[this]{filterIndex=1-filterIndex;bindLayer();});
@@ -342,7 +342,7 @@ public:
   oscModeBox.setBounds(535,268,166,30);oscWaveBox.setBounds(706,268,162,30);sourcePreview.setBounds(535,305,333,139);sourceArt.setBounds(535,305,333,98);sourceArt.setVisible(false);
   sourceName.setBounds(535,449,333,21);for(int j=0;j<5;++j)moduleButtons[j].setBounds(535+67*j,475,65,28);sampleImport.setBounds(535,645,105,28);oscDetail.setBounds(644,645,108,28);grainDetail.setBounds(756,645,112,28);
   for(int j=0;j<4;++j)oscKnob[j].setBounds(537+85*j,528,75,76);
-  hardSync.setBounds(538,610,91,27);ringMod.setBounds(637,610,91,27);grainSource.setBounds(535,607,134,28);grainWindow.setBounds(673,607,70,28);grainFreeze.setBounds(747,607,60,28);grainReverse.setBounds(810,607,60,28);grainSync.setBounds(756,645,112,28);
+  hardSync.setBounds(538,610,91,27);ringMod.setBounds(637,610,91,27);grainSource.setBounds(535,607,134,28);grainWindow.setBounds(673,607,70,28);grainFreeze.setBounds(747,607,60,28);grainReverse.setBounds(810,607,60,28);grainSync.setBounds(644,645,108,28);
   filterSelect.setBounds(894,239,77,29);filterBox.setBounds(976,239,204,29);miniFilter.setBounds(894,273,286,62);for(int j=0;j<4;++j)layerKnob[j+3].setBounds(893+73*j,354,70,62);
   filterDetail.setBounds(894,418,286,19);adsrGraph.setBounds(894,475,286,70);for(int j=0;j<4;++j)adsr[j].setBounds(896+73*j,567,65,71);envDetail.setBounds(894,645,286,28);
   for(int j=0;j<5;++j)rackButtons[j].setBounds(280+113*j,203,108,28);
@@ -352,8 +352,16 @@ public:
    for(int m=0;m<4;++m)r.knobs[m].setBounds(636+94*m,y+24,78,70);
    r.up.setBounds(1118,y+12,58,31);r.down.setBounds(1118,y+52,58,31);}
  }
+ bool qualifyBindings(){
+  bool ok=true;layer=2;osc=3;bindLayer();auto verify=[&](juce::Slider& slider,const juce::String& key){auto* par=p.state.getParameter(key);if(!par){ok=false;return;}float old=par->getValue();float value=par->convertFrom0to1(.65f);slider.setValue(value,juce::sendNotificationSync);ok&=std::abs(par->getValue()-par->convertTo0to1(float(slider.getValue())))<.0001f;par->setValueNotifyingHost(old);};
+  const char* first[]={"level","unison","ratio","ratio","gSize"};for(int j=0;j<5;++j){module=j;bindModule();verify(oscKnob[0],oid(layer,osc,first[j]));}
+  for(int j=0;j<8;++j){lfo=j;bindLfo();verify(lfoKnob[0],lid(j,"rate"));}
+  for(int j=0;j<2;++j){filterIndex=j;bindLayer();verify(layerKnob[3],id(layer,j?"f2Cutoff":"cutoff"));}
+  for(int j=0;j<4;++j)verify(adsr[j],id(layer,keys[j+4]));
+  layer=osc=lfo=module=filterIndex=0;bindLayer();bindLfo();juce::Logger::writeToLog(ok?"Studio modules, LFO, ADSR and filter bindings: passed":"Studio parameter binding QA FAILED");return ok;
+ }
  bool qualify(const juce::File& dir,int width){
-  bool ok=true;library.setSelectedId(1,juce::dontSendNotification);category.setSelectedId(1,juce::dontSendNotification);query.clear();refreshList();ok&=visible.size()==370;query.setText("Dawn",false);refreshList();ok&=!visible.empty()&&visible.size()<370;query.clear();const bool old=p.browserFavorites[0].load();p.browserFavorites[0].store(true);onlyFavorites.setToggleState(true,juce::dontSendNotification);refreshList();ok&=std::find(visible.begin(),visible.end(),0)!=visible.end();for(int index:visible)ok&=p.browserFavorites[index].load();p.browserFavorites[0].store(old);onlyFavorites.setToggleState(false,juce::dontSendNotification);refreshList();for(int i=0;i<10;++i){if(i==0)showPage(0);else if(i==5){rack=4;bank=0;bindRack();showPage(2);}else{layer=i<=4?i-1:0;osc=0;module=i>=6?i-5:0;bindLayer();showPage(1);}
+  bool ok=qualifyBindings();library.setSelectedId(1,juce::dontSendNotification);category.setSelectedId(1,juce::dontSendNotification);query.clear();refreshList();ok&=visible.size()==370;query.setText("Dawn",false);refreshList();ok&=!visible.empty()&&visible.size()<370;query.clear();const bool old=p.browserFavorites[0].load();p.browserFavorites[0].store(true);onlyFavorites.setToggleState(true,juce::dontSendNotification);refreshList();ok&=std::find(visible.begin(),visible.end(),0)!=visible.end();for(int index:visible)ok&=p.browserFavorites[index].load();p.browserFavorites[0].store(old);onlyFavorites.setToggleState(false,juce::dontSendNotification);refreshList();for(int i=0;i<10;++i){if(i==0)showPage(0);else if(i==5){rack=4;bank=0;bindRack();showPage(2);}else{layer=i<=4?i-1:0;osc=0;module=i>=6?i-5:0;bindLayer();showPage(1);}
    update(p.patch());auto* panel=page==0?&mainPage:page==1?&layerPage:&rackPage;
    for(int j=0;j<panel->getNumChildComponents();++j){auto* a=panel->getChildComponent(j);if(!a->isVisible())continue;ok&=panel->getLocalBounds().contains(a->getBounds());for(int k=j+1;k<panel->getNumChildComponents();++k){auto* b=panel->getChildComponent(k);if(b->isVisible()&&a->getBounds().intersects(b->getBounds())){ok=false;juce::Logger::writeToLog("Studio layout overlap: "+juce::String(i)+" "+a->getBounds().toString()+" / "+b->getBounds().toString());}}}
    for(int j=0;j<getNumChildComponents();++j){auto* a=getChildComponent(j);if(!a->isVisible()||a==&mainPage||a==&layerPage||a==&rackPage)continue;ok&=getLocalBounds().contains(a->getBounds());for(int k=j+1;k<getNumChildComponents();++k){auto* b=getChildComponent(k);if(!b->isVisible()||b==&mainPage||b==&layerPage||b==&rackPage)continue;ok&=!a->getBounds().intersects(b->getBounds());}for(int k=0;k<panel->getNumChildComponents();++k){auto* b=panel->getChildComponent(k);if(b->isVisible())ok&=!a->getBounds().intersects(b->getBounds());}}
