@@ -206,7 +206,10 @@ class StudioShell final : public juce::Component, private juce::ListBoxModel {
    r.enabled.reset();r.typeAtt.reset();for(auto& a:r.att)a.reset();
    r.typeAtt=std::make_unique<CA>(p.state,fxid(rack,slot,"type"),r.type);
    r.enabled=std::make_unique<BA>(p.state,fxid(rack,slot,"enabled"),r.active);
-   const char* k[]={"mix","a","b","output"};for(int m=0;m<4;++m)r.att[m]=std::make_unique<SA>(p.state,fxid(rack,slot,k[m]),r.knobs[m]);format(r.knobs[m]);
+   const char* k[]={"mix","a","b","output"};for(int m=0;m<4;++m){
+    r.att[m]=std::make_unique<SA>(p.state,fxid(rack,slot,k[m]),r.knobs[m]);
+    format(r.knobs[m]);
+   }
    r.up.setEnabled(slot>0);r.down.setEnabled(slot<7);
   }
   repaint();
