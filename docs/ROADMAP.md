@@ -245,3 +245,7 @@ Follow-up: actual slider/APVTS roundtrip checks for all five module banks, all e
 
 ### v0.8.2 build hotfix
 Both macOS and Windows builds failed in CosmosStudioUI.h bindRack: the new formatting call referenced loop index m outside its scope. Enclose the attachment and formatting call in the same loop body. All Studio controls, DSP and qualification tests retained.
+
+
+## v0.8.3 PROFESSIONAL FX DESIGNS
+Native v0.8.2 captures inspected: new Studio layer text looks correct, rack has a generic empty face. Replace rack with model-specific metadata and hardware-inspired seven-family panel system, metallic mounting plates, signal lamps, input/mix/output and DSP-specific A/B labels, hide known unused controls, FIR and FFT choices, context-dependent Auto/Sync/Freeze controls. Peak dBFS and dynamics gain-reduction displays use existing DSP telemetry (not calibrated analog VU). Publish all 40 slot peak values each block; no DSP algorithm change. 100-model screenshot and geometry QA at 1024 and 1200 widths, restore parameters after capture. These are 100 model-specific configurations of seven shared panel designs, not 100 individually hand-painted skins. Advanced editor retained; physical display, real audio listening and post-build visual review pending.

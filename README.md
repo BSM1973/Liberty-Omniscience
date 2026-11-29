@@ -1,4 +1,4 @@
-# Liberty Omniscience — v0.8.2 ADVANCED SYNTHESIS STUDIO — interface development
+# Liberty Omniscience — v0.8.3 PROFESSIONAL FX DESIGNS — interface development
 
 Four layers, 20 oscillators, 32 voices, 370 factory presets, 100 native effects in 40 slots and 300 FX profiles. AU/VST3 Apple Silicon and VST3 Windows x64.
 
@@ -15,3 +15,5 @@ Original Studio front end, permanent preset browser, Main and layer A–D views,
 Browser favorites are saved per project; audition requires an active host audio callback. Artwork sidecars: Piano.wav + Piano.png (or .jpg/.jpeg) display the supplied image in the source editor. Factory category art is original vector artwork, not a recording of an acoustic instrument. Multisample engine is not yet implemented.
 
 Integrated WAVE / UNISON / FM / RING MOD / GRAINS parameter banks, selected LFO waveform, editable normalized ADSR and dual filter response. Module selection is separate from the oscillator synthesis mode.
+
+Studio rack: seven visual families, model-specific labels for 100 effects, live sample peak/GR meters, context quality/tempo/freeze and existing expert editor. Automated screenshots for every effect at 1024/1200 widths.
