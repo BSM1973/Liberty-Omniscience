@@ -1,10 +1,10 @@
 // Artwork is original procedural illustration until a real source image is supplied.
 class CosmosSourceArt final:public juce::Component{
- int kind=0,variant=0;juce::String source,checkedPath;juce::Image picture;
+ int kind=0,variant=0;juce::String source;juce::Image picture;
 public:
  void set(int k,int v,juce::String path={}){
-  if(k==kind&&v==variant&&path==source)return;kind=k;variant=v;source=path;picture={};checkedPath={};
-  if(path.isNotEmpty()){auto f=juce::File(path);for(auto* ext:{"png","jpg","jpeg"}){auto image=f.withFileExtension(ext);if(image.existsAsFile()&&image.getSize()>0&&image.getSize()<=16*1024*1024){auto decoded=juce::ImageFileFormat::loadFrom(image);if(decoded.isValid()&&decoded.getWidth()<=4096&&decoded.getHeight()<=4096){picture=decoded;checkedPath=image.getFullPathName();break;}}}}
+  if(k==kind&&v==variant&&path==source)return;kind=k;variant=v;source=path;picture=juce::Image{};
+  if(path.isNotEmpty()){auto f=juce::File(path);for(auto* ext:{"png","jpg","jpeg"}){auto image=f.withFileExtension(ext);if(image.existsAsFile()&&image.getSize()>0&&image.getSize()<=16*1024*1024){auto decoded=juce::ImageFileFormat::loadFrom(image);if(decoded.isValid()&&decoded.getWidth()<=4096&&decoded.getHeight()<=4096){picture=decoded;break;}}}}
   repaint();
  }
  bool hasPhoto()const noexcept{return picture.isValid();}
@@ -236,7 +236,7 @@ public:
  void stopAudition(){audition=false;previewButton.setToggleState(false,juce::dontSendNotification);p.requestBrowserPreview(-1);}
  void showPage(int which){page=which;mainPage.setVisible(which==0);layerPage.setVisible(which==1);rackPage.setVisible(which==2);for(int j=0;j<7;++j)nav[j].setToggleState(j==(which==0?1:which==1?layer+2:6),juce::dontSendNotification);repaint();}
  void update(const cosmos::Patch& patch){
-  syncPreset();
+  syncPreset();favorite.setToggleState(p.browserFavorites[p.getCurrentProgram()].load(),juce::dontSendNotification);
   if(page==1){const auto& l=patch.layer[layer];auto o=l.osc[osc];auto* sample=l.sample;
    if(o.mode==cosmos::OscMode::granular&&o.grain.source>0&&o.grain.source<=int(cosmos::factoryGrains().size()))sample=&cosmos::factoryGrains()[size_t(o.grain.source-1)];
    std::array<float,16> positions{};for(int i=0;i<16;++i)positions[i]=p.grainView[layer][osc][i].load(std::memory_order_relaxed);

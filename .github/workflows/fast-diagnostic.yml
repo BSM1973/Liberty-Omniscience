@@ -51,6 +51,12 @@ jobs:
             cosmos-preset-audio/
             cosmos-ui-qa/
           if-no-files-found: warn
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Omniscience-Studio-screenshots-${{ matrix.name }}
+          path: cosmos-ui-qa/studio-*.png
+          if-no-files-found: warn
       - uses: actions/download-artifact@v4
         with:
           name: Cosmos-preset-QA-${{ matrix.name }}

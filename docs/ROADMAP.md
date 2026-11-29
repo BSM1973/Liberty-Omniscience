@@ -234,3 +234,5 @@ Studio follow-up: permanent layer faders tied directly to existing layer gain pa
 
 ## v0.8.1 PROFESSIONAL SOUND BROWSER
 Persistent category artwork for selected factory patch, project-saved favorites, name sorting, live search and favorite filter. Browser audition uses tagged engine voices with sample-count note release and never releases host-held notes; no preview voice stealing on a full pool. The source illustration accepts real PNG/JPEG artwork next to an imported WAV/AIFF of identical basename. Original vector category illustrations are fallback art, not photographs or claims of sampled instruments. Real multisample mapping and bundled premium instrument photography remain planned; no acoustic multisample content fabricated. Existing preset IDs and DSP parameters preserved. Native browser and preview isolation tests added.
+
+Native Studio screenshots are now also uploaded separately from the audio QA bundle. Added project favorite roundtrip QA. The v0.8.1 factory art is vector illustration; actual source photos require an associated image file.
