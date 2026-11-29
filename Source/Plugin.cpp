@@ -439,7 +439,7 @@ public:
       else if(m.isChannelPressure())engine.pressure(ch,m.getChannelPressureValue());else if(m.isAftertouch())engine.polyAftertouch(ch,m.getNoteNumber(),m.getAfterTouchValue());
     }
     engine.render(l+pos,r+pos,n-pos,p);for(int k=0;k<5;++k)for(int j=0;j<8;++j){fxReductionView[k][j].store(engine.fxReduction(k,j),std::memory_order_relaxed);fxPeakView[k][j].store(engine.fxOutputPeak(k,j),std::memory_order_relaxed);fxPhaseView[k][j].store(engine.fxPhase(k,j),std::memory_order_relaxed);}
-    if(int bank=studioSpectrumBank.load(std::memory_order_relaxed);bank>=0&&bank<10){int k=bank/2;for(int j=(bank%2)*4;j<(bank%2)*4+4;++j){const auto& z=p.fx[k].slots[j];if(z.enabled&&cosmos::creativeSpectral(z.type)){const auto& bins=engine.fxSpectrum(k,j);for(int b=0;b<24;++b)studioSpectrum[k][j][b].store(bins[b],std::memory_order_relaxed);}else for(auto& b:studioSpectrum[k][j])b.store(0.f,std::memory_order_relaxed);}}
+    if(int bank=studioSpectrumBank.load(std::memory_order_relaxed);bank>=0&&bank<10){int k=bank/2;for(int j=(bank%2)*4;j<(bank%2)*4+4;++j){const auto& z=p.fx[k].slots[j];fxCorrView[k][j].store(z.enabled?engine.fxCorrelation(k,j):0.f,std::memory_order_relaxed);if(z.enabled&&cosmos::creativeSpectral(z.type)){const auto& bins=engine.fxSpectrum(k,j);for(int b=0;b<24;++b)studioSpectrum[k][j][b].store(bins[b],std::memory_order_relaxed);}else for(auto& b:studioSpectrum[k][j])b.store(0.f,std::memory_order_relaxed);}}
     if(int selected=fxSpectrumSlot.load(std::memory_order_relaxed);selected>=0&&selected<40){fxPeakView[selected/8][selected%8].store(engine.fxOutputPeak(selected/8,selected%8),std::memory_order_relaxed);fxCorrView[selected/8][selected%8].store(engine.fxCorrelation(selected/8,selected%8),std::memory_order_relaxed);const auto& spec=engine.fxSpectrum(selected/8,selected%8);for(int j=0;j<24;++j)fxSpectrumView[j].store(spec[j],std::memory_order_relaxed);}
     auto nx=engine.nexusPosition();auto nw=engine.nexusGains(p.nexus.power);for(int j=0;j<2;++j)nexusView[j].store(nx[j],std::memory_order_relaxed);for(int j=0;j<4;++j)nexusGainView[j].store(nw[j],std::memory_order_relaxed);auto phases=engine.lfoPhases();for(int j=0;j<8;++j)lfoPhaseView[j].store(phases[j],std::memory_order_relaxed);auto mv=engine.matrixValues();for(int j=0;j<cosmos::matrixCount;++j)matrixView[j].store(mv[j],std::memory_order_relaxed);
     for(int i=0;i<n;++i){l[i]=std::tanh(l[i]);r[i]=std::tanh(r[i]);}
@@ -1106,7 +1106,7 @@ public:
     g.setColour(cyan);g.setFont(17);g.drawText("BIBLIOTHÈQUE  /  370",25,162,242,28,juce::Justification::centred);
     g.setColour(juce::Colour(0xff35495e));if(!oscPage&&!filterPage&&!lfoPage)for(int j=0;j<8;++j)g.drawRoundedRectangle(310.f+216.f*(j%4),316.f+180.f*(j/4),204.f,168.f,6.f,1.f);
     if(oscPage)for(int j=0;j<10;++j)g.drawRoundedRectangle(310.f+172.f*(j%5),449.f+132.f*(j/5),164.f,126.f,6.f,1.f);
-    g.setColour(juce::Colour(0xff9ab6ce));g.setFont(13);g.drawText("v0.8.3.1  FX RACK VISUAL PERFECTION  •  4 couches / 20 oscillateurs / 32 voix",18,733,1155,24,juce::Justification::centredRight);
+    g.setColour(juce::Colour(0xff9ab6ce));g.setFont(13);g.drawText("v0.8.3.2  FX SIGNATURE EDITION  •  4 couches / 20 oscillateurs / 32 voix",18,733,1155,24,juce::Justification::centredRight);
   }
   void resized()override{
     canvas.setTransform(juce::AffineTransform::scale(float(getWidth())/1200.f));canvas.setBounds(0,0,1200,760);if(studio){studio->setTransform(juce::AffineTransform::scale(float(getWidth())/1200.f));studio->setBounds(0,0,1200,760);}studioReturn.setBounds(26,110,242,28);
