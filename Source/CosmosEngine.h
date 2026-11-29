@@ -109,7 +109,7 @@ struct Env {
 };
 struct Voice {
     bool active=false, held=false;
-    int note=0, channel=0; float velocity=0;
+    int note=0, channel=0; float velocity=0;bool browserPreview=false;
     std::uint64_t age=0;
     std::array<double,layers> phase{};
     std::array<float,layers> low{};
@@ -118,7 +118,7 @@ struct Voice {
     std::array<LfoState,lfoCount> lfo{};std::array<ModEnvState,modEnvCount> modEnv{};
     std::array<float,matrixCount> routeSmooth{},routeView{};std::array<bool,matrixCount> routeInit{};std::array<float,lfoCount> lfoFeedback{},lfoPhaseView{};
     std::array<std::array<HybridVoice,oscillatorCount>,layers> hybrid{};
-    void reset() noexcept {active=held=false;note=channel=0;velocity=0;age=0;phase={};low={};env={};filterEnv={};lfo={};modEnv={};routeSmooth={};routeView={};routeInit={};lfoFeedback={};lfoPhaseView={};hybrid={};for(auto& pair:filters)for(auto& f:pair)f.reset();}
+    void reset() noexcept {active=held=false;browserPreview=false;note=channel=0;velocity=0;age=0;phase={};low={};env={};filterEnv={};lfo={};modEnv={};routeSmooth={};routeView={};routeInit={};lfoFeedback={};lfoPhaseView={};hybrid={};for(auto& pair:filters)for(auto& f:pair)f.reset();}
     void stop() noexcept {held=false;for(auto& e:env)e.stop();for(auto& e:filterEnv)e.stop();for(auto& e:modEnv)e.stop();}
 };
 class Engine {
@@ -137,20 +137,24 @@ class Engine {
 public:
     void prepare(double rate) noexcept {sr=std::max(8000.,rate);(void)waveBank();(void)hdBank();(void)factoryGrains();(void)hannLut();(void)sineLut();int fxIndex=0;for(auto& rack:fxState)for(auto& slot:rack.slots){slot.prepare(sr);slot.creative.spectral.schedule=(fxIndex++*103)%1024;}for(auto& a:fxLayerAlign)a.prepare(fxSlots*4096);reset();}
     void reset() noexcept {for(auto& voice:v)voice.reset();pedal={};bend={};midiTables[0]={};channelPressure={};midiTables[1]={};counter=0;freeCycles={};nexusMotion={};nexusCC.fill(-1);for(auto& rack:fxState)for(auto& slot:rack.slots)slot.reset();for(auto& a:fxLayerAlign)a.reset();}
-    void noteOn(int ch,int note,float velocity) noexcept {
+    void noteOn(int ch,int note,float velocity,bool preview=false) noexcept {
       if(ch<0||ch>=16)return;
-      if(velocity<=0){noteOff(ch,note);return;}
+      if(velocity<=0){if(preview)stopBrowserPreview();else noteOff(ch,note);return;}
       Voice* w=nullptr;
       for(auto& a:v)if(!a.active){w=&a;break;}
+      if(!w&&preview)return;
       if(!w)w=&*std::min_element(v.begin(),v.end(),[](const Voice& a,const Voice& b){if(a.held!=b.held)return !a.held;return a.age<b.age;});
-      if(note>=0&&note<128)midiTables[1][ch][note]=0;w->reset(); w->active=w->held=true;w->note=note;w->channel=ch;w->velocity=std::clamp(velocity,0.f,1.f);w->age=++counter;
+      if(!preview&&note>=0&&note<128)midiTables[1][ch][note]=0;w->reset();w->browserPreview=preview; w->active=w->held=true;w->note=note;w->channel=ch;w->velocity=std::clamp(velocity,0.f,1.f);w->age=++counter;
       for(auto& e:w->env)e.start();for(auto& e:w->filterEnv)e.start();for(auto& e:w->modEnv)e.start();
       for(int k=0;k<layers;++k)for(int o=0;o<oscillatorCount;++o)w->hybrid[k][o].seed(o,k,note,w->age);
     }
     void noteOff(int ch,int note) noexcept {
       if(ch<0||ch>=16)return;
-      for(auto& a:v)if(a.active&&a.held&&a.channel==ch&&a.note==note){a.held=false;if(!pedal[ch])a.stop();}
+      for(auto& a:v)if(a.active&&a.held&&!a.browserPreview&&a.channel==ch&&a.note==note){a.held=false;if(!pedal[ch])a.stop();}
     }
+    void stopBrowserPreview() noexcept{for(auto& a:v)if(a.active&&a.browserPreview){a.held=false;a.stop();}}
+    void startBrowserPreview(int note) noexcept{for(auto& a:v)if(a.active&&a.browserPreview)a.reset();noteOn(0,std::clamp(note,0,127),.6f,true);}
+    int browserPreviewVoices()const noexcept{int count=0;for(const auto& a:v)if(a.active&&a.browserPreview&&a.held)++count;return count;}
     void sustain(int ch,bool down) noexcept {
       if(ch<0||ch>=16)return;
       pedal[ch]=down;if(!down)for(auto& a:v)if(a.active&&a.channel==ch&&!a.held)a.stop();

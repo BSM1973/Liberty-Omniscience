@@ -562,5 +562,6 @@ int main(){
   cosmos::FxAlignment a;a.prepare(4096);for(int j=0;j<12000;++j){float l=.3f,r=-.3f;a.tick(l,r,j<5000?512:2048);if(j>=4096)check(std::abs(l-.3f)<1e-6f&&std::abs(r+.3f)<1e-6f,"alignment history retained during switch");}
   int trimmed=0;for(int type=1;type<cosmos::fxTypes;++type)for(int profile=1;profile<=3;++profile){float g=cosmos::fxProfileTrim(type,profile);check(g>0&&g<=1,"profile trim safe");trimmed+=g<1;}check(trimmed==47,"47 calibrated profiles");
  }
+ {auto e=std::make_unique<cosmos::Engine>();e->prepare(48000);e->noteOn(0,60,.8f);e->startBrowserPreview(60);check(e->browserPreviewVoices()==1,"Browser preview voice allocated");e->noteOff(0,60);check(e->browserPreviewVoices()==1,"Host note off leaves browser preview held");e->stopBrowserPreview();check(e->browserPreviewVoices()==0,"Browser preview released");}
  std::cout<<"Cosmos foundation, hybrid, granular, HD, grouped, tiled, SIMD interpolation and Hann A/B tests passed\n";
 }

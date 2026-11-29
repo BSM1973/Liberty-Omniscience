@@ -1,3 +1,31 @@
+// Artwork is original procedural illustration until a real source image is supplied.
+class CosmosSourceArt final:public juce::Component{
+ int kind=0,variant=0;juce::String source,checkedPath;juce::Image picture;
+public:
+ void set(int k,int v,juce::String path={}){
+  if(k==kind&&v==variant&&path==source)return;kind=k;variant=v;source=path;picture={};checkedPath={};
+  if(path.isNotEmpty()){auto f=juce::File(path);for(auto* ext:{"png","jpg","jpeg"}){auto image=f.withFileExtension(ext);if(image.existsAsFile()&&image.getSize()>0&&image.getSize()<=16*1024*1024){auto decoded=juce::ImageFileFormat::loadFrom(image);if(decoded.isValid()&&decoded.getWidth()<=4096&&decoded.getHeight()<=4096){picture=decoded;checkedPath=image.getFullPathName();break;}}}}
+  repaint();
+ }
+ bool hasPhoto()const noexcept{return picture.isValid();}
+ void paint(juce::Graphics& g)override{
+  auto b=getLocalBounds().toFloat();if(b.isEmpty())return;
+  if(picture.isValid()){g.fillAll(juce::Colour(0xff0c1019));g.drawImageWithin(picture,0,0,getWidth(),getHeight(),juce::RectanglePlacement::centred,false);return;}
+  static constexpr unsigned colours[]={0xff4ca6da,0xff826bdb,0xffd38251,0xffc7a86c,0xff68c5a5,0xffa27bd0,0xffd46f92,0xff54b7a4,0xffc0a87c,0xff7c96db,0xff64a7d4,0xffa174ce,0xffc18b69,0xff72afc4,0xffd6b97b,0xff718096};
+  auto c=juce::Colour(colours[std::clamp(kind,0,15)]);auto center=b.getCentre();
+  g.setGradientFill(juce::ColourGradient(c.darker(2.6f),center.x,center.y,juce::Colour(0xff080b13),b.getRight(),b.getBottom(),true));g.fillRect(b);
+  juce::Random rng(0x31f75+kind*7919+variant*17);
+  for(int i=0;i<65;++i){float x=b.getX()+rng.nextFloat()*b.getWidth(),y=b.getY()+rng.nextFloat()*b.getHeight();g.setColour(c.withAlpha(.07f+rng.nextFloat()*.24f));g.fillEllipse(x,y,1.2f,1.2f);}
+  float sz=std::min(b.getWidth(),b.getHeight())*.71f;auto r=juce::Rectangle<float>(sz,sz).withCentre(center);
+  g.setColour(c.withAlpha(.13f));for(int i=0;i<5;++i)g.drawEllipse(r.expanded(i*4.f),.7f);
+  g.setGradientFill(juce::ColourGradient(c.withAlpha(.45f),center.x,r.getY(),juce::Colour(0xff131a29),center.x,r.getBottom(),false));g.fillEllipse(r);
+  g.setColour(c.withAlpha(.9f));g.drawEllipse(r,1.2f);
+  juce::Path line;
+  for(int i=0;i<130;++i){float q=i/129.f;float phase=q*juce::MathConstants<float>::twoPi;float wave=std::sin(phase*(2+kind%4))*.55f+std::sin(phase*(5+variant%5))*.18f;float x=r.getX()+r.getWidth()*(.12f+.76f*q),y=center.y+wave*sz*.28f;if(i==0)line.startNewSubPath(x,y);else line.lineTo(x,y);}
+  g.setColour(c.withAlpha(.23f));g.strokePath(line,juce::PathStrokeType(5.f));g.setColour(c.brighter(.4f));g.strokePath(line,juce::PathStrokeType(1.7f));
+  g.setColour(juce::Colour(0xff0b1019).withAlpha(.65f));g.fillRect(b.removeFromBottom(18));g.setFont(10.f);g.setColour(juce::Colours::white.withAlpha(.85f));g.drawFittedText(source.isNotEmpty()?"SOURCE AUDIO  /  ILLUSTRATION":"DARK COSMOS  /  ARTWORK",getLocalBounds().removeFromBottom(18),juce::Justification::centred,1);
+ }
+};
 // Original Liberty interface, using the existing APVTS and engine.
 // Included inside Plugin.cpp's anonymous namespace, after the existing components.
 class StudioShell final : public juce::Component, private juce::ListBoxModel {
@@ -9,7 +37,7 @@ class StudioShell final : public juce::Component, private juce::ListBoxModel {
  Processor& p;
  juce::Component mainPage,layerPage,rackPage;
  juce::Label patchName;juce::TextEditor query;juce::ComboBox library,category;juce::ListBox list;
- juce::TextButton previous{"<"},next{">"},expert{"ÉDITION AVANCÉE"};
+ juce::TextButton previous{"<"},next{">"},expert{"ÉDITION AVANCÉE"},favorite{"FAVORI"},previewButton{"PRÉÉCOUTE"};juce::ToggleButton onlyFavorites{"Favoris"};juce::ComboBox sort;juce::Label metadata;CosmosSourceArt presetArt,sourceArt;bool audition=false;
  std::array<juce::TextButton,7> nav;
  juce::Slider master;
  std::unique_ptr<SA> masterAtt;std::array<juce::Slider,4> footerGain;std::array<std::unique_ptr<SA>,4> footerAtt;std::array<juce::TextButton,4> footerLayer;
@@ -72,22 +100,23 @@ class StudioShell final : public juce::Component, private juce::ListBoxModel {
   for(int i=0;i<370;++i){
    int group=i<100?2:i<200?3:i<270?4:5;
    int c=i<100?i/10:i<200?(i-100)/10:i<270?-1:(i-270)/10;
-   if((collection<=1||collection==group)&&(cat<=1||c==cat-2)&&presetName(i).containsIgnoreCase(q))visible.push_back(i);
+   if((collection<=1||collection==group)&&(cat<=1||c==cat-2)&&(!onlyFavorites.getToggleState()||p.browserFavorites[i].load())&&presetName(i).containsIgnoreCase(q))visible.push_back(i);
   }
+  if(sort.getSelectedId()==2)std::stable_sort(visible.begin(),visible.end(),[](int a,int b){return presetName(a).compareNatural(presetName(b))<0;});else if(sort.getSelectedId()==3)std::stable_sort(visible.begin(),visible.end(),[](int a,int b){return presetName(a).compareNatural(presetName(b))>0;});
   list.updateContent();list.deselectAllRows();selecting=false;shownProgram=-1;syncPreset();
  }
  void syncPreset(){
   const int program=p.getCurrentProgram();if(program==shownProgram)return;shownProgram=program;
-  patchName.setText(p.getProgramName(program),juce::dontSendNotification);selecting=true;
+  patchName.setText(p.getProgramName(program),juce::dontSendNotification);favorite.setToggleState(p.browserFavorites[program].load(),juce::dontSendNotification);int c=program>=200&&program<270?10:(program%100)/10;if(program>=270)c=(program-270)/10;presetArt.set(c,program%10);metadata.setText(juce::String(visible.size())+" / 370  •  "+(c==10?juce::String("Filtres"):juce::String(categories[c])),juce::dontSendNotification);selecting=true;
   auto it=std::find(visible.begin(),visible.end(),program);
   if(it!=visible.end())list.selectRow(int(it-visible.begin()),true,true);else list.deselectAllRows();selecting=false;
  }
  int getNumRows()override{return int(visible.size());}
  void paintListBoxItem(int row,juce::Graphics& g,int w,int h,bool selected)override{
   if(row<0||row>=int(visible.size()))return;g.fillAll(selected?juce::Colour(0xff344b80):row%2?juce::Colour(0xff1d2027):juce::Colour(0xff20232a));
-  if(selected){g.setColour(accent());g.fillRect(0,0,3,h);}g.setColour(juce::Colour(0xffe2e5ed));g.setFont(13.5f);g.drawFittedText(presetName(visible[size_t(row)]),9,0,w-15,h,juce::Justification::centredLeft,1);
+  if(selected){g.setColour(accent());g.fillRect(0,0,3,h);}int index=visible[size_t(row)];g.setColour(juce::Colour(0xffe2e5ed));g.setFont(13.5f);g.drawFittedText(presetName(index),9,0,w-31,h,juce::Justification::centredLeft,1);if(p.browserFavorites[index].load()){g.setColour(juce::Colour(0xffe6bc70));g.fillEllipse(float(w-19),float(h/2-3),6.f,6.f);}
  }
- void selectedRowsChanged(int row)override{if(!selecting&&row>=0&&row<int(visible.size())){p.setCurrentProgram(visible[size_t(row)]);shownProgram=-1;syncPreset();}}
+ void selectedRowsChanged(int row)override{if(!selecting&&row>=0&&row<int(visible.size())){p.setCurrentProgram(visible[size_t(row)]);shownProgram=-1;syncPreset();if(audition)p.requestBrowserPreview(60);}}
  void step(int delta){if(visible.empty())return;int row=list.getSelectedRow();row=std::clamp(row<0?0:row+delta,0,int(visible.size())-1);list.selectRow(row); }
  void bindLayer(){
   layerEnable.reset();filterAtt.reset();for(auto& a:layerAtt)a.reset();for(auto& a:adsrAtt)a.reset();
@@ -166,6 +195,10 @@ public:
   query.setTextToShowWhenEmpty("Rechercher un son…",juce::Colour(0xffa0a8bb));addAndMakeVisible(query);
   query.onTextChange=[this]{refreshList();};library.onChange=[this]{refreshList();};category.onChange=[this]{refreshList();};
   list.setModel(this);list.setRowHeight(25);addAndMakeVisible(list);
+  addAndMakeVisible(presetArt);metadata.setJustificationType(juce::Justification::centred);metadata.setFont(juce::Font(juce::FontOptions(12.f)));addAndMakeVisible(metadata);
+  box(*this,sort,{"Ordre usine","Nom A – Z","Nom Z – A"});sort.setSelectedId(1,juce::dontSendNotification);sort.onChange=[this]{refreshList();};addAndMakeVisible(onlyFavorites);onlyFavorites.onClick=[this]{refreshList();};
+  button(*this,favorite,"FAVORI",[this]{int i=p.getCurrentProgram();p.browserFavorites[i].store(!p.browserFavorites[i].load());refreshList();});
+  button(*this,previewButton,"PRÉÉCOUTE",[this]{audition=!audition;previewButton.setToggleState(audition,juce::dontSendNotification);p.requestBrowserPreview(audition?60:-1);});
   patchName.setJustificationType(juce::Justification::centred);patchName.setColour(juce::Label::textColourId,accent());patchName.setFont(juce::Font(juce::FontOptions(19.f)));addAndMakeVisible(patchName);
   button(*this,previous,"<",[this]{step(-1);});button(*this,next,">",[this]{step(1);});
   button(*this,expert,"AVANCÉ",[this]{if(openAdvanced)openAdvanced(page==2?6:page==1?0:7,page==2?rack:layer,page==2?bank*4:osc);});
@@ -182,7 +215,7 @@ public:
   for(int j=0;j<5;++j)button(layerPage,oscButtons[j],"OSC "+juce::String(j+1),[this,j]{osc=j;bindOsc();});
   for(int j=0;j<8;++j)button(layerPage,lfoButtons[j],juce::String(j+1),[this,j]{lfo=j;bindLfo();});
   for(auto& s:layerKnob)knob(layerPage,s);for(auto& s:adsr)knob(layerPage,s,true);for(auto& s:oscKnob)knob(layerPage,s);for(auto& s:lfoKnob)knob(layerPage,s);
-  add(layerPage,sourcePreview);sourceName.setJustificationType(juce::Justification::centred);sourceName.setColour(juce::Label::textColourId,accent());add(layerPage,sourceName);
+  add(layerPage,sourcePreview);add(layerPage,sourceArt);sourceName.setJustificationType(juce::Justification::centred);sourceName.setColour(juce::Label::textColourId,accent());add(layerPage,sourceName);
   button(layerPage,sampleImport,"IMPORT AUDIO",[this]{if(importAudio)importAudio(layer,osc);});
   button(layerPage,oscDetail,"OSC +",[this]{if(openAdvanced)openAdvanced(1,layer,osc);});
   button(layerPage,grainDetail,"GRAINS +",[this]{if(openAdvanced)openAdvanced(2,layer,osc);});
@@ -199,14 +232,15 @@ public:
   }
   bindLayer();bindLfo();bindRack();refreshList();showPage(0);
  }
- ~StudioShell()override{list.setModel(nullptr);}
+ ~StudioShell()override{p.requestBrowserPreview(-1);list.setModel(nullptr);}
+ void stopAudition(){audition=false;previewButton.setToggleState(false,juce::dontSendNotification);p.requestBrowserPreview(-1);}
  void showPage(int which){page=which;mainPage.setVisible(which==0);layerPage.setVisible(which==1);rackPage.setVisible(which==2);for(int j=0;j<7;++j)nav[j].setToggleState(j==(which==0?1:which==1?layer+2:6),juce::dontSendNotification);repaint();}
  void update(const cosmos::Patch& patch){
   syncPreset();
   if(page==1){const auto& l=patch.layer[layer];auto o=l.osc[osc];auto* sample=l.sample;
    if(o.mode==cosmos::OscMode::granular&&o.grain.source>0&&o.grain.source<=int(cosmos::factoryGrains().size()))sample=&cosmos::factoryGrains()[size_t(o.grain.source-1)];
    std::array<float,16> positions{};for(int i=0;i<16;++i)positions[i]=p.grainView[layer][osc][i].load(std::memory_order_relaxed);
-   sourcePreview.update(o,sample,positions);
+   sourcePreview.update(o,sample,positions);bool audio=o.mode==cosmos::OscMode::sample||o.mode==cosmos::OscMode::granular;sourceArt.setVisible(audio);sourcePreview.setBounds(audio?juce::Rectangle<int>(535,407,333,37):juce::Rectangle<int>(535,305,333,139));if(audio)sourceArt.set(o.mode==cosmos::OscMode::granular&&o.grain.source?10+o.grain.source:15,0,o.mode==cosmos::OscMode::granular&&o.grain.source?juce::String{}:p.sampleArtworkPath(layer));
    juce::String title=oscModeBox.getText();if(o.mode==cosmos::OscMode::sample||o.mode==cosmos::OscMode::granular)title=o.grain.source&&o.mode==cosmos::OscMode::granular?juce::String("Source granulaire d'usine"):p.sampleName(layer);else if(o.mode==cosmos::OscMode::wavetable)title=o.tableSource==2?p.tableName(layer):juce::String("Wavetable • ")+oscWaveBox.getText();else title+=" • "+oscWaveBox.getText();sourceName.setText(title,juce::dontSendNotification);
   }
   if(page==2)repaint(280,240,908,444);
@@ -215,10 +249,7 @@ public:
   g.fillAll(bg());
   frame(g,{4,4,260,748},{},juce::Colour(0xff292c36));
   textAt(g,"BIBLIOTHÈQUE",16,10,236,32,17.f);textAt(g,"COLLECTION",14,47,236,18,11.f);textAt(g,"CATÉGORIE",14,99,236,18,11.f);
-  // Original vector cosmic artwork, no third-party images.
-  auto art=juce::Rectangle<float>(14,198,240,108);g.setGradientFill(juce::ColourGradient(juce::Colour(0xff253b6b),14,198,juce::Colour(0xff10121e),254,306,false));g.fillRoundedRectangle(art,4.f);
-  for(int i=0;i<4;++i){g.setColour(accent().withAlpha(.08f+.035f*i));g.drawEllipse(art.getCentreX()-23-12*i,art.getCentreY()-23-12*i,46+24*i,46+24*i,1.f);}
-  textAt(g,"DARK COSMOS",14,223,240,34,21.f);textAt(g,"370 PRESETS D'USINE",14,262,240,24,11.f,accent());
+  // The artwork component displays the selected patch category; no unsupported acoustic-source claim.
   g.setGradientFill(juce::ColourGradient(juce::Colour(0xff333d6b),272,4,juce::Colour(0xff242a4a),1196,155,false));g.fillRoundedRectangle(272,4,924,151,5);
   textAt(g,"LIBERTY MUSIC SOFTWARE",288,12,276,22,12.f,accent());
   textAt(g,"O M N I S C I E N C E",377,36,715,48,32.f);
@@ -229,7 +260,7 @@ public:
   textAt(g,"MIXAGE DES COUCHES",280,697,900,17,11.f,juce::Colour(0xffa8b6d0));
  }
  void resized()override{
-  library.setBounds(14,67,240,30);category.setBounds(14,119,240,30);query.setBounds(14,157,240,30);list.setBounds(14,316,240,383);previous.setBounds(14,709,116,32);next.setBounds(138,709,116,32);
+  library.setBounds(14,67,240,30);category.setBounds(14,119,240,30);query.setBounds(14,157,240,30);presetArt.setBounds(14,198,240,108);metadata.setBounds(14,309,240,19);sort.setBounds(14,333,130,26);onlyFavorites.setBounds(149,333,105,26);list.setBounds(14,365,240,304);favorite.setBounds(14,674,116,29);previewButton.setBounds(138,674,116,29);previous.setBounds(14,709,116,32);next.setBounds(138,709,116,32);
   patchName.setBounds(510,87,531,29);master.setBounds(1106,28,76,77);expert.setBounds(1060,118,124,29);
   for(int j=0;j<7;++j)nav[j].setBounds(280+j*110,118,105,29);
   for(int j=0;j<4;++j){footerLayer[j].setBounds(287+224*j,719,38,25);footerGain[j].setBounds(331+224*j,719,169,25);}
@@ -245,7 +276,7 @@ public:
   for(int j=0;j<3;++j)layerKnob[j].setBounds(289+74*j,579,70,68);
   modDetail.setBounds(289,651,220,25);
   for(int j=0;j<5;++j)oscButtons[j].setBounds(535+67*j,233,65,27);
-  oscModeBox.setBounds(535,268,166,30);oscWaveBox.setBounds(706,268,162,30);sourcePreview.setBounds(535,305,333,139);
+  oscModeBox.setBounds(535,268,166,30);oscWaveBox.setBounds(706,268,162,30);sourcePreview.setBounds(535,305,333,139);sourceArt.setBounds(535,305,333,98);sourceArt.setVisible(false);
   sourceName.setBounds(535,449,333,21);sampleImport.setBounds(535,475,159,28);oscDetail.setBounds(699,475,169,28);
   for(int j=0;j<4;++j)oscKnob[j].setBounds(537+85*j,528,75,76);
   hardSync.setBounds(538,610,91,27);ringMod.setBounds(637,610,91,27);grainDetail.setBounds(535,645,333,28);
@@ -259,8 +290,8 @@ public:
    r.up.setBounds(1118,y+12,58,31);r.down.setBounds(1118,y+52,58,31);}
  }
  bool qualify(const juce::File& dir,int width){
-  bool ok=true;for(int i=0;i<6;++i){if(i==0)showPage(0);else if(i==5){rack=4;bank=0;bindRack();showPage(2);}else{layer=i-1;osc=0;bindLayer();showPage(1);}
-   auto* panel=page==0?&mainPage:page==1?&layerPage:&rackPage;
+  bool ok=true;library.setSelectedId(1,juce::dontSendNotification);category.setSelectedId(1,juce::dontSendNotification);query.clear();refreshList();ok&=visible.size()==370;query.setText("Dawn",false);refreshList();ok&=!visible.empty()&&visible.size()<370;query.clear();const bool old=p.browserFavorites[0].load();p.browserFavorites[0].store(true);onlyFavorites.setToggleState(true,juce::dontSendNotification);refreshList();ok&=std::find(visible.begin(),visible.end(),0)!=visible.end();for(int index:visible)ok&=p.browserFavorites[index].load();p.browserFavorites[0].store(old);onlyFavorites.setToggleState(false,juce::dontSendNotification);refreshList();for(int i=0;i<6;++i){if(i==0)showPage(0);else if(i==5){rack=4;bank=0;bindRack();showPage(2);}else{layer=i-1;osc=0;bindLayer();showPage(1);}
+   update(p.patch());auto* panel=page==0?&mainPage:page==1?&layerPage:&rackPage;
    for(int j=0;j<panel->getNumChildComponents();++j){auto* a=panel->getChildComponent(j);if(!a->isVisible())continue;ok&=panel->getLocalBounds().contains(a->getBounds());for(int k=j+1;k<panel->getNumChildComponents();++k){auto* b=panel->getChildComponent(k);if(b->isVisible()&&a->getBounds().intersects(b->getBounds())){ok=false;juce::Logger::writeToLog("Studio layout overlap: "+juce::String(i)+" "+a->getBounds().toString()+" / "+b->getBounds().toString());}}}
    for(int j=0;j<getNumChildComponents();++j){auto* a=getChildComponent(j);if(!a->isVisible()||a==&mainPage||a==&layerPage||a==&rackPage)continue;ok&=getLocalBounds().contains(a->getBounds());for(int k=j+1;k<getNumChildComponents();++k){auto* b=getChildComponent(k);if(!b->isVisible()||b==&mainPage||b==&layerPage||b==&rackPage)continue;ok&=!a->getBounds().intersects(b->getBounds());}for(int k=0;k<panel->getNumChildComponents();++k){auto* b=panel->getChildComponent(k);if(b->isVisible())ok&=!a->getBounds().intersects(b->getBounds());}}
    auto img=createComponentSnapshot(getLocalBounds(),true,float(width)/1200.f);juce::FileOutputStream stream(dir.getChildFile("studio-"+juce::String(width)+"-page-"+juce::String(i)+".png"));juce::PNGImageFormat png;ok&=stream.openedOk()&&png.writeImageToStream(img,stream);
