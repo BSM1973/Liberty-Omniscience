@@ -159,7 +159,53 @@ public:
   std::array<std::atomic<bool>,370> browserFavorites{};std::atomic<int> browserPreviewRequest{-2};int previewSamplesLeft=0;
   void requestBrowserPreview(int note)noexcept{browserPreviewRequest.store(note,std::memory_order_release);}
   juce::String sampleArtworkPath(int layer)const{std::lock_guard<std::mutex> lock(sampleMutex);if(layer<0||layer>=4||samplePaths[layer].isEmpty())return {};return samplePaths[layer];}
-  cosmos::Engine engine;cosmos::ArpEngine arp;std::atomic<int> arpPlayStep{-1};std::array<std::atomic<float>*,12> arpGlobals{};std::array<std::array<std::atomic<float>*,17>,32> arpSteps{};cosmos::ArpEngine arpPreview;std::atomic<int> arpPreviewRequest{-2};std::atomic<bool> arpPreviewActive{false};int arpPreviewSamples=0;bool arpWasPlaying=false;cosmos::ArpCapture arpCapture;std::atomic<int> arpCaptureRequest{0},arpCaptureStatus{0},arpCaptureCount{0};std::atomic<bool> arpCaptureFull{false};
+  cosmos::Engine engine;
+  struct MultiVoice{
+    cosmos::Engine synth{false};cosmos::Patch patch;cosmos::FxAlignment align;bool running=false;int lastChannel=-1;
+    explicit MultiVoice(const cosmos::Patch& q):patch(q){align.prepare(65536);}
+    void prepare(double rate){synth.prepareDry(rate);align.reset();running=false;lastChannel=-1;}
+  };
+  struct MultiSlot{
+    std::atomic<int> preset{0},channel{1},output{0};std::atomic<float> gain{1.f},pan{0.f},peak{0.f};std::atomic<bool> enabled{false},mute{false},solo{false};
+    std::unique_ptr<MultiVoice> voice;
+  };
+  std::array<MultiSlot,8> multi;std::atomic<bool> multiOn{false};std::mutex multiMutex;juce::AudioBuffer<float> multiScratch;double multiRate=48000.;int multiCapacity=0;bool multiWasOn=false;int multiLastChannel=0;const bool factoryOnly;
+  static BusesProperties makeBuses(bool single){auto b=BusesProperties().withOutput("Output",juce::AudioChannelSet::stereo(),true);if(!single)for(int j=1;j<8;++j)b=b.withOutput("Part "+juce::String(j+1),juce::AudioChannelSet::stereo(),false);return b;}
+  bool loadMultiPreset(int part,int preset){
+    if(factoryOnly||part<1||part>7||preset<0||preset>=370)return false;
+    auto source=std::make_unique<Processor>(true);source->setCurrentProgram(preset);auto q=source->patch();
+    // Factory programs currently contain no active rack FX. Extra parts use only the synthesis path.
+    for(auto& rack:q.fx)for(auto& fx:rack.slots)fx.enabled=false;
+    auto voice=std::make_unique<MultiVoice>(q);std::unique_ptr<MultiVoice> retired;
+    {std::lock_guard<std::mutex> lock(multiMutex);voice->prepare(multiRate);retired=std::move(multi[part].voice);multi[part].voice=std::move(voice);multi[part].preset.store(preset);multi[part].enabled.store(true);}
+    return true;
+  }
+  bool multiAudible(int j)const{if(!multi[j].enabled.load()||multi[j].mute.load())return false;bool solo=false;for(const auto& slot:multi)solo|=slot.enabled.load()&&slot.solo.load();return !solo||multi[j].solo.load();}
+  void prepareMulti(double rate,int block){if(factoryOnly)return;std::lock_guard<std::mutex> lock(multiMutex);multiRate=rate;multiCapacity=std::max(8192,block);multiScratch.setSize(2,multiCapacity);for(int j=1;j<8;++j)if(multi[j].voice)multi[j].voice->prepare(rate);multiWasOn=false;multiLastChannel=0;}
+  void mixMulti(juce::AudioBuffer<float>& b,const juce::MidiBuffer& midi,double bpm,double ppq,bool valid,int latency){
+    if(factoryOnly)return;
+    bool on=multiOn.load();int n=b.getNumSamples();auto* l=b.getWritePointer(0);auto* r=b.getWritePointer(1);
+    auto gains=[&](int j){float gain=multi[j].gain.load(),pan=multi[j].pan.load();return std::array<float,2>{gain*std::min(1.f,1.f-pan),gain*std::min(1.f,1.f+pan)};};
+    if(on){auto g=gains(0);if(!multiAudible(0))g={0,0};float peak=0;for(int i=0;i<n;++i){l[i]*=g[0];r[i]*=g[1];peak=std::max(peak,std::max(std::abs(l[i]),std::abs(r[i])));}multi[0].peak.store(peak);}
+    std::unique_lock<std::mutex> lock(multiMutex,std::try_to_lock);if(!lock.owns_lock())return;
+    for(int j=1;j<8;++j){auto& slot=multi[j];auto* v=slot.voice.get();if(!v)continue;
+      int channel=slot.channel.load()-1;bool run=on&&slot.enabled.load()&&n<=multiCapacity;
+      if(!run){if(v->running){v->synth.reset();v->align.reset();v->running=false;}slot.peak.store(0);continue;}
+      if(!v->running||v->lastChannel!=channel){v->synth.reset();v->align.reset();v->running=true;v->lastChannel=channel;}
+      multiScratch.clear(0,n);auto* a=multiScratch.getWritePointer(0);auto* z=multiScratch.getWritePointer(1);
+      auto& q=v->patch;q.bpm=bpm;q.ppq=ppq;q.transportValid=valid;int pos=0;
+      auto render=[&](int at){at=std::clamp(at,pos,n);v->synth.renderSynth(a+pos,z+pos,at-pos,q);if(valid)q.ppq+=(at-pos)*bpm/(60*std::max(8000.,multiRate));pos=at;};
+      for(const auto event:midi){auto m=event.getMessage();int ch=m.getChannel()-1;if(channel>=0&&channel!=ch)continue;if(ch<0||ch>=16)continue;render(event.samplePosition);
+       if(m.isNoteOn())v->synth.noteOn(ch,m.getNoteNumber(),m.getFloatVelocity());else if(m.isNoteOff())v->synth.noteOff(ch,m.getNoteNumber());else if(m.isPitchWheel())v->synth.pitch(ch,m.getPitchWheelValue());else if(m.isAllSoundOff())v->synth.allOff(ch,true);else if(m.isAllNotesOff())v->synth.allOff(ch,false);else if(m.isController()){v->synth.controller(ch,m.getControllerNumber(),m.getControllerValue());if(m.getControllerNumber()==64)v->synth.sustain(ch,m.getControllerValue()>=64);}else if(m.isChannelPressure())v->synth.pressure(ch,m.getChannelPressureValue());else if(m.isAftertouch())v->synth.polyAftertouch(ch,m.getNoteNumber(),m.getAfterTouchValue());
+      }render(n);
+      int bus=slot.output.load();int dest=0;if(bus>0&&bus<getBusCount(false)&&getBus(false,bus)->isEnabled()){int idx=getChannelIndexInProcessBlockBuffer(false,bus,0);if(idx>=0&&idx+1<b.getNumChannels())dest=idx;}
+      auto* dl=b.getWritePointer(dest);auto* dr=b.getWritePointer(dest+1);auto g=gains(j);if(!multiAudible(j))g={0,0};float peak=0;
+      for(int i=0;i<n;++i){float x=std::tanh(a[i]),y=std::tanh(z[i]);v->align.tick(x,y,latency);x*=g[0];y*=g[1];dl[i]+=x;dr[i]+=y;peak=std::max(peak,std::max(std::abs(x),std::abs(y)));}slot.peak.store(peak,std::memory_order_relaxed);
+    }
+  }
+  void saveMulti(juce::ValueTree& t){if(factoryOnly)return;auto old=t.getChildWithName("COSMOS_MULTI");if(old.isValid())t.removeChild(old,nullptr);juce::ValueTree m("COSMOS_MULTI");m.setProperty("enabled",multiOn.load(),nullptr);for(int j=0;j<8;++j){auto& x=multi[j];juce::ValueTree v("PART");v.setProperty("index",j,nullptr);v.setProperty("preset",j?x.preset.load():getCurrentProgram(),nullptr);v.setProperty("loaded",j?bool(x.voice):true,nullptr);v.setProperty("enabled",x.enabled.load(),nullptr);v.setProperty("channel",x.channel.load(),nullptr);v.setProperty("output",x.output.load(),nullptr);v.setProperty("gain",x.gain.load(),nullptr);v.setProperty("pan",x.pan.load(),nullptr);v.setProperty("mute",x.mute.load(),nullptr);v.setProperty("solo",x.solo.load(),nullptr);m.addChild(v,-1,nullptr);}t.addChild(m,-1,nullptr);}
+  void restoreMulti(const juce::ValueTree& t){if(factoryOnly)return;multiOn.store(false);auto m=t.getChildWithName("COSMOS_MULTI");if(!m.isValid())m=juce::ValueTree("COSMOS_MULTI");for(int j=0;j<8;++j){auto& x=multi[j];auto v=m.getChild(j);if(!v.isValid())v=juce::ValueTree("PART");bool loaded=j>0&&bool(v.getProperty("loaded",false));int preset=std::clamp(int(v.getProperty("preset",0)),0,369);if(loaded)loadMultiPreset(j,preset);else if(j){std::unique_ptr<MultiVoice> retired;{std::lock_guard<std::mutex> lock(multiMutex);retired=std::move(x.voice);}}x.preset.store(preset);x.enabled.store(bool(v.getProperty("enabled",j==0))&&(j==0||loaded));x.channel.store(std::clamp(int(v.getProperty("channel",j+1)),0,16));x.output.store(j?std::clamp(int(v.getProperty("output",0)),0,7):0);x.gain.store(std::clamp(float(v.getProperty("gain",1.f)),0.f,1.5f));x.pan.store(std::clamp(float(v.getProperty("pan",0.f)),-1.f,1.f));x.mute.store(bool(v.getProperty("mute",false)));x.solo.store(bool(v.getProperty("solo",false)));}multiOn.store(bool(m.getProperty("enabled",false)));}
+  cosmos::ArpEngine arp;std::atomic<int> arpPlayStep{-1};std::array<std::atomic<float>*,12> arpGlobals{};std::array<std::array<std::atomic<float>*,17>,32> arpSteps{};cosmos::ArpEngine arpPreview;std::atomic<int> arpPreviewRequest{-2};std::atomic<bool> arpPreviewActive{false};int arpPreviewSamples=0;bool arpWasPlaying=false;cosmos::ArpCapture arpCapture;std::atomic<int> arpCaptureRequest{0},arpCaptureStatus{0},arpCaptureCount{0};std::atomic<bool> arpCaptureFull{false};
   static constexpr const char* arpGlobalKeys[]={"arpEnabled","arpLatch","arpMode","arpDivision","arpLength","arpOctaves","arpSwing","arpHuman","arpGate","arpHostSync","arpGroove","arpGrooveAmount"};
   static constexpr const char* arpStepKeys[]={"on","velocity","gate","pitch","voices","pitch2","pitch3","pitch4","probability","ratchet","independent","velocity2","velocity3","velocity4","gate2","gate3","gate4"};
   cosmos::ArpConfig arpConfig()const{cosmos::ArpConfig q;q.enabled=arpGlobals[0]->load()>.5f;q.latch=arpGlobals[1]->load()>.5f;q.mode=int(arpGlobals[2]->load());q.division=int(arpGlobals[3]->load());q.length=int(arpGlobals[4]->load());q.octaves=int(arpGlobals[5]->load());q.swing=arpGlobals[6]->load();q.human=arpGlobals[7]->load();q.gate=arpGlobals[8]->load();q.hostSync=arpGlobals[9]->load()>.5f;q.groove=int(arpGlobals[10]->load());q.grooveAmount=arpGlobals[11]->load();for(int j=0;j<32;++j){auto& a=arpSteps[j];q.steps[j]={a[0]->load()>.5f,a[1]->load(),a[2]->load(),int(a[3]->load())};q.steps[j].voices=int(a[4]->load());for(int k=0;k<3;++k)q.steps[j].extra[k]=int(a[5+k]->load());q.steps[j].probability=a[8]->load();q.steps[j].ratchet=int(a[9]->load());q.steps[j].independent=a[10]->load()>.5f;for(int k=0;k<3;++k){q.steps[j].extraVelocity[k]=a[11+k]->load();q.steps[j].extraGate[k]=a[14+k]->load();}}return q;}
@@ -368,7 +414,8 @@ public:
       reset("mode");if(o!=0)reset("wave");for(auto key:oscKeys)reset(key);reset("sync");reset("ring");for(auto key:grainKeys)reset(key);for(auto key:grainFlags)reset(key);reset("gWindow");reset("gSource");reset("tableSource");
     }
   }
-  Processor():AudioProcessor(BusesProperties().withOutput("Output",juce::AudioChannelSet::stereo(),true)){
+  explicit Processor(bool factory=false):AudioProcessor(makeBuses(factory)),engine(!factory),factoryOnly(factory){
+    for(int j=0;j<8;++j){multi[j].channel.store(j+1);multi[j].enabled.store(j==0);}
     formats.registerBasicFormats();
     master=state.getRawParameterValue("master");for(int j=0;j<12;++j)arpGlobals[j]=state.getRawParameterValue(arpGlobalKeys[j]);for(int j=0;j<32;++j)for(int k=0;k<17;++k)arpSteps[j][k]=state.getRawParameterValue(arpId(j,arpStepKeys[k]));
     for(int k=0;k<4;++k)for(int o=0;o<5;++o){
@@ -395,14 +442,14 @@ public:
     for(int j=0;j<5;++j)snapshotParams[j]=state.getRawParameterValue(snapshotKeys[j]);for(int j=0;j<13;++j)mutationParams[j]=state.getRawParameterValue(mutationKeys[j]);
     for(int j=0;j<7;++j)qcParams[j]=state.getRawParameterValue(qcKeys[j]);
     for(int k=0;k<5;++k){fxRoute[k]=state.getRawParameterValue(fxroute(k));for(int j=0;j<8;++j)for(int i=0;i<18;++i)fxParams[k][j][i]=state.getRawParameterValue(fxid(k,j,fxKeys[i]));}
-    for(auto& v:fxCCValue)v.store(-1);setCurrentProgram(0);startTimerHz(50);
+    for(auto& v:fxCCValue)v.store(-1);setCurrentProgram(0);if(!factoryOnly)startTimerHz(50);
   }
   ~Processor()override{stopTimer();}
   const juce::String getName() const override{return "Omniscience";}
   bool acceptsMidi()const override{return true;} bool producesMidi()const override{return false;} bool isMidiEffect()const override{return false;}
   double getTailLengthSeconds()const override{return 10;}
-  bool isBusesLayoutSupported(const BusesLayout& l)const override{return l.getMainOutputChannelSet()==juce::AudioChannelSet::stereo();}
-  void prepareToPlay(double sr,int)override{if(arpCapture.recording){arpCapture.stop();arpCaptureCount.store(arpCapture.size);arpCaptureStatus.store(2,std::memory_order_release);}arp=cosmos::ArpEngine{};arpPreview=cosmos::ArpEngine{};arpPreviewSamples=0;arpPreviewActive.store(false);arpPreviewRequest.store(-2);arpWasPlaying=false;arpPlayStep.store(-1);previewSamplesLeft=0;browserPreviewRequest.store(-2);engine.prepare(sr);setLatencySamples(cosmos::Engine::latency(patch()));}
+  bool isBusesLayoutSupported(const BusesLayout& l)const override{if(l.getMainOutputChannelSet()!=juce::AudioChannelSet::stereo())return false;for(const auto& x:l.outputBuses)if(!x.isDisabled()&&x!=juce::AudioChannelSet::stereo())return false;return l.inputBuses.isEmpty();}
+  void prepareToPlay(double sr,int block)override{prepareMulti(sr,block);if(arpCapture.recording){arpCapture.stop();arpCaptureCount.store(arpCapture.size);arpCaptureStatus.store(2,std::memory_order_release);}arp=cosmos::ArpEngine{};arpPreview=cosmos::ArpEngine{};arpPreviewSamples=0;arpPreviewActive.store(false);arpPreviewRequest.store(-2);arpWasPlaying=false;arpPlayStep.store(-1);previewSamplesLeft=0;browserPreviewRequest.store(-2);engine.prepare(sr);setLatencySamples(cosmos::Engine::latency(patch()));}
   void releaseResources()override{if(arpCapture.recording){arpCapture.stop();arpCaptureCount.store(arpCapture.size);arpCaptureStatus.store(2,std::memory_order_release);}arpCaptureRequest.store(0);arp=cosmos::ArpEngine{};arpPreview=cosmos::ArpEngine{};arpPreviewSamples=0;arpPreviewActive.store(false);arpPreviewRequest.store(-2);arpWasPlaying=false;arpPlayStep.store(-1);previewSamplesLeft=0;browserPreviewRequest.store(-2);engine.reset();}
   bool referenceDSPForQA=false;
   cosmos::Patch patch() const {
@@ -435,21 +482,21 @@ public:
   int consumeLearn(){int learned=learnResult.exchange(-1);if(learned>=64*128&&learned<66*128){if(auto* par=state.getParameter(nexusKeys[12+learned/128-64])){par->beginChangeGesture();par->setValueNotifyingHost(par->convertTo0to1(float(learned%128)));par->endChangeGesture();}return learned;}if(learned>=0)if(auto* par=state.getParameter(mid(learned/128,"source"))){par->beginChangeGesture();par->setValueNotifyingHost(par->convertTo0to1(float(27+learned%128)));par->endChangeGesture();if(auto* enabled=state.getParameter(mid(learned/128,"enabled"))){enabled->beginChangeGesture();enabled->setValueNotifyingHost(1.f);enabled->endChangeGesture();}}return learned;}
   void processBlock(juce::AudioBuffer<float>& b,juce::MidiBuffer& midi)override{
     juce::ScopedNoDenormals nd;b.clear();if(b.getNumChannels()<2)return;
-    auto p=patch();bool hostPlaying=false;
+    auto p=patch();bool hostPlaying=false;const bool multiMode=multiOn.load();const int mainChannel=multi[0].channel.load()-1;
     if(auto* ph=getPlayHead())if(auto position=ph->getPosition()){hostPlaying=position->getIsPlaying();if(auto bpm=position->getBpm())p.bpm=*bpm;if(auto ppq=position->getPpqPosition()){p.ppq=*ppq;p.transportValid=position->getIsPlaying()&&std::isfinite(*ppq);}}
-    studioTempo.store(float(p.bpm),std::memory_order_relaxed);for(auto& rack:p.fx)for(auto& f:rack.slots)f.bpm=p.bpm;
+    const double multiPPQ=p.ppq;studioTempo.store(float(p.bpm),std::memory_order_relaxed);for(auto& rack:p.fx)for(auto& f:rack.slots)f.bpm=p.bpm;
     processMotion(p,b.getNumSamples());
     auto* l=b.getWritePointer(0);auto* r=b.getWritePointer(1);int pos=0,n=b.getNumSamples();
     int preview=browserPreviewRequest.exchange(-2,std::memory_order_acq_rel);if(preview>=0){arpPreviewRequest.store(-1);engine.startBrowserPreview(preview);previewSamplesLeft=std::max(1,int(getSampleRate()*.65));}else if(preview==-1){engine.stopBrowserPreview();previewSamplesLeft=0;}
     if(previewSamplesLeft>0){previewSamplesLeft-=n;if(previewSamplesLeft<=0)engine.stopBrowserPreview();}
     auto config=arpGlobals[0]->load()>.5f?arpConfig():cosmos::ArpConfig{};if(int request=arpCaptureRequest.exchange(0);request==1){arpCapture.start();arpCaptureCount.store(0);arpCaptureFull.store(false);arpCaptureStatus.store(1);}else if(request==2){arpCapture.stop();arpCaptureCount.store(arpCapture.size);arpCaptureFull.store(arpCapture.full);arpCaptureStatus.store(2,std::memory_order_release);}auto emit=[&](bool on,int ch,int note,float vel){arpCapture.event(on,ch,note,vel);if(on)engine.noteOn(ch,note,vel);else engine.noteOff(ch,note);};
     if(config.enabled!=arp.config.enabled){for(int ch=0;ch<16;++ch){engine.sustain(ch,false);engine.allOff(ch,false);}}
-    arp.configure(config,emit);if(arpWasPlaying&&!hostPlaying&&config.hostSync){arp.clear(emit);}arpWasPlaying=hostPlaying;
+    arp.configure(config,emit);if(multiMode!=multiWasOn||(multiMode&&mainChannel!=multiLastChannel)){arp.clear(emit);for(int ch=0;ch<16;++ch){engine.sustain(ch,false);engine.allOff(ch,false);}multiWasOn=multiMode;multiLastChannel=mainChannel;}if(arpWasPlaying&&!hostPlaying&&config.hostSync){arp.clear(emit);}arpWasPlaying=hostPlaying;
     auto previewEmit=[&](bool on,int ch,int note,float vel){if(on)engine.noteOn(ch,note,vel,true);else engine.noteOffBrowserPreview(ch,note);};if(int req=arpPreviewRequest.exchange(-2);req!=-2){arpPreview.clear(previewEmit);arpPreviewSamples=0;arpPreviewActive.store(false);if(req>=0){previewSamplesLeft=0;engine.stopBrowserPreview();auto q=cosmos::arpFactory(req);q.enabled=true;arpPreview.configure(q,previewEmit);arpPreview.noteOn(0,48,.65f);arpPreview.noteOn(0,55,.65f);arpPreview.noteOn(0,60,.65f);arpPreviewSamples=int(std::max(8000.,getSampleRate())*4);arpPreviewActive.store(true);}}
     auto render=[&](int frames){int start=pos;auto chunk=[&](int offset,int size){auto sound=[&](int at,int len){engine.render(l+start+offset+at,r+start+offset+at,len,p);};if(arpPreviewSamples>0){int count=std::min(size,arpPreviewSamples);arpPreview.advance(count,std::max(8000.,getSampleRate()),p.bpm,previewEmit,sound);arpPreviewSamples-=count;if(!arpPreviewSamples){arpPreview.clear(previewEmit);arpPreviewActive.store(false);}if(count<size)sound(count,size-count);}else sound(0,size);arpCapture.advance(size,std::max(8000.,getSampleRate()),p.bpm);if(p.transportValid)p.ppq+=size*std::clamp(p.bpm,20.,400.)/(60*std::max(8000.,getSampleRate()));};if(config.enabled)arp.advanceHost(frames,std::max(8000.,getSampleRate()),p.bpm,p.ppq,p.transportValid,emit,chunk);else chunk(0,frames);pos+=frames;};
     for(const auto meta:midi){
       int at=juce::jlimit(pos,n,meta.samplePosition);render(at-pos);
-      auto m=meta.getMessage();int ch=m.getChannel()-1;
+      auto m=meta.getMessage();int ch=m.getChannel()-1;if(multiMode&&mainChannel>=0&&ch!=mainChannel)continue;
       if(m.isNoteOn()){if(config.enabled)arp.noteOn(ch,m.getNoteNumber(),m.getFloatVelocity());else engine.noteOn(ch,m.getNoteNumber(),m.getFloatVelocity());}
       else if(m.isNoteOff()){if(config.enabled)arp.noteOff(ch,m.getNoteNumber(),emit);else engine.noteOff(ch,m.getNoteNumber());}
       else if(m.isPitchWheel())engine.pitch(ch,m.getPitchWheelValue());
@@ -470,7 +517,7 @@ public:
         positions=engine.grainPositions(k,o,z.grain.source?&cosmos::factoryGrains()[size_t(z.grain.source-1)]:p.layer[k].sample);
       for(size_t i=0;i<positions.size();++i)grainView[k][o][i].store(positions[i],std::memory_order_relaxed);
     }
-    midi.clear();
+    mixMulti(b,midi,p.bpm,multiPPQ,p.transportValid,cosmos::Engine::latency(p));midi.clear();
   }
   int getNumPrograms()override{return 370;} int getCurrentProgram()override{return juce::jmax(0,program.load());}
   const juce::String getProgramName(int i)override{return presetName(juce::jlimit(0,369,i));}
@@ -527,9 +574,9 @@ public:
     program.store(requested);
   }
   void getStateInformation(juce::MemoryBlock& dest)override{
-    auto tree=state.copyState();tree.setProperty("program",program.load(),nullptr);tree.setProperty("schema",29,nullptr);juce::String favPresets;for(auto& f:browserFavorites)favPresets+=f.load()?"1":"0";tree.setProperty("browserFavorites",favPresets,nullptr);juce::String favFX;for(auto& f:fxFav)favFX+=f.load()?"1":"0";tree.setProperty("fxFavorites",favFX,nullptr);{std::lock_guard<std::mutex> lock(snapshotMutex);if(auto old=tree.getChildWithName("COSMOS_SNAPSHOTS");old.isValid())tree.removeChild(old,nullptr);tree.addChild(snapshotBank.createCopy(),-1,nullptr);}auto tr=readTrajectory();juce::ValueTree geom("TRAJECTORY_GEOMETRY");geom.setProperty("closed",tr.closed,nullptr);geom.setProperty("curve",tr.curve,nullptr);for(int j=0;j<tr.count;++j){juce::ValueTree pt("P");pt.setProperty("x",tr.x[j],nullptr);pt.setProperty("y",tr.y[j],nullptr);geom.addChild(pt,-1,nullptr);}if(auto old=tree.getChildWithName("TRAJECTORY_GEOMETRY");old.isValid())tree.removeChild(old,nullptr);tree.addChild(geom,-1,nullptr);tree.setProperty("trajFactory",trajectoryFactory.load(),nullptr);tree.setProperty("trajClosed",trajectoryClosed.load(),nullptr);tree.setProperty("trajCurve",trajectoryCurve.load(),nullptr);juce::String fav;for(int j=0;j<50;++j)fav+=trajectoryFav[j].load()?"1":"0";tree.setProperty("trajFav",fav,nullptr);auto motion=readMotion();juce::ValueTree mt("NEXUS_MOTION");mt.setProperty("duration",motion.duration,nullptr);mt.setProperty("sync",motion.sync,nullptr);for(int j=0;j<motion.count;++j){juce::ValueTree point("P");point.setProperty("x",motion.x[j],nullptr);point.setProperty("y",motion.y[j],nullptr);mt.addChild(point,-1,nullptr);}if(auto old=tree.getChildWithName("NEXUS_MOTION");old.isValid())tree.removeChild(old,nullptr);tree.addChild(mt,-1,nullptr);
+    auto tree=state.copyState();tree.setProperty("program",program.load(),nullptr);tree.setProperty("schema",30,nullptr);juce::String favPresets;for(auto& f:browserFavorites)favPresets+=f.load()?"1":"0";tree.setProperty("browserFavorites",favPresets,nullptr);juce::String favFX;for(auto& f:fxFav)favFX+=f.load()?"1":"0";tree.setProperty("fxFavorites",favFX,nullptr);{std::lock_guard<std::mutex> lock(snapshotMutex);if(auto old=tree.getChildWithName("COSMOS_SNAPSHOTS");old.isValid())tree.removeChild(old,nullptr);tree.addChild(snapshotBank.createCopy(),-1,nullptr);}auto tr=readTrajectory();juce::ValueTree geom("TRAJECTORY_GEOMETRY");geom.setProperty("closed",tr.closed,nullptr);geom.setProperty("curve",tr.curve,nullptr);for(int j=0;j<tr.count;++j){juce::ValueTree pt("P");pt.setProperty("x",tr.x[j],nullptr);pt.setProperty("y",tr.y[j],nullptr);geom.addChild(pt,-1,nullptr);}if(auto old=tree.getChildWithName("TRAJECTORY_GEOMETRY");old.isValid())tree.removeChild(old,nullptr);tree.addChild(geom,-1,nullptr);tree.setProperty("trajFactory",trajectoryFactory.load(),nullptr);tree.setProperty("trajClosed",trajectoryClosed.load(),nullptr);tree.setProperty("trajCurve",trajectoryCurve.load(),nullptr);juce::String fav;for(int j=0;j<50;++j)fav+=trajectoryFav[j].load()?"1":"0";tree.setProperty("trajFav",fav,nullptr);auto motion=readMotion();juce::ValueTree mt("NEXUS_MOTION");mt.setProperty("duration",motion.duration,nullptr);mt.setProperty("sync",motion.sync,nullptr);for(int j=0;j<motion.count;++j){juce::ValueTree point("P");point.setProperty("x",motion.x[j],nullptr);point.setProperty("y",motion.y[j],nullptr);mt.addChild(point,-1,nullptr);}if(auto old=tree.getChildWithName("NEXUS_MOTION");old.isValid())tree.removeChild(old,nullptr);tree.addChild(mt,-1,nullptr);
     {std::lock_guard<std::mutex> lock(sampleMutex);for(int k=0;k<4;++k){tree.setProperty(juce::Identifier("sample"+juce::String(k)),samplePaths[k],nullptr);tree.setProperty(juce::Identifier("table"+juce::String(k)),tablePaths[k],nullptr);}}
-    if(auto xml=tree.createXml())copyXmlToBinary(*xml,dest);
+    {std::lock_guard<std::mutex> lock(multiMutex);saveMulti(tree);}if(auto xml=tree.createXml())copyXmlToBinary(*xml,dest);
   }
   void setStateInformation(const void* data,int size)override{
     if(auto xml=getXmlFromBinary(data,size)){auto t=juce::ValueTree::fromXml(*xml);if(t.hasType(state.state.getType())){
@@ -556,6 +603,7 @@ public:
         {std::lock_guard<std::mutex> lock(sampleMutex);tables[k].store(nullptr);tablePaths[k]=tab;}
         if(tab.isNotEmpty())loadTable(k,juce::File(tab));
       }
+      restoreMulti(t);
     }}
   }
   bool hasEditor()const override{return true;} juce::AudioProcessorEditor* createEditor()override;

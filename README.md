@@ -27,3 +27,5 @@ FX model-specific knob finishes, correlation and LFO phase readouts, draggable n
 Optional PPQ clock, generated-note capture, MIDI drag/export and up to four pitches per step (shared velocity/gate).
 
 Probability, ratchet, groove templates, independent chord expression and factory pattern audition. Actual host and musical listening qualification pending.
+
+MULTI foundation: eight parts, independent MIDI channels and mixer, additional stereo buses, lazy dry factory synth engines for parts 2–8. Full per-part FX, ARP and deep editing pending.

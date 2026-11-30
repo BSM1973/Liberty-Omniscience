@@ -126,7 +126,7 @@ class Engine {
     std::uint64_t counter=0;
     std::array<double,lfoCount> freeCycles{};
     // Allocate the 40 FX states once with the engine, not on the audio thread or engine stack.
-    std::vector<FxRackState> fxState = std::vector<FxRackState>(fxRacks);std::array<FxAlignment,layers> fxLayerAlign;
+    std::vector<FxRackState> fxState;std::array<FxAlignment,layers> fxLayerAlign;
     NexusMotion nexusMotion;std::array<float,128> nexusCC{};
     // Allocate the fixed voice pool once, outside the audio callback.
     std::vector<Voice> v = std::vector<Voice>(voices);
@@ -135,6 +135,8 @@ class Engine {
     using MidiTable=std::array<std::array<float,128>,16>;
     std::vector<MidiTable> midiTables=std::vector<MidiTable>(2);
 public:
+    explicit Engine(bool withFX=true):fxState(withFX?fxRacks:0){}
+    void prepareDry(double rate)noexcept{sr=std::max(8000.,rate);(void)waveBank();(void)hdBank();(void)factoryGrains();(void)hannLut();(void)sineLut();reset();}
     void prepare(double rate) noexcept {sr=std::max(8000.,rate);(void)waveBank();(void)hdBank();(void)factoryGrains();(void)hannLut();(void)sineLut();int fxIndex=0;for(auto& rack:fxState)for(auto& slot:rack.slots){slot.prepare(sr);slot.creative.spectral.schedule=(fxIndex++*103)%1024;}for(auto& a:fxLayerAlign)a.prepare(fxSlots*4096);reset();}
     void reset() noexcept {for(auto& voice:v)voice.reset();pedal={};bend={};midiTables[0]={};channelPressure={};midiTables[1]={};counter=0;freeCycles={};nexusMotion={};nexusCC.fill(-1);for(auto& rack:fxState)for(auto& slot:rack.slots)slot.reset();for(auto& a:fxLayerAlign)a.reset();}
     void noteOn(int ch,int note,float velocity,bool preview=false) noexcept {
