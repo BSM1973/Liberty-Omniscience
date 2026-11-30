@@ -9,6 +9,7 @@
 #include <atomic>
 #include <mutex>
 #include <map>
+#include <set>
 #if defined(COSMOS_PRESET_QA) && JUCE_MAC
 #include <mach/mach.h>
 #elif defined(COSMOS_PRESET_QA) && JUCE_WINDOWS
@@ -276,6 +277,44 @@ public:
     for(;;){double rate;{std::lock_guard<std::mutex> lock(multiMutex);rate=multiRate;}voice->prepare(rate);
     {std::lock_guard<std::mutex> lock(multiMutex);if(rate!=multiRate)continue;retired=std::move(multi[part].voice);multi[part].voice=std::move(voice);for(int k=0;k<4;++k){auto values=multiLayerValues(q.layer[k]);for(int f=0;f<9;++f)multi[part].layer[k][f].store(values[f]);for(int o=0;o<5;++o){auto osc=multiOscValues(q.layer[k],o);for(int f=0;f<multiOscFields;++f)multi[part].osc[k][o][f].store(osc[f]);}}multi[part].preset.store(preset);multi[part].loaded.store(true);multi[part].enabled.store(true);updateMultiLatencyLocked();}break;}
     return true;
+  }
+  struct MultiFactorySetup{int count=2;std::array<int,8> preset{},channel{},output{};std::array<float,8> gain{},pan{};};
+  static juce::String multiFactoryName(int index){
+    static constexpr const char* family[]={"Analog Stack","Ambient Layers","Bass and Keys","Cinematic Ensemble","Rhythmic Split","Lead and Pad","Granular Motion","Bell Textures","Hybrid Ensemble","Eight Part Studio"};
+    return juce::String(family[std::clamp(index,0,99)/10])+" / "+adjectives[std::clamp(index,0,99)%10];
+  }
+  static MultiFactorySetup multiFactory(int index){
+    index=std::clamp(index,0,99);int family=index/10,variant=index%10;
+    static constexpr int counts[]={2,3,2,4,4,2,3,3,4,8};
+    static constexpr int cats[10][8]={{0,0,1,3,4,5,6,9},{1,7,9,5,8,3,4,0},{2,3,0,1,4,5,6,7},{5,1,7,8,9,3,0,4},{4,2,3,6,8,1,7,0},{6,1,0,3,4,5,8,9},{7,1,5,8,0,2,3,9},{8,7,9,1,0,3,4,5},{0,3,5,7,1,2,4,8},{2,3,1,4,5,6,7,8}};
+    MultiFactorySetup q;q.count=counts[family];for(int j=0;j<8;++j){int bank=(family==6||(family==8&&j%2))?100:0;q.preset[j]=bank+10*cats[family][j]+(variant+3*j)%10;q.channel[j]=family==4||family==9?j+1:1;q.output[j]=family==9?j:0;q.gain[j]=.8f/float(q.count);q.pan[j]=j==0?0.f:((j%2)?-.18f:.18f)*float(1+(j-1)/2);}
+    return q;
+  }
+  bool loadMultiFactory(int index){
+    if(factoryOnly||index<0||index>=100)return false;const auto q=multiFactory(index);
+    // Construct all secondary voices before publishing. No allocation or file I/O in processBlock.
+    std::array<std::unique_ptr<MultiVoice>,8> prepared,retired;
+    auto source=std::make_unique<Processor>(true);
+    for(int j=1;j<q.count;++j){source->setCurrentProgram(q.preset[j]);auto p=source->patch();for(auto& rack:p.fx)for(auto& fx:rack.slots)fx.enabled=false;prepared[j]=std::make_unique<MultiVoice>(p);}
+    source.reset();
+    for(;;){double rate;{std::lock_guard<std::mutex> lock(multiMutex);rate=multiRate;}
+      for(int j=1;j<q.count;++j)prepared[j]->prepare(rate);
+      std::unique_lock<std::mutex> lock(multiMutex);if(rate!=multiRate)continue;
+      // Disable MULTI while the primary program changes; this is a preset load, not a seamless transition.
+      multiOn.store(false);lock.unlock();setCurrentProgram(q.preset[0]);lock.lock();
+      if(rate!=multiRate){lock.unlock();continue;}
+      for(int j=0;j<8;++j){auto& slot=multi[j];if(j){retired[j]=std::move(slot.voice);slot.voice=std::move(prepared[j]);if(slot.voice){const auto& patch=slot.voice->patch;for(int k=0;k<4;++k){auto layer=multiLayerValues(patch.layer[k]);for(int f=0;f<9;++f)slot.layer[k][f].store(layer[f]);for(int o=0;o<5;++o){auto values=multiOscValues(patch.layer[k],o);for(int f=0;f<multiOscFields;++f)slot.osc[k][o][f].store(values[f]);}}}clearMultiArpEdits(slot);}
+        slot.preset.store(q.preset[j]);slot.loaded.store(j<q.count);slot.enabled.store(j<q.count);slot.channel.store(q.channel[j]);slot.output.store(q.output[j]);slot.gain.store(q.gain[j]);slot.pan.store(q.pan[j]);slot.mute.store(false);slot.solo.store(false);slot.peak.store(0);slot.arpPattern.store(-1);slot.arpSync.store(false);}
+      updateMultiLatencyLocked();multiOn.store(true);break;
+    }return true;
+  }
+  bool qualifyMultiFactory(){
+    bool ok=true;std::set<juce::String> names;std::set<std::array<int,8>> combinations;
+    for(int i=0;i<100;++i){auto q=multiFactory(i);ok&=names.insert(multiFactoryName(i)).second&&combinations.insert(q.preset).second&&q.count>=2&&q.count<=8;for(int j=0;j<q.count;++j)ok&=q.preset[j]>=0&&q.preset[j]<370&&q.channel[j]>=1&&q.channel[j]<=16&&q.output[j]>=0&&q.output[j]<8&&q.gain[j]>0&&std::abs(q.pan[j])<=1;}
+    juce::MemoryBlock before;getStateInformation(before);const auto layout=getBusesLayout();prepareToPlay(48000,128);
+    for(int index:{0,99}){ok&=loadMultiFactory(index);auto q=multiFactory(index);ok&=multiOn.load()&&getCurrentProgram()==q.preset[0];for(int j=0;j<8;++j){auto& x=multi[j];ok&=x.loaded.load()==(j<q.count)&&x.enabled.load()==(j<q.count)&&x.channel.load()==q.channel[j]&&x.output.load()==q.output[j]&&std::abs(x.gain.load()-q.gain[j])<.0001f;if(j<q.count&&j>0)ok&=x.preset.load()==q.preset[j]&&bool(x.voice);}}
+    juce::MemoryBlock saved;getStateInformation(saved);multiOn.store(false);setStateInformation(saved.getData(),int(saved.getSize()));ok&=multiOn.load()&&multi[7].loaded.load()&&multi[7].channel.load()==8&&multi[7].output.load()==7;
+    setStateInformation(before.getData(),int(before.getSize()));ok&=setBusesLayout(layout);timerCallback();juce::Logger::writeToLog(ok?"MULTI factory 100 unique configurations / 2 and 8 part load and state: passed":"MULTI factory qualification FAILED");return ok;
   }
   bool multiAudible(int j)const{if(!multi[j].enabled.load()||multi[j].mute.load())return false;bool solo=false;for(const auto& slot:multi)solo|=slot.enabled.load()&&slot.solo.load();return !solo||multi[j].solo.load();}
   void prepareMulti(double rate,int block){if(factoryOnly)return;std::lock_guard<std::mutex> lock(multiMutex);multiRate=rate;multiCapacity=std::max(8192,block);multiScratch.setSize(2,multiCapacity);multiMainAlign.prepare(65536);for(int j=1;j<8;++j)if(multi[j].voice)multi[j].voice->prepare(rate);multiWasOn=false;multiMissed=false;multiLastChannel=0;}
@@ -732,7 +771,7 @@ public:
     juce::MemoryBlock before;getStateInformation(before);const auto originalLayout=getBusesLayout();auto target=originalLayout;
     for(int j=0;j<8;++j)target.outputBuses.set(j,juce::AudioChannelSet::stereo());
     bool ok=setBusesLayout(target);
-    constexpr int frames=128, blocks=256;constexpr double rate=48000.;
+    constexpr int frames=128, blocks=512;constexpr double rate=48000.;
     const auto baselineBytes=multiResidentBytes();
     juce::String csv="active_parts,sample_rate,block_size,blocks,mean_budget_pct,p95_budget_pct,max_budget_pct,deadline_misses,finite,all_active_buses_audible,inactive_buses_silent,rss_baseline_bytes,rss_loaded_bytes,rss_before_render_bytes,rss_after_render_bytes\n";
     if(ok){
@@ -760,7 +799,7 @@ public:
         bool active=true,inactive=true;
         for(int j=0;j<8;++j)if(j<count)active&=energy[j]>1.e-8;else inactive&=energy[j]<1.e-10;
         std::sort(times.begin(),times.end());ok=ok&&finite&&active&&inactive;
-        csv<<count<<","<<int(rate)<<","<<frames<<","<<blocks<<","<<sum/blocks<<","<<times[243]<<","<<times.back()<<","<<misses<<","<<int(finite)<<","<<int(active)<<","<<int(inactive)<<","<<juce::String(juce::int64(baselineBytes))<<","<<juce::String(juce::int64(loadedBytes))<<","<<juce::String(juce::int64(beforeRenderBytes))<<","<<juce::String(juce::int64(afterRenderBytes))<<"\n";
+        csv<<count<<","<<int(rate)<<","<<frames<<","<<blocks<<","<<sum/blocks<<","<<times[(blocks*95+99)/100-1]<<","<<times.back()<<","<<misses<<","<<int(finite)<<","<<int(active)<<","<<int(inactive)<<","<<juce::String(juce::int64(baselineBytes))<<","<<juce::String(juce::int64(loadedBytes))<<","<<juce::String(juce::int64(beforeRenderBytes))<<","<<juce::String(juce::int64(afterRenderBytes))<<"\n";
       }
       if(ok){
         juce::MemoryBlock multiState;getStateInformation(multiState);
@@ -770,6 +809,7 @@ public:
         for(int j=0;j<8;++j)ok=ok&&multi[j].enabled.load()&&multi[j].loaded.load()&&multi[j].channel.load()==j+1&&multi[j].output.load()==j&&(j==0||multi[j].preset.load()==j);
       }
     }
+    juce::Logger::writeToLog("MULTI measured callback budget / process resident memory (bytes):\n"+csv);
     const bool report=juce::File::getCurrentWorkingDirectory().getChildFile("cosmos-multi-performance.csv").replaceWithText(csv);
     setStateInformation(before.getData(),int(before.getSize()));const bool restored=setBusesLayout(originalLayout);timerCallback();
     juce::Logger::writeToLog(ok&&report&&restored?"MULTI 1/4/8-part callback, routing and state qualification passed":"MULTI performance qualification FAILED");
@@ -1398,6 +1438,6 @@ bool cosmosTestMidiLearn(juce::AudioProcessor& p){auto& x=static_cast<Processor&
 void cosmosSetReferenceDSP(juce::AudioProcessor& p,bool ref){static_cast<Processor&>(p).referenceDSPForQA=ref;}
 bool cosmosTestImport(juce::AudioProcessor& p,const juce::File& f,bool table){auto& x=static_cast<Processor&>(p);return (table?x.loadTable(0,f):x.loadSample(0,f)).isEmpty();}
 bool cosmosTestAssets(juce::AudioProcessor& p,bool expected){auto& x=static_cast<Processor&>(p);return (x.samples[0].load()!=nullptr)==expected&&(x.tables[0].load()!=nullptr)==expected;}
-bool cosmosTestLayout(juce::AudioProcessor& p,const juce::File& dir){auto& processor=static_cast<Processor&>(p);bool multiOk=processor.qualifyMulti();bool performanceOk=processor.qualifyMultiPerformance();std::unique_ptr<juce::AudioProcessorEditor> editor(p.createEditor());auto& e=static_cast<Editor&>(*editor);bool ui=e.qualifyModulationUI(dir);juce::Logger::writeToLog(ui?"Modulation drop target and halo: passed":"Modulation drop target and halo: FAILED");return e.qualifyLayout(dir)&&ui&&multiOk&&performanceOk;}
+bool cosmosTestLayout(juce::AudioProcessor& p,const juce::File& dir){auto& processor=static_cast<Processor&>(p);bool multiOk=processor.qualifyMulti();bool performanceOk=processor.qualifyMultiPerformance();bool factoryOk=processor.qualifyMultiFactory();std::unique_ptr<juce::AudioProcessorEditor> editor(p.createEditor());auto& e=static_cast<Editor&>(*editor);bool ui=e.qualifyModulationUI(dir);juce::Logger::writeToLog(ui?"Modulation drop target and halo: passed":"Modulation drop target and halo: FAILED");return e.qualifyLayout(dir)&&ui&&multiOk&&performanceOk&&factoryOk;}
 bool cosmosTestCache(juce::AudioProcessor& p){auto& x=static_cast<Processor&>(p);return x.retainedSamples.size()==1&&x.retainedTables.size()==1;}
 #endif
