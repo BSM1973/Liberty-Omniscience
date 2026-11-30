@@ -29,3 +29,5 @@ Optional PPQ clock, generated-note capture, MIDI drag/export and up to four pitc
 Probability, ratchet, groove templates, independent chord expression and factory pattern audition. Actual host and musical listening qualification pending.
 
 MULTI foundation: eight parts, independent MIDI channels and mixer, additional stereo buses, lazy dry factory synth engines for parts 2–8. Full per-part FX, ARP and deep editing pending.
+
+MULTI v0.8.5.1: layer controls per part, separate factory arpeggiators with PPQ, full project configuration export/import (*.multi). Secondary FX and complete synthesis editing still pending.

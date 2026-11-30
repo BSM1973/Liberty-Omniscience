@@ -290,3 +290,7 @@ Follow-up: processor QA renders two distinct factory programs on MIDI channels 2
 
 ### v0.8.5 hotfix — header geometry
 Runs 46393721399 and 46393946324 compiled and passed foundation/370-preset checks but failed editor geometry. The ninth nav tab retained the old 97-pixel pitch: MULTI [1056,1148) overlaps EXPERT [1060,1184). Fit all nine tabs into the available header (85 pitch / 80 width), ending at 1040, leaving 20 pixels before EXPERT. Add a standalone Python geometry preflight before CMake and explicit native header overlap logging. Retain all DSP, MULTI and UI tests. Actual rerun pending.
+
+
+## v0.8.5.1 MULTITIMBRAL PROFESSIONAL — layer and ARP foundation
+Eight-part mixer plus alternate four-layer editor per selected part, nine real layer fields (enable, level, pan, tune, filter cutoff, ADSR). Part 1 uses existing automatable parameters; secondary layer values use atomics and project state, no new host automation IDs. Independent factory ARP pattern selection (100 patterns) and optional PPQ for each loaded secondary part, separate schedulers, note closure on changes/stop. MULTI import/export uses full processor state, with file type/schema checks; samples remain external paths. Extended audio/state qualification and both mixer/layer geometry screenshots. Independent FX, full oscillator editor and custom ARP editing for parts 2–8, multicore and latency certification remain open. No commercial release.
