@@ -152,6 +152,7 @@ public:
       if(ch<0||ch>=16)return;
       for(auto& a:v)if(a.active&&a.held&&!a.browserPreview&&a.channel==ch&&a.note==note){a.held=false;if(!pedal[ch])a.stop();}
     }
+    void noteOffBrowserPreview(int ch,int note) noexcept{for(auto& a:v)if(a.active&&a.held&&a.browserPreview&&a.channel==ch&&a.note==note){a.held=false;a.stop();}}
     void stopBrowserPreview() noexcept{for(auto& a:v)if(a.active&&a.browserPreview){a.held=false;a.stop();}}
     void startBrowserPreview(int note) noexcept{for(auto& a:v)if(a.active&&a.browserPreview)a.reset();noteOn(0,std::clamp(note,0,127),.6f,true);}
     int browserPreviewVoices()const noexcept{int count=0;for(const auto& a:v)if(a.active&&a.browserPreview&&a.held)++count;return count;}

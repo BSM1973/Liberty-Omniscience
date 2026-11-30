@@ -1,4 +1,4 @@
-# Liberty Omniscience — v0.8.4.1 COSMOS ARPEGGIATOR PROFESSIONAL — interface development
+# Liberty Omniscience — v0.8.4.2 COSMOS ARPEGGIATOR FINAL PERFECTION — interface development
 
 Four layers, 20 oscillators, 32 voices, 370 factory presets, 100 native effects in 40 slots and 300 FX profiles. AU/VST3 Apple Silicon and VST3 Windows x64.
 
@@ -25,3 +25,5 @@ FX model-specific knob finishes, correlation and LFO phase readouts, draggable n
 32-step internal arp, 100 factory patterns, MIDI file import/export (monophonic C4-relative), host BPM and chord-triggered timing. Defaults off. No commercial release.
 
 Optional PPQ clock, generated-note capture, MIDI drag/export and up to four pitches per step (shared velocity/gate).
+
+Probability, ratchet, groove templates, independent chord expression and factory pattern audition. Actual host and musical listening qualification pending.
