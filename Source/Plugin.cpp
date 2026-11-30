@@ -9,6 +9,15 @@
 #include <atomic>
 #include <mutex>
 #include <map>
+#if defined(COSMOS_PRESET_QA) && JUCE_MAC
+#include <mach/mach.h>
+#elif defined(COSMOS_PRESET_QA) && JUCE_WINDOWS
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <psapi.h>
+#endif
 
 namespace {
 using State=juce::AudioProcessorValueTreeState;
@@ -168,7 +177,7 @@ public:
   static constexpr int multiOscFields=28;
   struct MultiSlot{
     std::atomic<int> preset{0},channel{1},output{0};std::atomic<float> gain{1.f},pan{0.f},peak{0.f};std::atomic<bool> enabled{false},mute{false},solo{false},loaded{false};
-    std::unique_ptr<MultiVoice> voice;std::array<std::array<std::atomic<float>,9>,4> layer{};std::array<std::array<std::array<std::atomic<float>,multiOscFields>,5>,4> osc{};std::atomic<int> arpPattern{-1};std::atomic<bool> arpSync{false};std::array<std::array<std::atomic<float>,6>,32> arpEdit{};std::atomic<int> arpLengthOverride{0};
+    std::unique_ptr<MultiVoice> voice;std::array<std::array<std::atomic<float>,9>,4> layer{};std::array<std::array<std::array<std::atomic<float>,multiOscFields>,5>,4> osc{};std::atomic<int> arpPattern{-1};std::atomic<bool> arpSync{false};std::array<std::array<std::atomic<float>,17>,32> arpEdit{};std::atomic<int> arpLengthOverride{0},arpGrooveOverride{-1};std::atomic<float> arpGrooveAmountOverride{-1.f};
   };
   std::array<MultiSlot,8> multi;std::atomic<bool> multiOn{false};std::atomic<int> multiExtraLatency{0};cosmos::FxAlignment multiMainAlign;std::mutex multiMutex;juce::AudioBuffer<float> multiScratch;double multiRate=48000.;int multiCapacity=0;bool multiWasOn=false,multiMissed=false;int multiLastChannel=0;const bool factoryOnly;
   static BusesProperties makeBuses(bool single){auto b=BusesProperties().withOutput("Output",juce::AudioChannelSet::stereo(),true);if(!single)for(int j=1;j<8;++j)b=b.withOutput("Part "+juce::String(j+1),juce::AudioChannelSet::stereo(),false);return b;}
@@ -212,35 +221,38 @@ public:
   void restoreMultiOsc(int j,int k,const juce::ValueTree& layer){
     for(int n=0;n<layer.getNumChildren();++n){auto node=layer.getChild(n);if(!node.hasType("OSC"))continue;int o=int(node.getProperty("index",-1));if(o<0||o>=5)continue;for(int f=0;f<multiOscFields;++f)if(node.hasProperty(multiOscKeys[f]))writeMultiOsc(j,k,o,f,float(node.getProperty(multiOscKeys[f])));}
   }
-  static constexpr const char* multiArpKeys[]={"on","velocity","gate","pitch","probability","ratchet"};
-  static constexpr float multiArpMin[]={0,.01f,.05f,-24,0,1},multiArpMax[]={1,1,1,24,1,4};
-  static bool multiArpDiscrete(int f){return f==0||f==3||f==5;}
-  static std::array<float,6> multiArpValues(const cosmos::ArpStep& x){return {float(x.on),x.velocity,x.gate,float(x.pitch),x.probability,float(x.ratchet)};}
-  static void clearMultiArpEdits(MultiSlot& slot){for(auto& step:slot.arpEdit)for(auto& f:step)f.store(0);slot.arpLengthOverride.store(0);}
+  static constexpr int multiArpFields=17;
+  static constexpr const char* multiArpKeys[]={"on","velocity","gate","pitch","probability","ratchet","voices","pitch2","pitch3","pitch4","independent","velocity2","velocity3","velocity4","gate2","gate3","gate4"};
+  static constexpr float multiArpMin[]={0,.01f,.05f,-24,0,1,1,-24,-24,-24,0,.01f,.01f,.01f,.01f,.01f,.01f},multiArpMax[]={1,1,1,24,1,4,4,24,24,24,1,1,1,1,1,1,1};
+  static bool multiArpDiscrete(int f){return f==0||f==3||(f>=5&&f<=10);}
+  static std::array<float,multiArpFields> multiArpValues(const cosmos::ArpStep& x){return {float(x.on),x.velocity,x.gate,float(x.pitch),x.probability,float(x.ratchet),float(x.voices),float(x.extra[0]),float(x.extra[1]),float(x.extra[2]),float(x.independent),x.extraVelocity[0],x.extraVelocity[1],x.extraVelocity[2],x.extraGate[0],x.extraGate[1],x.extraGate[2]};}
+  static void clearMultiArpEdits(MultiSlot& slot){for(auto& step:slot.arpEdit)for(auto& f:step)f.store(0);slot.arpLengthOverride.store(0);slot.arpGrooveOverride.store(-1);slot.arpGrooveAmountOverride.store(-1.f);}
   void selectMultiArpPattern(int j,int pattern){if(j<1||j>=8||!multi[j].loaded.load())return;auto& slot=multi[j];clearMultiArpEdits(slot);slot.arpPattern.store(std::clamp(pattern,-1,99));}
   static cosmos::ArpConfig multiArpConfig(const MultiSlot& slot,int pattern,bool sync){
     auto q=pattern>=0?cosmos::arpFactory(pattern):cosmos::ArpConfig{};q.enabled=pattern>=0;q.hostSync=sync;
     if(!q.enabled)return q;
-    if(int length=slot.arpLengthOverride.load();length>0)q.length=std::clamp(length,1,32);
-    for(int n=0;n<32;++n){auto& x=q.steps[n];auto a=multiArpValues(x);for(int f=0;f<6;++f){float v=slot.arpEdit[n][f].load(std::memory_order_relaxed);if(v!=0)a[f]=v-32.f;}x.on=a[0]>.5f;x.velocity=a[1];x.gate=a[2];x.pitch=int(a[3]);x.probability=a[4];x.ratchet=int(a[5]);}
+    if(int length=slot.arpLengthOverride.load();length>0)q.length=std::clamp(length,1,32);if(int groove=slot.arpGrooveOverride.load();groove>=0)q.groove=std::clamp(groove,0,3);if(float amount=slot.arpGrooveAmountOverride.load();amount>=0)q.grooveAmount=std::clamp(amount,0.f,1.f);
+    for(int n=0;n<32;++n){auto& x=q.steps[n];auto a=multiArpValues(x);for(int f=0;f<multiArpFields;++f){float v=slot.arpEdit[n][f].load(std::memory_order_relaxed);if(v!=0)a[f]=v-32.f;}x.on=a[0]>.5f;x.velocity=a[1];x.gate=a[2];x.pitch=int(a[3]);x.probability=a[4];x.ratchet=int(a[5]);x.voices=int(a[6]);x.independent=a[10]>.5f;for(int k=0;k<3;++k){x.extra[k]=int(a[7+k]);x.extraVelocity[k]=a[11+k];x.extraGate[k]=a[14+k];}}
     return q;
   }
   float readMultiArpStep(int j,int n,int f)const{
-    if(j<0||j>=8||n<0||n>=32||f<0||f>=6)return 0;
+    if(j<0||j>=8||n<0||n>=32||f<0||f>=multiArpFields)return 0;
     if(j==0){if(auto* p=state.getRawParameterValue(arpId(n,multiArpKeys[f])))return p->load();return 0;}
     const auto& slot=multi[j];float v=slot.arpEdit[n][f].load();if(v!=0)return v-32.f;return multiArpValues(cosmos::arpFactory(std::max(0,slot.arpPattern.load())).steps[n])[f];
   }
   void writeMultiArpStep(int j,int n,int f,float v){
-    if(j<0||j>=8||n<0||n>=32||f<0||f>=6||!std::isfinite(v))return;
+    if(j<0||j>=8||n<0||n>=32||f<0||f>=multiArpFields||!std::isfinite(v))return;
     v=std::clamp(v,multiArpMin[f],multiArpMax[f]);if(multiArpDiscrete(f))v=std::round(v);
     if(j==0){setArpValue(arpId(n,multiArpKeys[f]),v);return;}if(multi[j].loaded.load())multi[j].arpEdit[n][f].store(v+32.f);
   }
   int readMultiArpLength(int j)const{if(j==0)return int(state.getRawParameterValue("arpLength")->load());auto& slot=multi[j];int n=slot.arpLengthOverride.load();return n>0?n:cosmos::arpFactory(std::max(0,slot.arpPattern.load())).length;}
   void writeMultiArpLength(int j,int n){n=std::clamp(n,1,32);if(j==0)setArpValue("arpLength",float(n));else if(multi[j].loaded.load())multi[j].arpLengthOverride.store(n);}
-  static void saveMultiArp(juce::ValueTree& v,const MultiSlot& slot){juce::ValueTree a("ARP_EDIT");a.setProperty("length",slot.arpLengthOverride.load(),nullptr);for(int n=0;n<32;++n){juce::ValueTree step("STEP");step.setProperty("index",n,nullptr);bool changed=false;for(int f=0;f<6;++f){float x=slot.arpEdit[n][f].load();if(x!=0){step.setProperty(multiArpKeys[f],x-32.f,nullptr);changed=true;}}if(changed)a.addChild(step,-1,nullptr);}v.addChild(a,-1,nullptr);}
-  void restoreMultiArp(int j,const juce::ValueTree& v){clearMultiArpEdits(multi[j]);auto a=v.getChildWithName("ARP_EDIT");if(!a.isValid())return;int n=int(a.getProperty("length",0));if(n>0)writeMultiArpLength(j,n);for(int i=0;i<a.getNumChildren();++i){auto step=a.getChild(i);if(!step.hasType("STEP"))continue;int index=int(step.getProperty("index",-1));for(int f=0;f<6;++f)if(step.hasProperty(multiArpKeys[f]))writeMultiArpStep(j,index,f,float(step.getProperty(multiArpKeys[f])));}}
+  float readMultiGroove(int j,bool amount)const{if(j==0)return state.getRawParameterValue(amount?"arpGrooveAmount":"arpGroove")->load();auto& slot=multi[j];auto q=cosmos::arpFactory(std::max(0,slot.arpPattern.load()));float v=amount?slot.arpGrooveAmountOverride.load():float(slot.arpGrooveOverride.load());return v>=0?v:(amount?q.grooveAmount:float(q.groove));}
+  void writeMultiGroove(int j,bool amount,float value){if(j<0||j>=8||!std::isfinite(value))return;value=amount?std::clamp(value,0.f,1.f):std::round(std::clamp(value,0.f,3.f));if(j==0){setArpValue(amount?"arpGrooveAmount":"arpGroove",value);return;}if(!multi[j].loaded.load())return;if(amount)multi[j].arpGrooveAmountOverride.store(value);else multi[j].arpGrooveOverride.store(int(value));}
+  static void saveMultiArp(juce::ValueTree& v,const MultiSlot& slot){juce::ValueTree a("ARP_EDIT");a.setProperty("length",slot.arpLengthOverride.load(),nullptr);a.setProperty("groove",slot.arpGrooveOverride.load(),nullptr);a.setProperty("grooveAmount",slot.arpGrooveAmountOverride.load(),nullptr);for(int n=0;n<32;++n){juce::ValueTree step("STEP");step.setProperty("index",n,nullptr);bool changed=false;for(int f=0;f<multiArpFields;++f){float x=slot.arpEdit[n][f].load();if(x!=0){step.setProperty(multiArpKeys[f],x-32.f,nullptr);changed=true;}}if(changed)a.addChild(step,-1,nullptr);}v.addChild(a,-1,nullptr);}
+  void restoreMultiArp(int j,const juce::ValueTree& v){clearMultiArpEdits(multi[j]);auto a=v.getChildWithName("ARP_EDIT");if(!a.isValid())return;int n=int(a.getProperty("length",0));if(n>0)writeMultiArpLength(j,n);float groove=float(a.getProperty("groove",-1)),amount=float(a.getProperty("grooveAmount",-1));if(groove>=0)writeMultiGroove(j,false,groove);if(amount>=0)writeMultiGroove(j,true,amount);for(int i=0;i<a.getNumChildren();++i){auto step=a.getChild(i);if(!step.hasType("STEP"))continue;int index=int(step.getProperty("index",-1));for(int f=0;f<multiArpFields;++f)if(step.hasProperty(multiArpKeys[f]))writeMultiArpStep(j,index,f,float(step.getProperty(multiArpKeys[f])));}}
   bool writeMultiFile(const juce::File& f){juce::MemoryBlock data;getStateInformation(data);return f.replaceWithData(data.getData(),data.getSize());}
-  bool readMultiFile(const juce::File& f){if(f.getSize()<=0||f.getSize()>32*1024*1024)return false;juce::MemoryBlock data;if(!f.loadFileAsData(data))return false;auto xml=getXmlFromBinary(data.getData(),int(data.getSize()));if(!xml)return false;auto t=juce::ValueTree::fromXml(*xml);if(!t.hasType(state.state.getType())||!t.getChildWithName("COSMOS_MULTI").isValid()||int(t.getProperty("schema",0))>34)return false;setStateInformation(data.getData(),int(data.getSize()));return true;}
+  bool readMultiFile(const juce::File& f){if(f.getSize()<=0||f.getSize()>32*1024*1024)return false;juce::MemoryBlock data;if(!f.loadFileAsData(data))return false;auto xml=getXmlFromBinary(data.getData(),int(data.getSize()));if(!xml)return false;auto t=juce::ValueTree::fromXml(*xml);if(!t.hasType(state.state.getType())||!t.getChildWithName("COSMOS_MULTI").isValid()||int(t.getProperty("schema",0))>35)return false;setStateInformation(data.getData(),int(data.getSize()));return true;}
   void updateMultiLatencyLocked(){int n=0;for(int j=1;j<8;++j)if(multi[j].voice&&multi[j].enabled.load())n=std::max(n,cosmos::rackLatency(multi[j].voice->patch.fx[4]));multiExtraLatency.store(n,std::memory_order_relaxed);}
   cosmos::FxParams readMultiFx(int part,int slot){std::lock_guard<std::mutex> lock(multiMutex);if(part<1||part>=8||slot<0||slot>=8||!multi[part].voice)return {};return multi[part].voice->patch.fx[4].slots[slot];}
   bool writeMultiFx(int part,int slot,cosmos::FxParams q){
@@ -666,7 +678,7 @@ public:
     program.store(requested);
   }
   void getStateInformation(juce::MemoryBlock& dest)override{
-    auto tree=state.copyState();tree.setProperty("program",program.load(),nullptr);tree.setProperty("schema",34,nullptr);juce::String favPresets;for(auto& f:browserFavorites)favPresets+=f.load()?"1":"0";tree.setProperty("browserFavorites",favPresets,nullptr);juce::String favFX;for(auto& f:fxFav)favFX+=f.load()?"1":"0";tree.setProperty("fxFavorites",favFX,nullptr);{std::lock_guard<std::mutex> lock(snapshotMutex);if(auto old=tree.getChildWithName("COSMOS_SNAPSHOTS");old.isValid())tree.removeChild(old,nullptr);tree.addChild(snapshotBank.createCopy(),-1,nullptr);}auto tr=readTrajectory();juce::ValueTree geom("TRAJECTORY_GEOMETRY");geom.setProperty("closed",tr.closed,nullptr);geom.setProperty("curve",tr.curve,nullptr);for(int j=0;j<tr.count;++j){juce::ValueTree pt("P");pt.setProperty("x",tr.x[j],nullptr);pt.setProperty("y",tr.y[j],nullptr);geom.addChild(pt,-1,nullptr);}if(auto old=tree.getChildWithName("TRAJECTORY_GEOMETRY");old.isValid())tree.removeChild(old,nullptr);tree.addChild(geom,-1,nullptr);tree.setProperty("trajFactory",trajectoryFactory.load(),nullptr);tree.setProperty("trajClosed",trajectoryClosed.load(),nullptr);tree.setProperty("trajCurve",trajectoryCurve.load(),nullptr);juce::String fav;for(int j=0;j<50;++j)fav+=trajectoryFav[j].load()?"1":"0";tree.setProperty("trajFav",fav,nullptr);auto motion=readMotion();juce::ValueTree mt("NEXUS_MOTION");mt.setProperty("duration",motion.duration,nullptr);mt.setProperty("sync",motion.sync,nullptr);for(int j=0;j<motion.count;++j){juce::ValueTree point("P");point.setProperty("x",motion.x[j],nullptr);point.setProperty("y",motion.y[j],nullptr);mt.addChild(point,-1,nullptr);}if(auto old=tree.getChildWithName("NEXUS_MOTION");old.isValid())tree.removeChild(old,nullptr);tree.addChild(mt,-1,nullptr);
+    auto tree=state.copyState();tree.setProperty("program",program.load(),nullptr);tree.setProperty("schema",35,nullptr);juce::String favPresets;for(auto& f:browserFavorites)favPresets+=f.load()?"1":"0";tree.setProperty("browserFavorites",favPresets,nullptr);juce::String favFX;for(auto& f:fxFav)favFX+=f.load()?"1":"0";tree.setProperty("fxFavorites",favFX,nullptr);{std::lock_guard<std::mutex> lock(snapshotMutex);if(auto old=tree.getChildWithName("COSMOS_SNAPSHOTS");old.isValid())tree.removeChild(old,nullptr);tree.addChild(snapshotBank.createCopy(),-1,nullptr);}auto tr=readTrajectory();juce::ValueTree geom("TRAJECTORY_GEOMETRY");geom.setProperty("closed",tr.closed,nullptr);geom.setProperty("curve",tr.curve,nullptr);for(int j=0;j<tr.count;++j){juce::ValueTree pt("P");pt.setProperty("x",tr.x[j],nullptr);pt.setProperty("y",tr.y[j],nullptr);geom.addChild(pt,-1,nullptr);}if(auto old=tree.getChildWithName("TRAJECTORY_GEOMETRY");old.isValid())tree.removeChild(old,nullptr);tree.addChild(geom,-1,nullptr);tree.setProperty("trajFactory",trajectoryFactory.load(),nullptr);tree.setProperty("trajClosed",trajectoryClosed.load(),nullptr);tree.setProperty("trajCurve",trajectoryCurve.load(),nullptr);juce::String fav;for(int j=0;j<50;++j)fav+=trajectoryFav[j].load()?"1":"0";tree.setProperty("trajFav",fav,nullptr);auto motion=readMotion();juce::ValueTree mt("NEXUS_MOTION");mt.setProperty("duration",motion.duration,nullptr);mt.setProperty("sync",motion.sync,nullptr);for(int j=0;j<motion.count;++j){juce::ValueTree point("P");point.setProperty("x",motion.x[j],nullptr);point.setProperty("y",motion.y[j],nullptr);mt.addChild(point,-1,nullptr);}if(auto old=tree.getChildWithName("NEXUS_MOTION");old.isValid())tree.removeChild(old,nullptr);tree.addChild(mt,-1,nullptr);
     {std::lock_guard<std::mutex> lock(sampleMutex);for(int k=0;k<4;++k){tree.setProperty(juce::Identifier("sample"+juce::String(k)),samplePaths[k],nullptr);tree.setProperty(juce::Identifier("table"+juce::String(k)),tablePaths[k],nullptr);}}
     {std::lock_guard<std::mutex> lock(multiMutex);saveMulti(tree);}if(auto xml=tree.createXml())copyXmlToBinary(*xml,dest);
   }
@@ -701,28 +713,39 @@ public:
   bool qualifyMulti(){
     juce::MemoryBlock before;getStateInformation(before);auto originalLayout=getBusesLayout();auto testLayout=originalLayout;testLayout.outputBuses.set(1,juce::AudioChannelSet::stereo());bool ok=setBusesLayout(testLayout);setCurrentProgram(0);prepareToPlay(48000,128);ok&=loadMultiPreset(1,21)&&loadMultiPreset(2,103);multiOn.store(true);multi[0].enabled.store(false);multi[1].channel.store(2);multi[1].output.store(1);multi[2].channel.store(3);multi[2].output.store(0);multi[1].gain.store(.65f);multi[1].pan.store(-.2f);writeMultiLayer(1,0,1,.37f);writeMultiLayer(1,0,4,4321.f);if(multi[1].loaded.load()&&multi[2].loaded.load()){const auto otherOsc=readMultiOsc(2,3,4,3);writeMultiOsc(1,3,4,3,7.f);writeMultiOsc(1,3,4,14,123.f);writeMultiOsc(1,3,4,4,3.f);ok&=readMultiOsc(2,3,4,3)==otherOsc;auto q=multi[1].voice->patch;applyMultiOsc(q.layer[3],multi[1],3);ok&=q.layer[3].osc[4].tune==7.f&&q.layer[3].osc[4].grain.size==123.f&&q.layer[3].osc[4].unison==3;}
     auto measure=[&](int ch){std::array<double,2> energy{};for(int block=0;block<24;++block){juce::AudioBuffer<float> audio(4,128);juce::MidiBuffer midi;if(block==0)midi.addEvent(juce::MidiMessage::noteOn(ch,60,.8f),0);if(block==12)midi.addEvent(juce::MidiMessage::allSoundOff(ch),0);processBlock(audio,midi);for(int k=0;k<4;++k)for(int i=0;i<128;++i){float sample=audio.getSample(k,i);ok&=std::isfinite(sample);energy[k/2]+=double(sample)*sample;}}return energy;};
-    if(ok){auto a=measure(2);ok&=a[1]>1e-8&&a[0]<1e-10;auto b=measure(3);ok&=b[0]>1e-8&&b[1]<1e-10;multi[1].mute.store(true);auto c=measure(2);ok&=c[0]+c[1]<1e-10;multi[1].mute.store(false);multi[1].solo.store(true);auto e=measure(3);ok&=e[0]+e[1]<1e-10;multi[1].solo.store(false);multi[1].arpPattern.store(0);auto arped=measure(2);ok&=arped[1]>1e-8&&arped[0]<1e-10;multi[1].arpSync.store(true);writeMultiArpLength(1,32);writeMultiArpStep(1,0,3,7);writeMultiArpStep(1,31,4,.25f);writeMultiArpStep(1,31,5,3);auto edited=multiArpConfig(multi[1],0,true);ok&=edited.length==32&&edited.steps[0].pitch==7&&edited.steps[31].probability==.25f&&edited.steps[31].ratchet==3&&readMultiArpStep(2,0,3)!=7;auto audible=measure(2);ok&=audible[1]>1.e-8&&audible[0]<1.e-10&&multi[1].voice->arp.config.steps[0].pitch==7;}
+    if(ok){auto a=measure(2);ok&=a[1]>1e-8&&a[0]<1e-10;auto b=measure(3);ok&=b[0]>1e-8&&b[1]<1e-10;multi[1].mute.store(true);auto c=measure(2);ok&=c[0]+c[1]<1e-10;multi[1].mute.store(false);multi[1].solo.store(true);auto e=measure(3);ok&=e[0]+e[1]<1e-10;multi[1].solo.store(false);multi[1].arpPattern.store(0);auto arped=measure(2);ok&=arped[1]>1e-8&&arped[0]<1e-10;multi[1].arpSync.store(true);writeMultiArpLength(1,32);writeMultiArpStep(1,0,3,7);writeMultiArpStep(1,31,4,.25f);writeMultiArpStep(1,31,5,3);writeMultiArpStep(1,0,6,3);writeMultiArpStep(1,0,7,4);writeMultiArpStep(1,0,8,7);writeMultiArpStep(1,0,10,1);writeMultiArpStep(1,0,11,.5f);writeMultiArpStep(1,0,14,.25f);writeMultiGroove(1,false,2);writeMultiGroove(1,true,.5f);auto edited=multiArpConfig(multi[1],0,true);ok&=edited.length==32&&edited.steps[0].pitch==7&&edited.steps[31].probability==.25f&&edited.steps[31].ratchet==3&&edited.steps[0].voices==3&&edited.steps[0].extra[0]==4&&edited.steps[0].extra[1]==7&&edited.steps[0].independent&&edited.steps[0].extraVelocity[0]==.5f&&edited.steps[0].extraGate[0]==.25f&&edited.groove==2&&edited.grooveAmount==.5f&&readMultiArpStep(2,0,3)!=7;auto audible=measure(2);ok&=audible[1]>1.e-8&&audible[0]<1.e-10&&multi[1].voice->arp.config.steps[0].pitch==7;}
     cosmos::FxParams testFx;testFx.type=79;testFx.enabled=true;testFx.mix=0;testFx.fftQuality=0;ok&=writeMultiFx(1,0,testFx);timerCallback();ok&=multiExtraLatency.load()==512&&getLatencySamples()==512;auto f=readMultiFx(1,0);ok&=f.enabled&&f.type==79&&f.mix==0;testFx.enabled=false;ok&=writeMultiFx(1,1,testFx);ok&=readMultiFx(2,0).type==0;
-    juce::MemoryBlock saved;getStateInformation(saved);multi[1].gain.store(0);multiOn.store(false);setStateInformation(saved.getData(),int(saved.getSize()));ok&=multiOn.load()&&multi[1].loaded.load()&&multi[1].preset.load()==21&&multi[2].preset.load()==103&&multi[1].channel.load()==2&&multi[1].output.load()==1&&std::abs(multi[1].gain.load()-.65f)<.001f&&std::abs(multi[1].pan.load()+.2f)<.001f&&std::abs(readMultiLayer(1,0,1)-.37f)<.001f&&std::abs(readMultiLayer(1,0,4)-4321.f)<.01f&&multi[1].arpPattern.load()==0&&multi[1].arpSync.load()&&readMultiFx(1,0).type==79&&readMultiFx(1,0).enabled&&multiExtraLatency.load()==512&&readMultiOsc(1,3,4,3)==7.f&&readMultiOsc(1,3,4,14)==123.f&&readMultiOsc(1,3,4,4)==3.f&&readMultiArpLength(1)==32&&readMultiArpStep(1,0,3)==7&&readMultiArpStep(1,31,4)==.25f&&readMultiArpStep(1,31,5)==3;
+    juce::MemoryBlock saved;getStateInformation(saved);multi[1].gain.store(0);multiOn.store(false);setStateInformation(saved.getData(),int(saved.getSize()));ok&=multiOn.load()&&multi[1].loaded.load()&&multi[1].preset.load()==21&&multi[2].preset.load()==103&&multi[1].channel.load()==2&&multi[1].output.load()==1&&std::abs(multi[1].gain.load()-.65f)<.001f&&std::abs(multi[1].pan.load()+.2f)<.001f&&std::abs(readMultiLayer(1,0,1)-.37f)<.001f&&std::abs(readMultiLayer(1,0,4)-4321.f)<.01f&&multi[1].arpPattern.load()==0&&multi[1].arpSync.load()&&readMultiFx(1,0).type==79&&readMultiFx(1,0).enabled&&multiExtraLatency.load()==512&&readMultiOsc(1,3,4,3)==7.f&&readMultiOsc(1,3,4,14)==123.f&&readMultiOsc(1,3,4,4)==3.f&&readMultiArpLength(1)==32&&readMultiArpStep(1,0,3)==7&&readMultiArpStep(1,31,4)==.25f&&readMultiArpStep(1,31,5)==3&&readMultiArpStep(1,0,6)==3&&readMultiArpStep(1,0,7)==4&&readMultiArpStep(1,0,11)==.5f&&readMultiArpStep(1,0,14)==.25f&&readMultiGroove(1,false)==2&&readMultiGroove(1,true)==.5f;
     setStateInformation(before.getData(),int(before.getSize()));setBusesLayout(originalLayout);timerCallback();juce::Logger::writeToLog(ok?"MULTI independent MIDI, stereo buses, mute/solo and state: passed":"MULTI processor qualification FAILED");return ok;
   }
   // Actual processor callback qualification, independent of the offline engine benchmarks.
+  static std::uint64_t multiResidentBytes(){
+#if defined(COSMOS_PRESET_QA) && JUCE_MAC
+    mach_task_basic_info_data_t info{};mach_msg_type_number_t count=MACH_TASK_BASIC_INFO_COUNT;
+    if(task_info(mach_task_self(),MACH_TASK_BASIC_INFO,reinterpret_cast<task_info_t>(&info),&count)==KERN_SUCCESS)return std::uint64_t(info.resident_size);
+#elif defined(COSMOS_PRESET_QA) && JUCE_WINDOWS
+    PROCESS_MEMORY_COUNTERS info{};info.cb=sizeof(info);if(GetProcessMemoryInfo(GetCurrentProcess(),&info,sizeof(info)))return std::uint64_t(info.WorkingSetSize);
+#endif
+    return 0;
+  }
   bool qualifyMultiPerformance(){
     juce::MemoryBlock before;getStateInformation(before);const auto originalLayout=getBusesLayout();auto target=originalLayout;
     for(int j=0;j<8;++j)target.outputBuses.set(j,juce::AudioChannelSet::stereo());
     bool ok=setBusesLayout(target);
     constexpr int frames=128, blocks=256;constexpr double rate=48000.;
-    juce::String csv="active_parts,sample_rate,block_size,blocks,mean_budget_pct,p95_budget_pct,max_budget_pct,deadline_misses,finite,all_active_buses_audible,inactive_buses_silent\n";
+    const auto baselineBytes=multiResidentBytes();
+    juce::String csv="active_parts,sample_rate,block_size,blocks,mean_budget_pct,p95_budget_pct,max_budget_pct,deadline_misses,finite,all_active_buses_audible,inactive_buses_silent,rss_baseline_bytes,rss_loaded_bytes,rss_before_render_bytes,rss_after_render_bytes\n";
     if(ok){
       setCurrentProgram(0);prepareToPlay(rate,frames);
       for(int j=1;j<8;++j)ok=loadMultiPreset(j,j)&&ok;
       for(int j=0;j<8;++j){auto& slot=multi[j];slot.channel.store(j+1);slot.output.store(j);slot.gain.store(.5f);slot.pan.store(0);slot.mute.store(false);slot.solo.store(false);slot.arpPattern.store(-1);}
-      multiOn.store(true);
+      multiOn.store(true);const auto loadedBytes=multiResidentBytes();
       if(ok)for(int count:{1,4,8}){
         prepareToPlay(rate,frames);
         for(int j=0;j<8;++j)multi[j].enabled.store(j<count);
         juce::AudioBuffer<float> audio(16,frames);juce::MidiBuffer midi;midi.ensureSize(4096);
         std::array<double,8> energy{};std::array<double,blocks> times{};bool finite=true;int misses=0;double sum=0;
+        const auto beforeRenderBytes=multiResidentBytes();
         for(int block=0;block<blocks;++block){
           midi.clear();
           if(block==0)for(int j=0;j<count;++j)midi.addEvent(juce::MidiMessage::noteOn(j+1,60+j,.65f),j);
@@ -733,10 +756,11 @@ public:
           times[block]=budget;sum+=budget;misses+=budget>100.;
           for(int ch=0;ch<16;++ch)for(int i=0;i<frames;++i){const float x=audio.getSample(ch,i);finite&=std::isfinite(x);energy[ch/2]+=double(x)*x;}
         }
+        const auto afterRenderBytes=multiResidentBytes();
         bool active=true,inactive=true;
         for(int j=0;j<8;++j)if(j<count)active&=energy[j]>1.e-8;else inactive&=energy[j]<1.e-10;
         std::sort(times.begin(),times.end());ok=ok&&finite&&active&&inactive;
-        csv<<count<<","<<int(rate)<<","<<frames<<","<<blocks<<","<<sum/blocks<<","<<times[243]<<","<<times.back()<<","<<misses<<","<<int(finite)<<","<<int(active)<<","<<int(inactive)<<"\n";
+        csv<<count<<","<<int(rate)<<","<<frames<<","<<blocks<<","<<sum/blocks<<","<<times[243]<<","<<times.back()<<","<<misses<<","<<int(finite)<<","<<int(active)<<","<<int(inactive)<<","<<juce::String(juce::int64(baselineBytes))<<","<<juce::String(juce::int64(loadedBytes))<<","<<juce::String(juce::int64(beforeRenderBytes))<<","<<juce::String(juce::int64(afterRenderBytes))<<"\n";
       }
       if(ok){
         juce::MemoryBlock multiState;getStateInformation(multiState);
