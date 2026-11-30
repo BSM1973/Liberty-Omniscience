@@ -27,6 +27,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - name: Studio header geometry preflight
+        run: python3 tests/check_studio_header.py
       - name: Configure
         run: cmake -S . -B build ${{ matrix.args }}
       - name: Build
