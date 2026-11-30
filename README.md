@@ -31,3 +31,5 @@ Probability, ratchet, groove templates, independent chord expression and factory
 MULTI foundation: eight parts, independent MIDI channels and mixer, additional stereo buses, lazy dry factory synth engines for parts 2–8. Full per-part FX, ARP and deep editing pending.
 
 MULTI v0.8.5.1: layer controls per part, separate factory arpeggiators with PPQ, full project configuration export/import (*.multi). Secondary FX and complete synthesis editing still pending.
+
+MULTI v0.8.5.2: lazy eight-slot serial racks for parts 2–8; cross-part latency alignment and state persistence.
