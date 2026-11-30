@@ -271,3 +271,7 @@ Follow-up: bounded timing humanization with offset differences (no accumulated t
 
 ### v0.8.4 — ARP sustain and latch follow-up
 CC64 now holds input chord keys per MIDI channel while ARP is enabled, rather than sustaining generated synth notes; gate timing remains independent. Pedal release retains physical keys, re-strikes do not duplicate entries, unlatch prunes released keys except pedal-held keys, panic and enable transitions reset pedal state. Bounded fixed arrays, no added callback allocation, no parameter/schema or preset changes. Standalone C++17 scheduler checks passed locally; full processor integration, both platform builds, existing regression and artefact verification pending. Absolute PPQ sync and polyphonic MIDI I/O remain open.
+
+
+## v0.8.4.1 COSMOS ARPEGGIATOR PROFESSIONAL
+Optional absolute PPQ grid during host playback, rephase on seek/loop/tempo/clock changes; free chord-triggered timing outside valid playing PPQ. Bounded capture of actual generated note events into 4096 paired notes, 960 PPQ, stop closes pending notes; MIDI export and external file drag. Import quantizes to current division with up to four pitches per step relative to C4; shared step velocity and gate, ±24 interval bounds. Not full independent polyphonic sequencer. Existing projects migrate with PPQ disabled and one pitch per step. Native page controls and chord counts; state/MIDI chord roundtrip and all 100 factory pattern note pairing checks. Subjective musical audition and actual DAW drag/transport tests remain pending. No commercial release.
