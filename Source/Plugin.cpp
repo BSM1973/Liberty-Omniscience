@@ -198,7 +198,9 @@ public:
     // Factory programs currently contain no active rack FX. Extra parts use only the synthesis path.
     for(auto& rack:q.fx)for(auto& fx:rack.slots)fx.enabled=false;
     auto voice=std::make_unique<MultiVoice>(q);std::unique_ptr<MultiVoice> retired;
-    {std::lock_guard<std::mutex> lock(multiMutex);voice->prepare(multiRate);retired=std::move(multi[part].voice);multi[part].voice=std::move(voice);for(int k=0;k<4;++k){auto values=multiLayerValues(q.layer[k]);for(int f=0;f<9;++f)multi[part].layer[k][f].store(values[f]);}multi[part].preset.store(preset);multi[part].loaded.store(true);multi[part].enabled.store(true);updateMultiLatencyLocked();}
+    // Prepare the expensive private engine without blocking the audio callback's MULTI try-lock.
+    for(;;){double rate;{std::lock_guard<std::mutex> lock(multiMutex);rate=multiRate;}voice->prepare(rate);
+    {std::lock_guard<std::mutex> lock(multiMutex);if(rate!=multiRate)continue;retired=std::move(multi[part].voice);multi[part].voice=std::move(voice);for(int k=0;k<4;++k){auto values=multiLayerValues(q.layer[k]);for(int f=0;f<9;++f)multi[part].layer[k][f].store(values[f]);}multi[part].preset.store(preset);multi[part].loaded.store(true);multi[part].enabled.store(true);updateMultiLatencyLocked();}break;}
     return true;
   }
   bool multiAudible(int j)const{if(!multi[j].enabled.load()||multi[j].mute.load())return false;bool solo=false;for(const auto& slot:multi)solo|=slot.enabled.load()&&slot.solo.load();return !solo||multi[j].solo.load();}
@@ -641,6 +643,51 @@ public:
     cosmos::FxParams testFx;testFx.type=79;testFx.enabled=true;testFx.mix=0;testFx.fftQuality=0;ok&=writeMultiFx(1,0,testFx);timerCallback();ok&=multiExtraLatency.load()==512&&getLatencySamples()==512;auto f=readMultiFx(1,0);ok&=f.enabled&&f.type==79&&f.mix==0;testFx.enabled=false;ok&=writeMultiFx(1,1,testFx);ok&=readMultiFx(2,0).type==0;
     juce::MemoryBlock saved;getStateInformation(saved);multi[1].gain.store(0);multiOn.store(false);setStateInformation(saved.getData(),int(saved.getSize()));ok&=multiOn.load()&&multi[1].loaded.load()&&multi[1].preset.load()==21&&multi[2].preset.load()==103&&multi[1].channel.load()==2&&multi[1].output.load()==1&&std::abs(multi[1].gain.load()-.65f)<.001f&&std::abs(multi[1].pan.load()+.2f)<.001f&&std::abs(readMultiLayer(1,0,1)-.37f)<.001f&&std::abs(readMultiLayer(1,0,4)-4321.f)<.01f&&multi[1].arpPattern.load()==0&&multi[1].arpSync.load()&&readMultiFx(1,0).type==79&&readMultiFx(1,0).enabled&&multiExtraLatency.load()==512;
     setStateInformation(before.getData(),int(before.getSize()));setBusesLayout(originalLayout);timerCallback();juce::Logger::writeToLog(ok?"MULTI independent MIDI, stereo buses, mute/solo and state: passed":"MULTI processor qualification FAILED");return ok;
+  }
+  // Actual processor callback qualification, independent of the offline engine benchmarks.
+  bool qualifyMultiPerformance(){
+    juce::MemoryBlock before;getStateInformation(before);const auto originalLayout=getBusesLayout();auto target=originalLayout;
+    for(int j=0;j<8;++j)target.outputBuses.set(j,juce::AudioChannelSet::stereo());
+    bool ok=setBusesLayout(target);
+    constexpr int frames=128, blocks=256;constexpr double rate=48000.;
+    juce::String csv="active_parts,sample_rate,block_size,blocks,mean_budget_pct,p95_budget_pct,max_budget_pct,deadline_misses,finite,all_active_buses_audible,inactive_buses_silent\n";
+    if(ok){
+      setCurrentProgram(0);prepareToPlay(rate,frames);
+      for(int j=1;j<8;++j)ok=loadMultiPreset(j,j)&&ok;
+      for(int j=0;j<8;++j){auto& slot=multi[j];slot.channel.store(j+1);slot.output.store(j);slot.gain.store(.5f);slot.pan.store(0);slot.mute.store(false);slot.solo.store(false);slot.arpPattern.store(-1);}
+      multiOn.store(true);
+      if(ok)for(int count:{1,4,8}){
+        prepareToPlay(rate,frames);
+        for(int j=0;j<8;++j)multi[j].enabled.store(j<count);
+        juce::AudioBuffer<float> audio(16,frames);juce::MidiBuffer midi;midi.ensureSize(4096);
+        std::array<double,8> energy{};std::array<double,blocks> times{};bool finite=true;int misses=0;double sum=0;
+        for(int block=0;block<blocks;++block){
+          midi.clear();
+          if(block==0)for(int j=0;j<count;++j)midi.addEvent(juce::MidiMessage::noteOn(j+1,60+j,.65f),j);
+          if(block==blocks-32)for(int j=0;j<count;++j)midi.addEvent(juce::MidiMessage::allSoundOff(j+1),j);
+          const double start=juce::Time::getMillisecondCounterHiRes();
+          processBlock(audio,midi);
+          const double budget=(juce::Time::getMillisecondCounterHiRes()-start)*rate/(10.*frames);
+          times[block]=budget;sum+=budget;misses+=budget>100.;
+          for(int ch=0;ch<16;++ch)for(int i=0;i<frames;++i){const float x=audio.getSample(ch,i);finite&=std::isfinite(x);energy[ch/2]+=double(x)*x;}
+        }
+        bool active=true,inactive=true;
+        for(int j=0;j<8;++j)if(j<count)active&=energy[j]>1.e-8;else inactive&=energy[j]<1.e-10;
+        std::sort(times.begin(),times.end());ok=ok&&finite&&active&&inactive;
+        csv<<count<<","<<int(rate)<<","<<frames<<","<<blocks<<","<<sum/blocks<<","<<times[243]<<","<<times.back()<<","<<misses<<","<<int(finite)<<","<<int(active)<<","<<int(inactive)<<"\n";
+      }
+      if(ok){
+        juce::MemoryBlock multiState;getStateInformation(multiState);
+        for(auto& slot:multi)slot.enabled.store(false);
+        setStateInformation(multiState.getData(),int(multiState.getSize()));
+        ok=multiOn.load();
+        for(int j=0;j<8;++j)ok=ok&&multi[j].enabled.load()&&multi[j].loaded.load()&&multi[j].channel.load()==j+1&&multi[j].output.load()==j&&(j==0||multi[j].preset.load()==j);
+      }
+    }
+    const bool report=juce::File::getCurrentWorkingDirectory().getChildFile("cosmos-multi-performance.csv").replaceWithText(csv);
+    setStateInformation(before.getData(),int(before.getSize()));const bool restored=setBusesLayout(originalLayout);timerCallback();
+    juce::Logger::writeToLog(ok&&report&&restored?"MULTI 1/4/8-part callback, routing and state qualification passed":"MULTI performance qualification FAILED");
+    return ok&&report&&restored;
   }
   bool hasEditor()const override{return true;} juce::AudioProcessorEditor* createEditor()override;
 };
@@ -1265,6 +1312,6 @@ bool cosmosTestMidiLearn(juce::AudioProcessor& p){auto& x=static_cast<Processor&
 void cosmosSetReferenceDSP(juce::AudioProcessor& p,bool ref){static_cast<Processor&>(p).referenceDSPForQA=ref;}
 bool cosmosTestImport(juce::AudioProcessor& p,const juce::File& f,bool table){auto& x=static_cast<Processor&>(p);return (table?x.loadTable(0,f):x.loadSample(0,f)).isEmpty();}
 bool cosmosTestAssets(juce::AudioProcessor& p,bool expected){auto& x=static_cast<Processor&>(p);return (x.samples[0].load()!=nullptr)==expected&&(x.tables[0].load()!=nullptr)==expected;}
-bool cosmosTestLayout(juce::AudioProcessor& p,const juce::File& dir){bool multiOk=static_cast<Processor&>(p).qualifyMulti();std::unique_ptr<juce::AudioProcessorEditor> editor(p.createEditor());auto& e=static_cast<Editor&>(*editor);bool ui=e.qualifyModulationUI(dir);juce::Logger::writeToLog(ui?"Modulation drop target and halo: passed":"Modulation drop target and halo: FAILED");return e.qualifyLayout(dir)&&ui&&multiOk;}
+bool cosmosTestLayout(juce::AudioProcessor& p,const juce::File& dir){auto& processor=static_cast<Processor&>(p);bool multiOk=processor.qualifyMulti();bool performanceOk=processor.qualifyMultiPerformance();std::unique_ptr<juce::AudioProcessorEditor> editor(p.createEditor());auto& e=static_cast<Editor&>(*editor);bool ui=e.qualifyModulationUI(dir);juce::Logger::writeToLog(ui?"Modulation drop target and halo: passed":"Modulation drop target and halo: FAILED");return e.qualifyLayout(dir)&&ui&&multiOk&&performanceOk;}
 bool cosmosTestCache(juce::AudioProcessor& p){auto& x=static_cast<Processor&>(p);return x.retainedSamples.size()==1&&x.retainedTables.size()==1;}
 #endif
