@@ -178,7 +178,7 @@ public:
   static constexpr int multiOscFields=28;
   struct MultiSlot{
     std::atomic<int> preset{0},channel{1},output{0};std::atomic<float> gain{1.f},pan{0.f},peak{0.f};std::atomic<bool> enabled{false},mute{false},solo{false},loaded{false};
-    std::unique_ptr<MultiVoice> voice;std::array<std::array<std::atomic<float>,9>,4> layer{};std::array<std::array<std::array<std::atomic<float>,multiOscFields>,5>,4> osc{};std::atomic<int> arpPattern{-1};std::atomic<bool> arpSync{false};std::array<std::array<std::atomic<float>,17>,32> arpEdit{};std::atomic<int> arpLengthOverride{0},arpGrooveOverride{-1};std::atomic<float> arpGrooveAmountOverride{-1.f};
+    std::unique_ptr<MultiVoice> voice;std::array<std::atomic<const cosmos::SampleData*>,4> sample{};std::array<std::array<std::atomic<float>,9>,4> layer{};std::array<std::array<std::array<std::atomic<float>,multiOscFields>,5>,4> osc{};std::atomic<int> arpPattern{-1};std::atomic<bool> arpSync{false};std::array<std::array<std::atomic<float>,17>,32> arpEdit{};std::atomic<int> arpLengthOverride{0},arpGrooveOverride{-1};std::atomic<float> arpGrooveAmountOverride{-1.f};
   };
   std::array<MultiSlot,8> multi;std::atomic<bool> multiOn{false};std::atomic<int> multiExtraLatency{0};cosmos::FxAlignment multiMainAlign;std::mutex multiMutex;juce::AudioBuffer<float> multiScratch;double multiRate=48000.;int multiCapacity=0;bool multiWasOn=false,multiMissed=false;int multiLastChannel=0;const bool factoryOnly;
   static BusesProperties makeBuses(bool single){auto b=BusesProperties().withOutput("Output",juce::AudioChannelSet::stereo(),true);if(!single)for(int j=1;j<8;++j)b=b.withOutput("Part "+juce::String(j+1),juce::AudioChannelSet::stereo(),false);return b;}
@@ -206,7 +206,7 @@ public:
     if(j<0||j>=8||k<0||k>=4||o<0||o>=5||f<0||f>=multiOscFields||!std::isfinite(x))return;
     x=std::clamp(x,multiOscMin[f],multiOscMax[f]);if(multiOscDiscrete(f))x=std::round(x);
     if(j==0){setArpValue(multiOscId(k,o,f),x);return;}
-    if(!multi[j].loaded.load()||(f==0&&x==4)||(f==13&&x==2))return;
+    if(!multi[j].loaded.load()||(f==13&&x==2))return;
     multi[j].osc[k][o][f].store(x,std::memory_order_relaxed);
   }
   static void applyMultiOsc(cosmos::Layer& l,const MultiSlot& slot,int k){
@@ -253,7 +253,7 @@ public:
   static void saveMultiArp(juce::ValueTree& v,const MultiSlot& slot){juce::ValueTree a("ARP_EDIT");a.setProperty("length",slot.arpLengthOverride.load(),nullptr);a.setProperty("groove",slot.arpGrooveOverride.load(),nullptr);a.setProperty("grooveAmount",slot.arpGrooveAmountOverride.load(),nullptr);for(int n=0;n<32;++n){juce::ValueTree step("STEP");step.setProperty("index",n,nullptr);bool changed=false;for(int f=0;f<multiArpFields;++f){float x=slot.arpEdit[n][f].load();if(x!=0){step.setProperty(multiArpKeys[f],x-32.f,nullptr);changed=true;}}if(changed)a.addChild(step,-1,nullptr);}v.addChild(a,-1,nullptr);}
   void restoreMultiArp(int j,const juce::ValueTree& v){clearMultiArpEdits(multi[j]);auto a=v.getChildWithName("ARP_EDIT");if(!a.isValid())return;int n=int(a.getProperty("length",0));if(n>0)writeMultiArpLength(j,n);float groove=float(a.getProperty("groove",-1)),amount=float(a.getProperty("grooveAmount",-1));if(groove>=0)writeMultiGroove(j,false,groove);if(amount>=0)writeMultiGroove(j,true,amount);for(int i=0;i<a.getNumChildren();++i){auto step=a.getChild(i);if(!step.hasType("STEP"))continue;int index=int(step.getProperty("index",-1));for(int f=0;f<multiArpFields;++f)if(step.hasProperty(multiArpKeys[f]))writeMultiArpStep(j,index,f,float(step.getProperty(multiArpKeys[f])));}}
   bool writeMultiFile(const juce::File& f){juce::MemoryBlock data;getStateInformation(data);return f.replaceWithData(data.getData(),data.getSize());}
-  bool readMultiFile(const juce::File& f){if(f.getSize()<=0||f.getSize()>32*1024*1024)return false;juce::MemoryBlock data;if(!f.loadFileAsData(data))return false;auto xml=getXmlFromBinary(data.getData(),int(data.getSize()));if(!xml)return false;auto t=juce::ValueTree::fromXml(*xml);if(!t.hasType(state.state.getType())||!t.getChildWithName("COSMOS_MULTI").isValid()||int(t.getProperty("schema",0))>35)return false;setStateInformation(data.getData(),int(data.getSize()));return true;}
+  bool readMultiFile(const juce::File& f){if(f.getSize()<=0||f.getSize()>32*1024*1024)return false;juce::MemoryBlock data;if(!f.loadFileAsData(data))return false;auto xml=getXmlFromBinary(data.getData(),int(data.getSize()));if(!xml)return false;auto t=juce::ValueTree::fromXml(*xml);if(!t.hasType(state.state.getType())||!t.getChildWithName("COSMOS_MULTI").isValid()||int(t.getProperty("schema",0))>36)return false;setStateInformation(data.getData(),int(data.getSize()));return true;}
   void updateMultiLatencyLocked(){int n=0;for(int j=1;j<8;++j)if(multi[j].voice&&multi[j].enabled.load())n=std::max(n,cosmos::rackLatency(multi[j].voice->patch.fx[4]));multiExtraLatency.store(n,std::memory_order_relaxed);}
   cosmos::FxParams readMultiFx(int part,int slot){std::lock_guard<std::mutex> lock(multiMutex);if(part<1||part>=8||slot<0||slot>=8||!multi[part].voice)return {};return multi[part].voice->patch.fx[4].slots[slot];}
   bool writeMultiFx(int part,int slot,cosmos::FxParams q){
@@ -332,7 +332,7 @@ public:
       if(!run){if(v->running){v->synth.reset();resetMultiEffects(*v);v->align.reset();v->arp=cosmos::ArpEngine{};v->running=false;}slot.peak.store(0);continue;}
       if(!v->running||v->lastChannel!=channel){v->synth.reset();resetMultiEffects(*v);v->align.reset();v->arp=cosmos::ArpEngine{};v->lastPattern=-1;v->wasPlaying=false;v->running=true;v->lastChannel=channel;}
       multiScratch.clear(0,n);auto* a=multiScratch.getWritePointer(0);auto* z=multiScratch.getWritePointer(1);
-      auto q=v->patch;for(int k=0;k<4;++k){applyMultiLayer(q.layer[k],slot,k);applyMultiOsc(q.layer[k],slot,k);}q.bpm=bpm;q.ppq=ppq;q.transportValid=valid;int pos=0;
+      auto q=v->patch;for(int k=0;k<4;++k){applyMultiLayer(q.layer[k],slot,k);applyMultiOsc(q.layer[k],slot,k);q.layer[k].sample=slot.sample[k].load(std::memory_order_acquire);}q.bpm=bpm;q.ppq=ppq;q.transportValid=valid;int pos=0;
       int pattern=slot.arpPattern.load();bool sync=slot.arpSync.load();auto emit=[&](bool on,int ch,int note,float velocity){if(on)v->synth.noteOn(ch,note,velocity);else v->synth.noteOff(ch,note);};
       if(pattern!=v->lastPattern){v->arp.clear(emit);for(int ch=0;ch<16;++ch){v->synth.sustain(ch,false);v->synth.allOff(ch,false);}v->lastPattern=pattern;}
       auto config=multiArpConfig(slot,pattern,sync);v->arp.configure(config,emit);if(sync&&v->wasPlaying&&!hostPlaying)v->arp.clear(emit);v->wasPlaying=hostPlaying;
@@ -346,8 +346,8 @@ public:
       for(int i=0;i<n;++i){float x=a[i],y=z[i];for(int k=0;k<8;++k)if(v->effects[k])v->effects[k]->tick(x,y,q.fx[4].slots[k],multiRate,q.macros);x=std::tanh(x);y=std::tanh(y);v->align.tick(x,y,totalLatency-ownLatency);x*=g[0];y*=g[1];dl[i]+=x;dr[i]+=y;peak=std::max(peak,std::max(std::abs(x),std::abs(y)));}slot.peak.store(peak,std::memory_order_relaxed);
     }
   }
-  void saveMulti(juce::ValueTree& t){if(factoryOnly)return;auto old=t.getChildWithName("COSMOS_MULTI");if(old.isValid())t.removeChild(old,nullptr);juce::ValueTree m("COSMOS_MULTI");m.setProperty("enabled",multiOn.load(),nullptr);for(int j=0;j<8;++j){auto& x=multi[j];juce::ValueTree v("PART");v.setProperty("index",j,nullptr);v.setProperty("preset",j?x.preset.load():getCurrentProgram(),nullptr);v.setProperty("loaded",j?bool(x.voice):true,nullptr);v.setProperty("enabled",x.enabled.load(),nullptr);v.setProperty("channel",x.channel.load(),nullptr);v.setProperty("output",x.output.load(),nullptr);v.setProperty("gain",x.gain.load(),nullptr);v.setProperty("pan",x.pan.load(),nullptr);v.setProperty("mute",x.mute.load(),nullptr);v.setProperty("solo",x.solo.load(),nullptr);if(j&&x.loaded.load()){v.setProperty("arpPattern",x.arpPattern.load(),nullptr);v.setProperty("arpSync",x.arpSync.load(),nullptr);for(int k=0;k<4;++k){juce::ValueTree layer("LAYER");for(int f=0;f<9;++f)layer.setProperty(multiLayerKeys[f],x.layer[k][f].load(),nullptr);saveMultiOsc(layer,x,k);v.addChild(layer,-1,nullptr);}if(x.voice)saveMultiFx(v,x.voice->patch.fx[4]);saveMultiArp(v,x);}m.addChild(v,-1,nullptr);}t.addChild(m,-1,nullptr);}
-  void restoreMulti(const juce::ValueTree& t){if(factoryOnly)return;multiOn.store(false);auto m=t.getChildWithName("COSMOS_MULTI");if(!m.isValid())m=juce::ValueTree("COSMOS_MULTI");for(int j=0;j<8;++j){auto& x=multi[j];auto v=m.getChild(j);if(!v.isValid())v=juce::ValueTree("PART");bool loaded=j>0&&bool(v.getProperty("loaded",false));int preset=std::clamp(int(v.getProperty("preset",0)),0,369);if(loaded)loadMultiPreset(j,preset);else if(j){std::unique_ptr<MultiVoice> retired;{std::lock_guard<std::mutex> lock(multiMutex);retired=std::move(x.voice);}}x.preset.store(preset);x.loaded.store(j==0||loaded);x.enabled.store(bool(v.getProperty("enabled",j==0))&&(j==0||loaded));x.channel.store(std::clamp(int(v.getProperty("channel",j+1)),0,16));x.output.store(j?std::clamp(int(v.getProperty("output",0)),0,7):0);x.gain.store(std::clamp(float(v.getProperty("gain",1.f)),0.f,1.5f));x.pan.store(std::clamp(float(v.getProperty("pan",0.f)),-1.f,1.f));x.mute.store(bool(v.getProperty("mute",false)));x.solo.store(bool(v.getProperty("solo",false)));x.arpPattern.store(j&&loaded?std::clamp(int(v.getProperty("arpPattern",-1)),-1,99):-1);x.arpSync.store(j&&loaded&&bool(v.getProperty("arpSync",false)));if(j&&loaded)for(int k=0;k<4;++k){auto layer=v.getChild(k);if(layer.hasType("LAYER")){for(int f=0;f<9;++f)writeMultiLayer(j,k,f,float(layer.getProperty(multiLayerKeys[f],x.layer[k][f].load())));restoreMultiOsc(j,k,layer);}}if(j){if(loaded){restoreMultiFx(j,v);restoreMultiArp(j,v);}else clearMultiArpEdits(x);}} {std::lock_guard<std::mutex> lock(multiMutex);updateMultiLatencyLocked();}multiOn.store(bool(m.getProperty("enabled",false)));}
+  void saveMulti(juce::ValueTree& t){if(factoryOnly)return;auto old=t.getChildWithName("COSMOS_MULTI");if(old.isValid())t.removeChild(old,nullptr);juce::ValueTree m("COSMOS_MULTI");m.setProperty("enabled",multiOn.load(),nullptr);for(int j=0;j<8;++j){auto& x=multi[j];juce::ValueTree v("PART");v.setProperty("index",j,nullptr);v.setProperty("preset",j?x.preset.load():getCurrentProgram(),nullptr);v.setProperty("loaded",j?bool(x.voice):true,nullptr);v.setProperty("enabled",x.enabled.load(),nullptr);v.setProperty("channel",x.channel.load(),nullptr);v.setProperty("output",x.output.load(),nullptr);v.setProperty("gain",x.gain.load(),nullptr);v.setProperty("pan",x.pan.load(),nullptr);v.setProperty("mute",x.mute.load(),nullptr);v.setProperty("solo",x.solo.load(),nullptr);if(j&&x.loaded.load()){v.setProperty("arpPattern",x.arpPattern.load(),nullptr);v.setProperty("arpSync",x.arpSync.load(),nullptr);for(int k=0;k<4;++k){juce::ValueTree layer("LAYER");for(int f=0;f<9;++f)layer.setProperty(multiLayerKeys[f],x.layer[k][f].load(),nullptr);saveMultiOsc(layer,x,k);{std::lock_guard<std::mutex> sampleLock(sampleMutex);layer.setProperty("samplePath",multiSamplePaths[j][k],nullptr);}v.addChild(layer,-1,nullptr);}if(x.voice)saveMultiFx(v,x.voice->patch.fx[4]);saveMultiArp(v,x);}m.addChild(v,-1,nullptr);}t.addChild(m,-1,nullptr);}
+  void restoreMulti(const juce::ValueTree& t){if(factoryOnly)return;multiOn.store(false);auto m=t.getChildWithName("COSMOS_MULTI");if(!m.isValid())m=juce::ValueTree("COSMOS_MULTI");for(int j=0;j<8;++j){auto& x=multi[j];auto v=m.getChild(j);if(!v.isValid())v=juce::ValueTree("PART");bool loaded=j>0&&bool(v.getProperty("loaded",false));int preset=std::clamp(int(v.getProperty("preset",0)),0,369);if(loaded)loadMultiPreset(j,preset);else if(j){std::unique_ptr<MultiVoice> retired;{std::lock_guard<std::mutex> lock(multiMutex);retired=std::move(x.voice);}}x.preset.store(preset);x.loaded.store(j==0||loaded);x.enabled.store(bool(v.getProperty("enabled",j==0))&&(j==0||loaded));x.channel.store(std::clamp(int(v.getProperty("channel",j+1)),0,16));x.output.store(j?std::clamp(int(v.getProperty("output",0)),0,7):0);x.gain.store(std::clamp(float(v.getProperty("gain",1.f)),0.f,1.5f));x.pan.store(std::clamp(float(v.getProperty("pan",0.f)),-1.f,1.f));x.mute.store(bool(v.getProperty("mute",false)));x.solo.store(bool(v.getProperty("solo",false)));x.arpPattern.store(j&&loaded?std::clamp(int(v.getProperty("arpPattern",-1)),-1,99):-1);x.arpSync.store(j&&loaded&&bool(v.getProperty("arpSync",false)));if(j&&loaded)for(int k=0;k<4;++k){auto layer=v.getChild(k);if(layer.hasType("LAYER")){for(int f=0;f<9;++f)writeMultiLayer(j,k,f,float(layer.getProperty(multiLayerKeys[f],x.layer[k][f].load())));restoreMultiOsc(j,k,layer);auto path=layer.getProperty("samplePath",juce::String()).toString();clearMultiSample(j,k,path);if(path.isNotEmpty())loadMultiSample(j,k,juce::File(path));}}if(j){if(loaded){restoreMultiFx(j,v);restoreMultiArp(j,v);}else {clearMultiArpEdits(x);for(int k=0;k<4;++k)clearMultiSample(j,k);}}} {std::lock_guard<std::mutex> lock(multiMutex);updateMultiLatencyLocked();}multiOn.store(bool(m.getProperty("enabled",false)));}
   cosmos::ArpEngine arp;std::atomic<int> arpPlayStep{-1};std::array<std::atomic<float>*,12> arpGlobals{};std::array<std::array<std::atomic<float>*,17>,32> arpSteps{};cosmos::ArpEngine arpPreview;std::atomic<int> arpPreviewRequest{-2};std::atomic<bool> arpPreviewActive{false};int arpPreviewSamples=0;bool arpWasPlaying=false;cosmos::ArpCapture arpCapture;std::atomic<int> arpCaptureRequest{0},arpCaptureStatus{0},arpCaptureCount{0};std::atomic<bool> arpCaptureFull{false};
   static constexpr const char* arpGlobalKeys[]={"arpEnabled","arpLatch","arpMode","arpDivision","arpLength","arpOctaves","arpSwing","arpHuman","arpGate","arpHostSync","arpGroove","arpGrooveAmount"};
   static constexpr const char* arpStepKeys[]={"on","velocity","gate","pitch","voices","pitch2","pitch3","pitch4","probability","ratchet","independent","velocity2","velocity3","velocity4","gate2","gate3","gate4"};
@@ -522,14 +522,17 @@ public:
   juce::AudioFormatManager formats;
   mutable std::mutex sampleMutex;
   std::vector<std::unique_ptr<cosmos::SampleData>> retainedSamples;
-  std::array<juce::String,4> samplePaths{};
+  std::array<juce::String,4> samplePaths{};std::array<std::array<juce::String,4>,8> multiSamplePaths{};
   size_t retainedBytes=0;
-  juce::String loadSample(int layer,const juce::File& file){
+  juce::String loadSample(int layer,const juce::File& file){return loadMultiSample(0,layer,file);}
+  juce::String loadMultiSample(int part,int layer,const juce::File& file){
+    if(part<0||part>=8||layer<0||layer>=4)return "Couche invalide.";
+    if(part>0&&!multi[part].loaded.load())return "Partie non chargée.";
     std::lock_guard<std::mutex> lock(sampleMutex);
-    if(layer<0||layer>=4)return "Couche invalide.";
+    auto& targetPath=part==0?samplePaths[layer]:multiSamplePaths[part][layer];auto& target=part==0?samples[layer]:multi[part].sample[layer];
     if(!file.existsAsFile())return "Fichier absent.";
     const auto path=file.getFullPathName();const auto bytes=file.getSize();const auto modified=file.getLastModificationTime();
-    for(size_t i=0;i<retainedSamples.size();++i)if(retainedSamplePaths[i]==path&&retainedSampleSizes[i]==bytes&&retainedSampleTimes[i]==modified){samplePaths[layer]=path;samples[layer].store(retainedSamples[i].get(),std::memory_order_release);return {};}
+    for(size_t i=0;i<retainedSamples.size();++i)if(retainedSamplePaths[i]==path&&retainedSampleSizes[i]==bytes&&retainedSampleTimes[i]==modified){targetPath=path;target.store(retainedSamples[i].get(),std::memory_order_release);return {};}
     auto reader=std::unique_ptr<juce::AudioFormatReader>(formats.createReaderFor(file));
     if(!reader || reader->lengthInSamples<=0 || reader->lengthInSamples>5760000 || reader->sampleRate<=0 || reader->lengthInSamples>reader->sampleRate*30)
       return "Fichier incompatible ou supérieur à 30 secondes.";
@@ -543,8 +546,18 @@ public:
       s->mono[size_t(i)]=std::isfinite(x)?std::clamp(x,-1.f,1.f):0.f;
     }
     auto ptr=s.get();retainedSamplePaths.push_back(path);retainedSampleSizes.push_back(bytes);retainedSampleTimes.push_back(modified);retainedSamples.push_back(std::move(s));retainedBytes+=size_t(n)*sizeof(float);
-    samplePaths[layer]=file.getFullPathName();samples[layer].store(ptr,std::memory_order_release);
+    targetPath=path;target.store(ptr,std::memory_order_release);
     return {};
+  }
+  void clearMultiSample(int part,int layer,const juce::String& missing={}){
+    if(part<1||part>=8||layer<0||layer>=4)return;std::lock_guard<std::mutex> lock(sampleMutex);
+    multiSamplePaths[part][layer]=missing;multi[part].sample[layer].store(nullptr,std::memory_order_release);
+  }
+  juce::String multiSampleName(int part,int layer)const{
+    if(part==0)return sampleName(layer);
+    if(part<1||part>=8||layer<0||layer>=4)return {};
+    std::lock_guard<std::mutex> lock(sampleMutex);const auto& path=multiSamplePaths[part][layer];if(path.isEmpty())return "Aucun sample";
+    return juce::File(path).getFileName()+(multi[part].sample[layer].load()?"":" (absent)");
   }
   juce::String sampleName(int layer) const {
     std::lock_guard<std::mutex> lock(sampleMutex);
@@ -717,7 +730,7 @@ public:
     program.store(requested);
   }
   void getStateInformation(juce::MemoryBlock& dest)override{
-    auto tree=state.copyState();tree.setProperty("program",program.load(),nullptr);tree.setProperty("schema",35,nullptr);juce::String favPresets;for(auto& f:browserFavorites)favPresets+=f.load()?"1":"0";tree.setProperty("browserFavorites",favPresets,nullptr);juce::String favFX;for(auto& f:fxFav)favFX+=f.load()?"1":"0";tree.setProperty("fxFavorites",favFX,nullptr);{std::lock_guard<std::mutex> lock(snapshotMutex);if(auto old=tree.getChildWithName("COSMOS_SNAPSHOTS");old.isValid())tree.removeChild(old,nullptr);tree.addChild(snapshotBank.createCopy(),-1,nullptr);}auto tr=readTrajectory();juce::ValueTree geom("TRAJECTORY_GEOMETRY");geom.setProperty("closed",tr.closed,nullptr);geom.setProperty("curve",tr.curve,nullptr);for(int j=0;j<tr.count;++j){juce::ValueTree pt("P");pt.setProperty("x",tr.x[j],nullptr);pt.setProperty("y",tr.y[j],nullptr);geom.addChild(pt,-1,nullptr);}if(auto old=tree.getChildWithName("TRAJECTORY_GEOMETRY");old.isValid())tree.removeChild(old,nullptr);tree.addChild(geom,-1,nullptr);tree.setProperty("trajFactory",trajectoryFactory.load(),nullptr);tree.setProperty("trajClosed",trajectoryClosed.load(),nullptr);tree.setProperty("trajCurve",trajectoryCurve.load(),nullptr);juce::String fav;for(int j=0;j<50;++j)fav+=trajectoryFav[j].load()?"1":"0";tree.setProperty("trajFav",fav,nullptr);auto motion=readMotion();juce::ValueTree mt("NEXUS_MOTION");mt.setProperty("duration",motion.duration,nullptr);mt.setProperty("sync",motion.sync,nullptr);for(int j=0;j<motion.count;++j){juce::ValueTree point("P");point.setProperty("x",motion.x[j],nullptr);point.setProperty("y",motion.y[j],nullptr);mt.addChild(point,-1,nullptr);}if(auto old=tree.getChildWithName("NEXUS_MOTION");old.isValid())tree.removeChild(old,nullptr);tree.addChild(mt,-1,nullptr);
+    auto tree=state.copyState();tree.setProperty("program",program.load(),nullptr);tree.setProperty("schema",36,nullptr);juce::String favPresets;for(auto& f:browserFavorites)favPresets+=f.load()?"1":"0";tree.setProperty("browserFavorites",favPresets,nullptr);juce::String favFX;for(auto& f:fxFav)favFX+=f.load()?"1":"0";tree.setProperty("fxFavorites",favFX,nullptr);{std::lock_guard<std::mutex> lock(snapshotMutex);if(auto old=tree.getChildWithName("COSMOS_SNAPSHOTS");old.isValid())tree.removeChild(old,nullptr);tree.addChild(snapshotBank.createCopy(),-1,nullptr);}auto tr=readTrajectory();juce::ValueTree geom("TRAJECTORY_GEOMETRY");geom.setProperty("closed",tr.closed,nullptr);geom.setProperty("curve",tr.curve,nullptr);for(int j=0;j<tr.count;++j){juce::ValueTree pt("P");pt.setProperty("x",tr.x[j],nullptr);pt.setProperty("y",tr.y[j],nullptr);geom.addChild(pt,-1,nullptr);}if(auto old=tree.getChildWithName("TRAJECTORY_GEOMETRY");old.isValid())tree.removeChild(old,nullptr);tree.addChild(geom,-1,nullptr);tree.setProperty("trajFactory",trajectoryFactory.load(),nullptr);tree.setProperty("trajClosed",trajectoryClosed.load(),nullptr);tree.setProperty("trajCurve",trajectoryCurve.load(),nullptr);juce::String fav;for(int j=0;j<50;++j)fav+=trajectoryFav[j].load()?"1":"0";tree.setProperty("trajFav",fav,nullptr);auto motion=readMotion();juce::ValueTree mt("NEXUS_MOTION");mt.setProperty("duration",motion.duration,nullptr);mt.setProperty("sync",motion.sync,nullptr);for(int j=0;j<motion.count;++j){juce::ValueTree point("P");point.setProperty("x",motion.x[j],nullptr);point.setProperty("y",motion.y[j],nullptr);mt.addChild(point,-1,nullptr);}if(auto old=tree.getChildWithName("NEXUS_MOTION");old.isValid())tree.removeChild(old,nullptr);tree.addChild(mt,-1,nullptr);
     {std::lock_guard<std::mutex> lock(sampleMutex);for(int k=0;k<4;++k){tree.setProperty(juce::Identifier("sample"+juce::String(k)),samplePaths[k],nullptr);tree.setProperty(juce::Identifier("table"+juce::String(k)),tablePaths[k],nullptr);}}
     {std::lock_guard<std::mutex> lock(multiMutex);saveMulti(tree);}if(auto xml=tree.createXml())copyXmlToBinary(*xml,dest);
   }
@@ -771,7 +784,7 @@ public:
     juce::MemoryBlock before;getStateInformation(before);const auto originalLayout=getBusesLayout();auto target=originalLayout;
     for(int j=0;j<8;++j)target.outputBuses.set(j,juce::AudioChannelSet::stereo());
     bool ok=setBusesLayout(target);
-    constexpr int frames=128, blocks=512;constexpr double rate=48000.;
+    constexpr int frames=128, blocks=2048;constexpr double rate=48000.;
     const auto baselineBytes=multiResidentBytes();
     juce::String csv="active_parts,sample_rate,block_size,blocks,mean_budget_pct,p95_budget_pct,max_budget_pct,deadline_misses,finite,all_active_buses_audible,inactive_buses_silent,rss_baseline_bytes,rss_loaded_bytes,rss_before_render_bytes,rss_after_render_bytes\n";
     if(ok){
@@ -787,6 +800,8 @@ public:
         const auto beforeRenderBytes=multiResidentBytes();
         for(int block=0;block<blocks;++block){
           midi.clear();
+          // Deterministic edits between callbacks, without claiming concurrent realtime certification.
+          if(block>0&&block%64==0)for(int j=1;j<count;++j){writeMultiLayer(j,0,1,.4f+.1f*float((block/64)%3));writeMultiOsc(j,0,0,7,float((block/64)%5)*.2f);}
           if(block==0)for(int j=0;j<count;++j)midi.addEvent(juce::MidiMessage::noteOn(j+1,60+j,.65f),j);
           if(block==blocks-32)for(int j=0;j<count;++j)midi.addEvent(juce::MidiMessage::allSoundOff(j+1),j);
           const double start=juce::Time::getMillisecondCounterHiRes();
@@ -1436,6 +1451,20 @@ juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter(){return new Processor();
 #ifdef COSMOS_PRESET_QA
 bool cosmosTestMidiLearn(juce::AudioProcessor& p){auto& x=static_cast<Processor&>(p);x.prepareToPlay(48000,128);x.learnRow.store(63);juce::AudioBuffer<float> b(2,128);juce::MidiBuffer midi;midi.addEvent(juce::MidiMessage::controllerEvent(1,74,100),17);x.processBlock(b,midi);bool matrix=x.consumeLearn()==63*128+74&&int(x.state.getRawParameterValue(mid(63,"source"))->load())==101;x.fxLearn.store(39);juce::MidiBuffer fxMidi;fxMidi.addEvent(juce::MidiMessage::controllerEvent(1,21,100),23);x.processBlock(b,fxMidi);x.timerCallback();bool fx=int(x.state.getRawParameterValue(fxid(4,7,"cc"))->load())==21;auto* type=x.state.getParameter(fxid(4,7,"type"));auto* enabled=x.state.getParameter(fxid(4,7,"enabled"));auto* quality=x.state.getParameter(fxid(4,7,"fftQuality"));type->setValueNotifyingHost(type->convertTo0to1(80.f));enabled->setValueNotifyingHost(1.f);quality->setValueNotifyingHost(quality->convertTo0to1(3.f));x.timerCallback();bool latency=x.getLatencySamples()==4096;x.resetFX();x.timerCallback();return matrix&&fx&&latency&&x.getLatencySamples()==0;}
 void cosmosSetReferenceDSP(juce::AudioProcessor& p,bool ref){static_cast<Processor&>(p).referenceDSPForQA=ref;}
+bool cosmosTestMultiImports(juce::AudioProcessor& p,const juce::File& wav,const juce::File& aiff){
+  auto& x=static_cast<Processor&>(p);bool ok=x.loadMultiPreset(1,0)&&x.loadMultiPreset(2,0);
+  ok=x.loadMultiSample(1,0,wav).isEmpty()&&x.loadMultiSample(2,0,aiff).isEmpty()&&ok;
+  auto* a=x.multi[1].sample[0].load();auto* b=x.multi[2].sample[0].load();ok=ok&&a&&b&&a!=b&&!x.multi[1].sample[1].load();
+  x.writeMultiOsc(1,0,0,0,4);x.writeMultiOsc(2,0,0,0,5);x.writeMultiOsc(2,0,0,27,0);
+  x.multiOn.store(true);juce::MemoryBlock state;x.getStateInformation(state);x.clearMultiSample(1,0);x.clearMultiSample(2,0);x.setStateInformation(state.getData(),int(state.getSize()));
+  ok=ok&&x.multi[1].sample[0].load()==a&&x.multi[2].sample[0].load()==b&&x.readMultiOsc(1,0,0,0)==4&&x.readMultiOsc(2,0,0,0)==5&&x.multiSampleName(1,0)==wav.getFileName()&&x.multiSampleName(2,0)==aiff.getFileName();
+  ok=ok&&x.loadMultiSample(1,0,wav.getSiblingFile("nonexistent.wav")).isNotEmpty()&&x.multi[1].sample[0].load()==a;
+  // Actual MIDI/render path, not only inspection of the stored pointers.
+  auto layout=x.getBusesLayout();layout.outputBuses.set(1,juce::AudioChannelSet::stereo());layout.outputBuses.set(2,juce::AudioChannelSet::stereo());ok=x.setBusesLayout(layout)&&ok;x.prepareToPlay(48000,128);
+  x.multi[0].enabled.store(false);for(int j=1;j<=2;++j){x.multi[j].channel.store(j+1);x.multi[j].output.store(j);for(int k=1;k<4;++k)x.writeMultiLayer(j,k,0,0);x.writeMultiLayer(j,0,0,1);x.writeMultiLayer(j,0,1,.8f);x.writeMultiOsc(j,0,0,2,1);for(int o=1;o<5;++o)x.writeMultiOsc(j,0,o,2,0);}
+  std::array<double,3> energy{};for(int block=0;block<32;++block){juce::AudioBuffer<float> audio(6,128);juce::MidiBuffer midi;if(block==0){midi.addEvent(juce::MidiMessage::noteOn(2,60,.8f),0);midi.addEvent(juce::MidiMessage::noteOn(3,60,.8f),0);}if(block==24){midi.addEvent(juce::MidiMessage::allSoundOff(2),0);midi.addEvent(juce::MidiMessage::allSoundOff(3),0);}x.processBlock(audio,midi);for(int ch=0;ch<6;++ch)for(int i=0;i<128;++i){float v=audio.getSample(ch,i);ok&=std::isfinite(v);energy[ch/2]+=double(v)*v;}}
+  ok=ok&&energy[0]<1.e-10&&energy[1]>1.e-8&&energy[2]>1.e-8;return ok;
+}
 bool cosmosTestImport(juce::AudioProcessor& p,const juce::File& f,bool table){auto& x=static_cast<Processor&>(p);return (table?x.loadTable(0,f):x.loadSample(0,f)).isEmpty();}
 bool cosmosTestAssets(juce::AudioProcessor& p,bool expected){auto& x=static_cast<Processor&>(p);return (x.samples[0].load()!=nullptr)==expected&&(x.tables[0].load()!=nullptr)==expected;}
 bool cosmosTestLayout(juce::AudioProcessor& p,const juce::File& dir){auto& processor=static_cast<Processor&>(p);bool multiOk=processor.qualifyMulti();bool performanceOk=processor.qualifyMultiPerformance();bool factoryOk=processor.qualifyMultiFactory();std::unique_ptr<juce::AudioProcessorEditor> editor(p.createEditor());auto& e=static_cast<Editor&>(*editor);bool ui=e.qualifyModulationUI(dir);juce::Logger::writeToLog(ui?"Modulation drop target and halo: passed":"Modulation drop target and halo: FAILED");return e.qualifyLayout(dir)&&ui&&multiOk&&performanceOk&&factoryOk;}

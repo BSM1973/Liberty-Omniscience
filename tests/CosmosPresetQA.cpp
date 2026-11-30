@@ -82,6 +82,7 @@ bool qualifyProcessor(juce::AudioProcessor& a,juce::AudioProcessor& b,juce::Audi
     return all&&bool(report);
 }
 bool cosmosTestImport(juce::AudioProcessor&,const juce::File&,bool);
+bool cosmosTestMultiImports(juce::AudioProcessor&,const juce::File&,const juce::File&);
 bool cosmosTestAssets(juce::AudioProcessor&,bool);
 bool cosmosTestCache(juce::AudioProcessor&);
 bool cosmosTestLayout(juce::AudioProcessor&,const juce::File&);
@@ -117,6 +118,7 @@ bool qualifyImports(){
     auto aiRestored=std::unique_ptr<juce::AudioProcessor>(createPluginFilter());
     aiRestored->setStateInformation(aiState.getData(),int(aiState.getSize()));
     ok=cosmosTestImport(*aiRestored,af,false)&&ok;
+    bool fixture=wav(std::filesystem::path(file.getFullPathName().toStdString()),cycle);auto multi=std::unique_ptr<juce::AudioProcessor>(createPluginFilter());bool multiOk=fixture&&cosmosTestMultiImports(*multi,file,af);ok=ok&&multiOk;std::cout<<"MULTI WAV/AIFF independent sources and audio: "<<(multiOk?"passed":"FAILED")<<'\n';
     dir.deleteRecursively();
     std::cout<<"Personal WAV/AIFF/table import and repeated restore: "<<(ok?"passed":"FAILED")<<'\n';
     return ok;
