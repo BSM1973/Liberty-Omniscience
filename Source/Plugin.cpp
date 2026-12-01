@@ -827,7 +827,7 @@ public:
     juce::MemoryBlock before;getStateInformation(before);const auto originalLayout=getBusesLayout();auto target=originalLayout;
     for(int j=0;j<8;++j)target.outputBuses.set(j,juce::AudioChannelSet::stereo());
     bool ok=setBusesLayout(target);
-    constexpr int frames=128, blocks=2048;constexpr double rate=48000.;
+    constexpr int frames=128, blocks=8192;constexpr double rate=48000.;
     const auto baselineBytes=multiResidentBytes();
     juce::String csv="active_parts,sample_rate,block_size,blocks,mean_budget_pct,p95_budget_pct,max_budget_pct,deadline_misses,finite,all_active_buses_audible,inactive_buses_silent,rss_baseline_bytes,rss_loaded_bytes,rss_before_render_bytes,rss_after_render_bytes\n";
     if(ok){
@@ -839,7 +839,7 @@ public:
         prepareToPlay(rate,frames);
         for(int j=0;j<8;++j)multi[j].enabled.store(j<count);
         juce::AudioBuffer<float> audio(16,frames);juce::MidiBuffer midi;midi.ensureSize(4096);
-        std::array<double,8> energy{};std::array<double,blocks> times{};bool finite=true;int misses=0;double sum=0;
+        std::array<double,8> energy{};std::vector<double> times(blocks);bool finite=true;int misses=0;double sum=0;
         const auto beforeRenderBytes=multiResidentBytes();
         for(int block=0;block<blocks;++block){
           midi.clear();

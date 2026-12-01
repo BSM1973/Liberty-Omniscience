@@ -11,6 +11,8 @@
 void check(bool ok,const char* what){if(!ok){std::cerr<<what<<"\n";std::exit(1);}}
 static_assert(sizeof(cosmos::Engine)<4096,"Engine voice storage must not live on the stack");
 int main(){
+  {cosmos::SampleData a,b;a.rate=b.rate=48000;a.mono.assign(4096,.5f);a.right.assign(4096,-.25f);b.mono.assign(4096,-.5f);b.right.assign(4096,.25f);cosmos::HybridVoice v;cosmos::OscParams o;o.mode=cosmos::OscMode::sample;o.level=1;auto analog=[](int,double,double){return 0.f;};float r=0;float l=cosmos::renderHybrid(v,o,&a,261.625565/48000.,48000.,analog,120.,&r);if(std::abs(l-.5f)>1.e-6f||std::abs(r+.25f)>1.e-6f)return 1;l=cosmos::renderHybrid(v,o,&b,261.625565/48000.,48000.,analog,120.,&r);if(std::abs(l-.5f)>1.e-6f||std::abs(r+.25f)>1.e-6f)return 1;float previous=l;for(int i=1;i<240;++i){l=cosmos::renderHybrid(v,o,&b,261.625565/48000.,48000.,analog,120.,&r);if(std::abs(l-previous)>.005f)return 1;previous=l;}if(std::abs(l+.5f)>1.e-6f||std::abs(r-.25f)>1.e-6f)return 1;}
+
  std::cerr<<"CosmosFoundation: starting DSP qualification"<<std::endl;
  {
   cosmos::Engine e;e.prepare(48000);cosmos::Patch p;
