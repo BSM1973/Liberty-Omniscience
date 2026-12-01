@@ -112,13 +112,13 @@ struct Voice {
     int note=0, channel=0; float velocity=0;bool browserPreview=false;
     std::uint64_t age=0;
     std::array<double,layers> phase{};
-    std::array<float,layers> low{};
-    std::array<std::array<FilterState,2>,layers> filters{};
+    std::array<float,layers> low{},lowR{};
+    std::array<std::array<FilterState,2>,layers> filters{},filtersR{};
     std::array<Env,layers> env{},filterEnv{};
     std::array<LfoState,lfoCount> lfo{};std::array<ModEnvState,modEnvCount> modEnv{};
     std::array<float,matrixCount> routeSmooth{},routeView{};std::array<bool,matrixCount> routeInit{};std::array<float,lfoCount> lfoFeedback{},lfoPhaseView{};
     std::array<std::array<HybridVoice,oscillatorCount>,layers> hybrid{};
-    void reset() noexcept {active=held=false;browserPreview=false;note=channel=0;velocity=0;age=0;phase={};low={};env={};filterEnv={};lfo={};modEnv={};routeSmooth={};routeView={};routeInit={};lfoFeedback={};lfoPhaseView={};hybrid={};for(auto& pair:filters)for(auto& f:pair)f.reset();}
+    void reset() noexcept {active=held=false;browserPreview=false;note=channel=0;velocity=0;age=0;phase={};low={};lowR={};env={};filterEnv={};lfo={};modEnv={};routeSmooth={};routeView={};routeInit={};lfoFeedback={};lfoPhaseView={};hybrid={};for(auto& pair:filters)for(auto& f:pair)f.reset();for(auto& pair:filtersR)for(auto& f:pair)f.reset();}
     void stop() noexcept {held=false;for(auto& e:env)e.stop();for(auto& e:filterEnv)e.stop();for(auto& e:modEnv)e.stop();}
 };
 class Engine {
@@ -278,33 +278,32 @@ public:
             if((modulated[k]||lfoCutoff[k])&&(i%16==0)){float oct=p.filterKey*(a.note-60)/12.f+p.filterVelocity*(a.velocity-.5f)*4.f+p.filterDepth*fe;auto fa=p.filter1,fb=p.filter2;float ratio=std::exp2(std::clamp(oct+2*modulation[k][0],-10.f,10.f)),ratioB=std::exp2(std::clamp(oct+2*modulation[k][1],-10.f,10.f));fa.resonance=std::clamp(fa.resonance+modulation[k][10],0.f,1.f);fb.resonance=std::clamp(fb.resonance+modulation[k][11],0.f,1.f);if(ratio!=lastRatio[k]||fa.resonance!=lastResA[k]){lastRatio[k]=ratio;lastResA[k]=fa.resonance;fa.cutoff=p.cutoff*ratio;voiceFilters[k][0]=FilterPlan(fa,sr);voiceAlpha[k]=voiceFilters[k][0].legacyAlpha;}if(ratioB!=lastRatioB[k]||fb.resonance!=lastResB[k]){lastRatioB[k]=ratioB;lastResB[k]=fb.resonance;fb.cutoff*=ratioB;voiceFilters[k][1]=FilterPlan(fb,sr);}}
             float env=patch.experimentalEnv?e.tickPrepared(envelopes[k]):e.tick(p,sr);alive|=e.stage!=Env::off;
             if(e.stage==Env::off)continue;
-            float x=0;
+            float x=0,xR=0;
             double pitchDt=dt[k];if(modulation[k][4]!=0)pitchDt=std::clamp(pitchDt*std::exp2(std::clamp(double(modulation[k][4]),-4.,4.)),0.,.45);
             auto pitchFor=[&](int o){float v=oscMod[k][o][0];return v==0?pitchDt:std::clamp(dt[k]*std::exp2(std::clamp(double(modulation[k][4]+v),-4.,4.)),0.,.45);};
-            auto renderOsc=[&](int o){const auto& base=prepared[k][o];if(tiled[k][o])return tile[k][o][j];
+            auto renderOsc=[&](int o,float& right){const auto& base=prepared[k][o];if(tiled[k][o]){right=tile[k][o][j];return right;}
               auto mod=[&](int d){return modulation[k][d]+oscMod[k][o][d-4];};
               double localPitch=pitchFor(o);
               if(((base.mode==OscMode::fm||base.mode==OscMode::am)&&(mod(8)!=0||mod(9)!=0))||(base.mode==OscMode::wavetable&&mod(5)!=0)||(base.mode==OscMode::granular&&(mod(6)!=0||mod(7)!=0))){
                 auto m=base;if(m.mode==OscMode::fm||m.mode==OscMode::am){m.depth=std::clamp(m.depth+mod(8),0.f,1.f);m.ratio=std::clamp(m.ratio*std::exp2(std::clamp(mod(9),-3.f,3.f)),.125f,16.f);}else if(m.mode==OscMode::wavetable)m.morph=std::clamp(m.morph+mod(5)*.5f,0.f,1.f);
                 else {m.grain.position=std::clamp(m.grain.position+mod(6)*.5f,0.f,1.f);m.grain.density=std::clamp(m.grain.density*std::exp2(std::clamp(mod(7),-3.f,3.f)),1.f,80.f);}
-                return renderHybrid(a.hybrid[k][o],m,sources[k][o],localPitch,sr,analog,patch.bpm);
+                return renderHybrid(a.hybrid[k][o],m,sources[k][o],localPitch,sr,analog,patch.bpm,&right);
               }
-              return renderHybrid(a.hybrid[k][o],base,sources[k][o],localPitch,sr,analog,patch.bpm);
+              return renderHybrid(a.hybrid[k][o],base,sources[k][o],localPitch,sr,analog,patch.bpm,&right);
             };
             if(legacy(p.osc[0])){
-              double localPitch=pitchFor(0);x=analog(p.wave,a.phase[k],localPitch);
+              double localPitch=pitchFor(0);x=analog(p.wave,a.phase[k],localPitch);xR=x;
               a.phase[k]+=localPitch;if(a.phase[k]>=1)a.phase[k]-=1;
               a.hybrid[k][0].phase[0]=a.phase[k];
             }else{
-              x=renderOsc(0);
+              x=renderOsc(0,xR);
               a.phase[k]=a.hybrid[k][0].phase[0];
             }
             for(int o=1;o<oscillatorCount;++o)if(p.osc[o].level>0)
-              x+=renderOsc(o);
-            a.low[k]+=voiceAlpha[k]*(x-a.low[k]);
-            float filtered=p.filter1.model==0?a.low[k]:a.filters[k][0].tick(x,voiceFilters[k][0]);
-            if(p.filter2.model!=1){float second=a.filters[k][1].tick(p.filterParallel?x:filtered,voiceFilters[k][1]);filtered=p.filterParallel?std::lerp(filtered,second,p.filterMix):second;}
-            float s=filtered*p.filterTrim*env;if(nxActive)s*=nxGain[k];if(modulation[k][2]!=0)s*=std::clamp(1.f+modulation[k][2],0.f,2.f);if(modulation[k][3]!=0){double angle=(std::clamp(p.pan+modulation[k][3],-1.f,1.f)+1)*pi*.25;float gain=p.enabled?p.gain:0.f;float sl=s*gain*float(std::cos(angle)),srOut=s*gain*float(std::sin(angle));if(buses){float g=a.velocity*.12f*patch.master;buses[2*k][i]+=sl*g;buses[2*k+1][i]+=srOut*g;}else{l+=sl;r+=srOut;}}else{float sl=s*gl[k],srOut=s*gr[k];if(buses){float g=a.velocity*.12f*patch.master;buses[2*k][i]+=sl*g;buses[2*k+1][i]+=srOut*g;}else{l+=sl;r+=srOut;}}
+              {float right=0;x+=renderOsc(o,right);xR+=right;}
+            auto filterChannel=[&](float input,float& low,auto& states){low+=voiceAlpha[k]*(input-low);float f=p.filter1.model==0?low:states[0].tick(input,voiceFilters[k][0]);if(p.filter2.model!=1){float second=states[1].tick(p.filterParallel?input:f,voiceFilters[k][1]);f=p.filterParallel?std::lerp(f,second,p.filterMix):second;}return f;};
+            float filtered=filterChannel(x,a.low[k],a.filters[k]),filteredR=filterChannel(xR,a.lowR[k],a.filtersR[k]);
+            float s=filtered*p.filterTrim*env,sR=filteredR*p.filterTrim*env;if(nxActive){s*=nxGain[k];sR*=nxGain[k];}if(modulation[k][2]!=0){float gain=std::clamp(1.f+modulation[k][2],0.f,2.f);s*=gain;sR*=gain;}if(modulation[k][3]!=0){double angle=(std::clamp(p.pan+modulation[k][3],-1.f,1.f)+1)*pi*.25;float gain=p.enabled?p.gain:0.f;float sl=s*gain*float(std::cos(angle)),srOut=sR*gain*float(std::sin(angle));if(buses){float g=a.velocity*.12f*patch.master;buses[2*k][i]+=sl*g;buses[2*k+1][i]+=srOut*g;}else{l+=sl;r+=srOut;}}else{float sl=s*gl[k],srOut=sR*gr[k];if(buses){float g=a.velocity*.12f*patch.master;buses[2*k][i]+=sl*g;buses[2*k+1][i]+=srOut*g;}else{l+=sl;r+=srOut;}}
           }
           if(!alive){a.active=false;break;}
           const float g=a.velocity*.12f*patch.master;left[i]+=l*g;right[i]+=r*g;

@@ -559,15 +559,14 @@ public:
     if(!reader || reader->lengthInSamples<=0 || reader->lengthInSamples>5760000 || reader->sampleRate<=0 || reader->lengthInSamples>reader->sampleRate*30)
       return "Fichier incompatible ou supérieur à 30 secondes.";
     auto n=int(reader->lengthInSamples);
-    if(retainedBytes+size_t(n)*sizeof(float)>64u*1024u*1024u)return "Limite mémoire de session atteinte (64 Mio).";
+    const bool stereo=reader->numChannels>1;const size_t sampleBytes=size_t(n)*sizeof(float)*(stereo?2:1);if(retainedBytes+sampleBytes>64u*1024u*1024u)return "Limite mémoire de session atteinte (64 Mio).";
     juce::AudioBuffer<float> buffer(2,n);
     if(!reader->read(&buffer,0,n,0,true,true))return "Lecture impossible.";
-    auto s=std::make_unique<cosmos::SampleData>();s->rate=reader->sampleRate;s->mono.resize(size_t(n));
+    auto s=std::make_unique<cosmos::SampleData>();s->rate=reader->sampleRate;s->mono.resize(size_t(n));if(stereo)s->right.resize(size_t(n));
     for(int i=0;i<n;++i){
-      float x=buffer.getSample(0,i);if(reader->numChannels>1)x=.5f*(x+buffer.getSample(1,i));
-      s->mono[size_t(i)]=std::isfinite(x)?std::clamp(x,-1.f,1.f):0.f;
+      auto clean=[](float x){return std::isfinite(x)?std::clamp(x,-1.f,1.f):0.f;};s->mono[size_t(i)]=clean(buffer.getSample(0,i));if(stereo)s->right[size_t(i)]=clean(buffer.getSample(1,i));
     }
-    auto ptr=s.get();retainedSamplePaths.push_back(path);retainedSampleSizes.push_back(bytes);retainedSampleTimes.push_back(modified);retainedSamples.push_back(std::move(s));retainedBytes+=size_t(n)*sizeof(float);
+    auto ptr=s.get();retainedSamplePaths.push_back(path);retainedSampleSizes.push_back(bytes);retainedSampleTimes.push_back(modified);retainedSamples.push_back(std::move(s));retainedBytes+=sampleBytes;
     targetPath=path;target.store(ptr,std::memory_order_release);
     return {};
   }
@@ -1498,7 +1497,7 @@ void cosmosSetReferenceDSP(juce::AudioProcessor& p,bool ref){static_cast<Process
 bool cosmosTestMultiImports(juce::AudioProcessor& p,const juce::File& wav,const juce::File& aiff){
   auto& x=static_cast<Processor&>(p);bool ok=x.loadMultiPreset(1,0)&&x.loadMultiPreset(2,0);
   ok=x.loadMultiSample(1,0,wav).isEmpty()&&x.loadMultiSample(2,0,aiff).isEmpty()&&ok;
-  auto* a=x.multi[1].sample[0].load();auto* b=x.multi[2].sample[0].load();ok=ok&&a&&b&&a!=b&&!x.multi[1].sample[1].load();
+  auto* a=x.multi[1].sample[0].load();auto* b=x.multi[2].sample[0].load();ok=ok&&a&&b&&a!=b&&a->stereo()&&b->stereo()&&a->mono!=a->right&&b->mono!=b->right&&!x.multi[1].sample[1].load();
   x.writeMultiOsc(1,0,0,0,4);x.writeMultiOsc(2,0,0,0,5);x.writeMultiOsc(2,0,0,27,0);
   x.multiOn.store(true);juce::MemoryBlock state;x.getStateInformation(state);x.clearMultiSample(1,0);x.clearMultiSample(2,0);x.setStateInformation(state.getData(),int(state.getSize()));
   ok=ok&&x.multi[1].sample[0].load()==a&&x.multi[2].sample[0].load()==b&&x.readMultiOsc(1,0,0,0)==4&&x.readMultiOsc(2,0,0,0)==5&&x.multiSampleName(1,0)==wav.getFileName()&&x.multiSampleName(2,0)==aiff.getFileName();
@@ -1506,8 +1505,8 @@ bool cosmosTestMultiImports(juce::AudioProcessor& p,const juce::File& wav,const 
   // Actual MIDI/render path, not only inspection of the stored pointers.
   auto layout=x.getBusesLayout();layout.outputBuses.set(1,juce::AudioChannelSet::stereo());layout.outputBuses.set(2,juce::AudioChannelSet::stereo());ok=x.setBusesLayout(layout)&&ok;x.prepareToPlay(48000,128);
   x.multi[0].enabled.store(false);for(int j=1;j<=2;++j){x.multi[j].channel.store(j+1);x.multi[j].output.store(j);for(int k=1;k<4;++k)x.writeMultiLayer(j,k,0,0);x.writeMultiLayer(j,0,0,1);x.writeMultiLayer(j,0,1,.8f);x.writeMultiOsc(j,0,0,2,1);for(int o=1;o<5;++o)x.writeMultiOsc(j,0,o,2,0);}
-  std::array<double,3> energy{};for(int block=0;block<32;++block){juce::AudioBuffer<float> audio(6,128);juce::MidiBuffer midi;if(block==0){midi.addEvent(juce::MidiMessage::noteOn(2,60,.8f),0);midi.addEvent(juce::MidiMessage::noteOn(3,60,.8f),0);}if(block==24){midi.addEvent(juce::MidiMessage::allSoundOff(2),0);midi.addEvent(juce::MidiMessage::allSoundOff(3),0);}x.processBlock(audio,midi);for(int ch=0;ch<6;++ch)for(int i=0;i<128;++i){float v=audio.getSample(ch,i);ok&=std::isfinite(v);energy[ch/2]+=double(v)*v;}}
-  ok=ok&&energy[0]<1.e-10&&energy[1]>1.e-8&&energy[2]>1.e-8;return ok;
+  std::array<double,3> energy{},difference{};for(int block=0;block<32;++block){juce::AudioBuffer<float> audio(6,128);juce::MidiBuffer midi;if(block==0){midi.addEvent(juce::MidiMessage::noteOn(2,60,.8f),0);midi.addEvent(juce::MidiMessage::noteOn(3,60,.8f),0);}if(block==24){midi.addEvent(juce::MidiMessage::allSoundOff(2),0);midi.addEvent(juce::MidiMessage::allSoundOff(3),0);}x.processBlock(audio,midi);for(int ch=0;ch<6;++ch)for(int i=0;i<128;++i){float v=audio.getSample(ch,i);ok&=std::isfinite(v);energy[ch/2]+=double(v)*v;if(ch%2){double d=v-audio.getSample(ch-1,i);difference[ch/2]+=d*d;}}}
+  ok=ok&&energy[0]<1.e-10&&energy[1]>1.e-8&&energy[2]>1.e-8&&difference[1]>1.e-8&&difference[2]>1.e-8;return ok;
 }
 bool cosmosTestImport(juce::AudioProcessor& p,const juce::File& f,bool table){auto& x=static_cast<Processor&>(p);return (table?x.loadTable(0,f):x.loadSample(0,f)).isEmpty();}
 bool cosmosTestAssets(juce::AudioProcessor& p,bool expected){auto& x=static_cast<Processor&>(p);return (x.samples[0].load()!=nullptr)==expected&&(x.tables[0].load()!=nullptr)==expected;}

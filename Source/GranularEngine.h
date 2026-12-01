@@ -70,8 +70,8 @@ const GrainPlan& prepareGrainPlan(GrainVoice& v,const GrainParams& p,const Sampl
     return a;
 }
 template<class Sample>
-float renderGrains(GrainVoice& v,const GrainParams& p,const Sample* s,double noteRatio,double sr,double bpm) noexcept {
-    if(!s||s->mono.size()<2)return 0;
+float renderGrains(GrainVoice& v,const GrainParams& p,const Sample* s,double noteRatio,double sr,double bpm,float* right=nullptr) noexcept {
+    if(right)*right=0;if(!s||s->mono.size()<2)return 0;
     const GrainPlan* plan=p.experimentalPrepared?&prepareGrainPlan(v,p,*s,noteRatio,sr,bpm):nullptr;
     double end=double(s->mono.size()),lo=plan?plan->lo:std::clamp(double(p.loopStart),0.,.999)*end;
     double hi=plan?plan->hi:std::clamp(double(p.loopEnd),0.,1.)*end;
@@ -92,15 +92,15 @@ float renderGrains(GrainVoice& v,const GrainParams& p,const Sample* s,double not
         }
         v.countdown=std::max(1.,(plan?plan->interval:sr/rate)*(1.+p.blur*.45*v.random()));
     }
-    float out=0;
+    float out=0,outR=0;
     for(auto& g:v.grains)if(g.age<g.length){
         g.pos=grainWrap(g.pos,lo,hi);size_t i=std::min(size_t(g.pos),s->mono.size()-1);
         double next=grainWrap(double(i)+1,lo,hi);size_t j=std::min(size_t(next),s->mono.size()-1);
         float x=std::lerp(s->mono[i],s->mono[j],float(g.pos-double(i)));
         float progress=float(g.age)/float(g.length-1);
-        out+=x*(p.experimentalWindow?fastGrainWindow(p.window,progress):grainWindow(p.window,progress));++g.age;g.pos+=g.step;
+        float window=p.experimentalWindow?fastGrainWindow(p.window,progress):grainWindow(p.window,progress);out+=x*window;if(right){float y=x;if constexpr(requires{ s->stereo();s->right; }){if(s->stereo())y=std::lerp(s->right[i],s->right[j],float(g.pos-double(i)));}outR+=y*window;}++g.age;g.pos+=g.step;
     }
     double overlap=rate*double(p.size)*.001;
-    return out/float(plan?plan->normal:std::max(1.,overlap*.55));
+    float normal=float(plan?plan->normal:std::max(1.,overlap*.55));if(right)*right=outR/normal;return out/normal;
 }
 }

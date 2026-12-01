@@ -118,7 +118,7 @@ bool qualifyImports(){
     auto aiRestored=std::unique_ptr<juce::AudioProcessor>(createPluginFilter());
     aiRestored->setStateInformation(aiState.getData(),int(aiState.getSize()));
     ok=cosmosTestImport(*aiRestored,af,false)&&ok;
-    bool fixture=wav(std::filesystem::path(file.getFullPathName().toStdString()),cycle);auto multi=std::unique_ptr<juce::AudioProcessor>(createPluginFilter());bool multiOk=fixture&&cosmosTestMultiImports(*multi,file,af);ok=ok&&multiOk;std::cout<<"MULTI WAV/AIFF independent sources and audio: "<<(multiOk?"passed":"FAILED")<<'\n';
+    for(int i=0;i<2048;++i)cycle.data[2*i+1]=.3f*float(std::cos(6.283185307179586*3*i/2048.));bool fixture=wav(std::filesystem::path(file.getFullPathName().toStdString()),cycle)&&aiff(std::filesystem::path(af.getFullPathName().toStdString()),cycle);auto multi=std::unique_ptr<juce::AudioProcessor>(createPluginFilter());bool multiOk=fixture&&cosmosTestMultiImports(*multi,file,af);ok=ok&&multiOk;std::cout<<"MULTI WAV/AIFF independent sources and audio: "<<(multiOk?"passed":"FAILED")<<'\n';
     dir.deleteRecursively();
     std::cout<<"Personal WAV/AIFF/table import and repeated restore: "<<(ok?"passed":"FAILED")<<'\n';
     return ok;

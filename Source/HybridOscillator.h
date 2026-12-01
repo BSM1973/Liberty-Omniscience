@@ -14,7 +14,7 @@ namespace cosmos {
 constexpr int oscillatorCount=5, maxUnison=16, tableSize=2048, tableFrames=16, tableBands=8;
 constexpr double hpi=std::numbers::pi_v<double>;
 enum class OscMode { analog, wavetable, fm, am, sample, granular };
-struct SampleData { std::vector<float> mono; double rate=48000.; };
+struct SampleData { std::vector<float> mono; double rate=48000.; std::vector<float> right; bool stereo()const noexcept{return !right.empty()&&right.size()==mono.size();} };
 inline const std::array<SampleData,4>& factoryGrains(){
     static const auto bank=[]{
         std::array<SampleData,4> result;
@@ -215,10 +215,10 @@ inline bool legacy(const OscParams& o) noexcept {
     return o.mode==OscMode::analog && o.unison==1 && o.level==1 && o.tune==0 && o.drift==0 &&
            o.drive==0 && !o.sync && !o.ring;
 }
-inline float sampleRead(const SampleData* s,double pos) noexcept {
+inline float sampleRead(const SampleData* s,double pos,bool right=false) noexcept {
     if(!s||s->mono.empty()||pos<0||pos>=double(s->mono.size()))return 0;
     const auto i=std::size_t(pos),j=std::min(i+1,s->mono.size()-1);
-    return std::lerp(s->mono[i],s->mono[j],float(pos-double(i)));
+    const auto& data=right&&s->stereo()?s->right:s->mono;return std::lerp(data[i],data[j],float(pos-double(i)));
 }
 inline bool canGroupTable(const OscParams& o)noexcept{
     return o.experimentalGrouped&&o.mode==OscMode::wavetable&&o.drift==0&&!o.sync&&!o.ring&&o.drive==0;
@@ -295,21 +295,21 @@ inline void renderTableTile(HybridVoice& v,const OscParams& o,double noteDelta,f
     }
 }
 template<class Analog>
-inline float renderHybrid(HybridVoice& v,const OscParams& o,const SampleData* sample,double noteDelta,double sr,Analog analog,double bpm=120.) noexcept {
+inline float renderHybrid(HybridVoice& v,const OscParams& o,const SampleData* sample,double noteDelta,double sr,Analog analog,double bpm=120.,float* right=nullptr) noexcept {
+    if(right)*right=0;
     if(o.level<=0)return 0;
     int un=std::clamp(o.unison,1,maxUnison);
     const double base=cachedBase(v,o,noteDelta);
-    if(canGroupTable(o))
-        return renderGroupedTable(v,o,base,noteDelta);
+    if(canGroupTable(o)){float x=renderGroupedTable(v,o,base,noteDelta);if(right)*right=x;return x;}
     if(o.mode==OscMode::granular){
-        float x=renderGrains(v.grain,o.grain,sample,base*sr/261.625565,sr,bpm);
-        if(o.ring){x*=float(std::sin(2*hpi*v.mod[0]));v.mod[0]=wrap(v.mod[0]+std::min(.45,base*double(o.ratio)));}
-        if(o.drive>0){float d=1+12*o.drive;x=std::tanh(d*x)/std::tanh(d);}
-        return x*o.level;
+        float y=0;float x=renderGrains(v.grain,o.grain,sample,base*sr/261.625565,sr,bpm,&y);
+        if(o.ring){float m=float(std::sin(2*hpi*v.mod[0]));x*=m;y*=m;v.mod[0]=wrap(v.mod[0]+std::min(.45,base*double(o.ratio)));}
+        if(o.drive>0){float d=1+12*o.drive;x=std::tanh(d*x)/std::tanh(d);y=std::tanh(d*y)/std::tanh(d);}
+        if(right)*right=y*o.level;return x*o.level;
     }
     v.syncPhase+=noteDelta;
     bool reset=v.syncPhase>=1.;if(reset)v.syncPhase-=1.;
-    float sum=0;
+    float sum=0,sumR=0;
     for(int u=0;u<un;++u){
         double spread=un==1?0.:2.*u/(un-1)-1.;
         double drift=0;
@@ -319,23 +319,24 @@ inline float renderHybrid(HybridVoice& v,const OscParams& o,const SampleData* sa
         }
         const double dt=std::clamp(base*std::exp2((spread*o.detune+drift)/1200.),0.,.45);
         if(o.sync&&reset)v.phase[u]=0;
-        float m=(o.mode==OscMode::fm||o.mode==OscMode::am||o.ring)?float(std::sin(2*hpi*v.mod[u])):0.f,x=0;
+        float m=(o.mode==OscMode::fm||o.mode==OscMode::am||o.ring)?float(std::sin(2*hpi*v.mod[u])):0.f,x=0,y=0;
         switch(o.mode){
             case OscMode::wavetable:x=readTable(o,v.phase[u],dt);break;
             case OscMode::fm:x=float(std::sin(2*hpi*v.phase[u]+double(o.depth)*6.*m));break;
             case OscMode::am:x=analog(o.wave,v.phase[u],dt)*(1.f-o.depth*.5f+o.depth*.5f*m);break;
             case OscMode::sample:
-                x=sampleRead(sample,v.samplePos[u]);
+                x=sampleRead(sample,v.samplePos[u]);y=sampleRead(sample,v.samplePos[u],true);
                 if(sample)v.samplePos[u]+=dt*sr/261.625565*sample->rate/sr;
                 break;
             default:x=analog(o.wave,v.phase[u],dt);break;
         }
-        if(o.ring)x*=m;
-        if(o.drive>0){float d=1.f+o.drive*12.f;x=std::tanh(d*x)/std::tanh(d);}
+        if(o.mode!=OscMode::sample)y=x;
+        if(o.ring){x*=m;y*=m;}
+        if(o.drive>0){float d=1.f+o.drive*12.f;x=std::tanh(d*x)/std::tanh(d);y=std::tanh(d*y)/std::tanh(d);}
         v.phase[u]=wrap(v.phase[u]+dt);
         v.mod[u]=wrap(v.mod[u]+std::min(.45,dt*double(o.ratio)));
-        sum+=x;
+        sum+=x;sumR+=y;
     }
-    return sum*o.level/float(un);
+    if(right)*right=sumR*o.level/float(un);return sum*o.level/float(un);
 }
 }
