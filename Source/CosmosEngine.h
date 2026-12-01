@@ -266,7 +266,7 @@ public:
               // Release can end mid-tile. Keep that path sample accurate.
               auto stage=a.env[k].stage;
               if(stage==Env::release||stage==Env::off||lfoOsc[k])continue;
-              for(int o=0;o<oscillatorCount;++o)if(canGroupTable(prepared[k][o])&&prepared[k][o].level>0){
+              for(int o=0;o<oscillatorCount;++o)if(canGroupTable(prepared[k][o])&&prepared[k][o].level>0&&a.hybrid[k][o].modeStable(prepared[k][o].mode)){
                 tiled[k][o]=true;renderTableTile(a.hybrid[k][o],prepared[k][o],dt[k],tile[k][o].data(),count);
               }
             }
@@ -292,7 +292,7 @@ public:
             float x=0,xR=0;
             double pitchDt=dt[k];if(modulation[k][4]!=0)pitchDt=std::clamp(pitchDt*std::exp2(std::clamp(double(modulation[k][4]),-4.,4.)),0.,.45);
             auto pitchFor=[&](int o){float v=oscMod[k][o][0];return v==0?pitchDt:std::clamp(dt[k]*std::exp2(std::clamp(double(modulation[k][4]+v),-4.,4.)),0.,.45);};
-            auto renderOsc=[&](int o,float& right){const auto& base=prepared[k][o];if(tiled[k][o]){right=tile[k][o][j];return right;}
+            auto renderOsc=[&](int o,float& right){const auto& base=prepared[k][o];if(tiled[k][o]){right=tile[k][o][j];a.hybrid[k][o].observeMode(base.mode,right,right);return right;}
               auto mod=[&](int d){return modulation[k][d]+oscMod[k][o][d-4];};
               double localPitch=pitchFor(o);
               if(((base.mode==OscMode::fm||base.mode==OscMode::am)&&(mod(8)!=0||mod(9)!=0))||(base.mode==OscMode::wavetable&&mod(5)!=0)||(base.mode==OscMode::granular&&(mod(6)!=0||mod(7)!=0))){
@@ -302,10 +302,10 @@ public:
               }
               return renderHybrid(a.hybrid[k][o],base,sources[k][o],localPitch,sr,analog,patch.bpm,&right);
             };
-            if(legacy(p.osc[0])){
+            if(legacy(p.osc[0])&&a.hybrid[k][0].modeStable(OscMode::analog)){
               double localPitch=pitchFor(0);x=analog(p.wave,a.phase[k],localPitch);xR=x;
               a.phase[k]+=localPitch;if(a.phase[k]>=1)a.phase[k]-=1;
-              a.hybrid[k][0].phase[0]=a.phase[k];
+              a.hybrid[k][0].phase[0]=a.phase[k];a.hybrid[k][0].observeMode(OscMode::analog,x,x);
             }else{
               x=renderOsc(0,xR);
               a.phase[k]=a.hybrid[k][0].phase[0];

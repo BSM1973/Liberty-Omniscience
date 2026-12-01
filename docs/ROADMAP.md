@@ -337,3 +337,6 @@ Fixed-storage 5 ms sample-by-sample ramps for MULTI mixer stereo gain targets (v
 
 ### v0.8.5.14 CI repair
 Both platforms failed aggregate processor/editor qualification at MULTI processor checks after introduction of 5 ms mute/solo ramps. Existing silence assertion began measuring immediately at the target change. Keep DSP and strict silence threshold; advance three 128-frame callbacks at 48 kHz, verify finite transition samples and exact zero gain/end of ramp before testing muted/solo-excluded output. No version advance. CI pending.
+
+## v0.8.5.15 MULTITIMBRAL OSCILLATOR TRANSITION ENGINE — mode dezipper
+Five millisecond stereo held-value transition when switching between six oscillator modes; preserve phase state, restart sample or grains on entry, keep existing same-mode dual-source crossfades. Legacy analog and tiled wavetable paths record last emitted values and defer their fast paths during active transitions. Thirty directed mode pairs tested for initial continuity, finite output and exact completion at 48 kHz. This is not yet a dual-engine crossfade between modes; rapid changes, inactive oscillators, other rates, cache reclamation and manual acoustic/GUI qualification remain open. No realtime multicore activation or multisample phase. CI pending.
