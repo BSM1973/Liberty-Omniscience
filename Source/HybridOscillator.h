@@ -202,9 +202,9 @@ struct HybridVoice {
     const HDTable* cacheTable=nullptr;
     double cachedNoteDelta=-1;float cachedTune=0;double cachedBaseFrequency=0;
     GrainVoice grain;
-    const SampleData* sourceSeen=nullptr;bool sourceInitialized=false;float lastL=0,lastR=0,fadeL=0,fadeR=0;int fadeRemaining=0,fadeLength=0;
-    void beginSource(const SampleData* source,double sr)noexcept{if(sourceInitialized&&source!=sourceSeen){fadeL=lastL;fadeR=lastR;fadeLength=std::max(2,int(sr*.005));fadeRemaining=fadeLength;samplePos={};grain=GrainVoice{};}sourceSeen=source;sourceInitialized=true;}
-    float finishSource(float l,float r,float* right)noexcept{if(fadeRemaining>0){float t=1.f-float(fadeRemaining-1)/float(fadeLength-1);l=std::lerp(fadeL,l,t);r=std::lerp(fadeR,r,t);--fadeRemaining;}lastL=l;lastR=r;if(right)*right=r;return l;}
+    const SampleData* sourceSeen=nullptr;const SampleData* previousSource=nullptr;std::array<double,maxUnison> previousPos{};GrainVoice previousGrain;bool dualSource=false;OscMode previousMode=OscMode::analog;bool sourceInitialized=false;float lastL=0,lastR=0,fadeL=0,fadeR=0;int fadeRemaining=0,fadeLength=0;
+    void beginSource(const SampleData* source,OscMode mode,double sr)noexcept{if(sourceInitialized&&(source!=sourceSeen||mode!=previousMode)){dualSource=fadeRemaining==0&&sourceSeen&&mode==previousMode;previousSource=dualSource?sourceSeen:nullptr;previousPos=samplePos;if(dualSource&&mode==OscMode::granular)previousGrain=grain;fadeL=lastL;fadeR=lastR;fadeLength=std::max(2,int(sr*.005));fadeRemaining=fadeLength;samplePos={};grain=GrainVoice{};}sourceSeen=source;previousMode=mode;sourceInitialized=true;}
+    float finishSource(float l,float r,float* right,float oldL=0,float oldR=0)noexcept{if(fadeRemaining>0){float t=1.f-float(fadeRemaining-1)/float(fadeLength-1);l=std::lerp(dualSource?oldL:fadeL,l,t);r=std::lerp(dualSource?oldR:fadeR,r,t);if(--fadeRemaining==0){dualSource=false;previousSource=nullptr;}}lastL=l;lastR=r;if(right)*right=r;return l;}
     void seed(int osc,int layer,int note,std::uint64_t age) noexcept {
         grain.seed(std::uint32_t(age*131u+note*17u+layer*41u+osc*71u+1u));
         for(int u=0;u<maxUnison;++u){
@@ -303,17 +303,17 @@ inline float renderHybrid(HybridVoice& v,const OscParams& o,const SampleData* sa
     if(o.level<=0)return 0;
     int un=std::clamp(o.unison,1,maxUnison);
     const double base=cachedBase(v,o,noteDelta);
-    const bool usesSource=o.mode==OscMode::sample||o.mode==OscMode::granular;if(usesSource)v.beginSource(sample,sr);else{v.sourceInitialized=false;v.fadeRemaining=0;}
+    const bool usesSource=o.mode==OscMode::sample||o.mode==OscMode::granular;if(usesSource)v.beginSource(sample,o.mode,sr);else{v.sourceInitialized=false;v.fadeRemaining=0;v.dualSource=false;v.previousSource=nullptr;}
     if(canGroupTable(o)){float x=renderGroupedTable(v,o,base,noteDelta);if(right)*right=x;return x;}
     if(o.mode==OscMode::granular){
-        float y=0;float x=renderGrains(v.grain,o.grain,sample,base*sr/261.625565,sr,bpm,&y);
-        if(o.ring){float m=float(std::sin(2*hpi*v.mod[0]));x*=m;y*=m;v.mod[0]=wrap(v.mod[0]+std::min(.45,base*double(o.ratio)));}
-        if(o.drive>0){float d=1+12*o.drive;x=std::tanh(d*x)/std::tanh(d);y=std::tanh(d*y)/std::tanh(d);}
-        return v.finishSource(x*o.level,y*o.level,right);
+        float y=0,oldL=0,oldR=0;float x=renderGrains(v.grain,o.grain,sample,base*sr/261.625565,sr,bpm,&y);if(v.dualSource)oldL=renderGrains(v.previousGrain,o.grain,v.previousSource,base*sr/261.625565,sr,bpm,&oldR);
+        if(o.ring){float m=float(std::sin(2*hpi*v.mod[0]));x*=m;y*=m;oldL*=m;oldR*=m;v.mod[0]=wrap(v.mod[0]+std::min(.45,base*double(o.ratio)));}
+        if(o.drive>0){float d=1+12*o.drive;x=std::tanh(d*x)/std::tanh(d);y=std::tanh(d*y)/std::tanh(d);if(v.dualSource){oldL=std::tanh(d*oldL)/std::tanh(d);oldR=std::tanh(d*oldR)/std::tanh(d);}}
+        return v.finishSource(x*o.level,y*o.level,right,oldL*o.level,oldR*o.level);
     }
     v.syncPhase+=noteDelta;
     bool reset=v.syncPhase>=1.;if(reset)v.syncPhase-=1.;
-    float sum=0,sumR=0;
+    float sum=0,sumR=0,oldSum=0,oldSumR=0;
     for(int u=0;u<un;++u){
         double spread=un==1?0.:2.*u/(un-1)-1.;
         double drift=0;
@@ -334,13 +334,14 @@ inline float renderHybrid(HybridVoice& v,const OscParams& o,const SampleData* sa
                 break;
             default:x=analog(o.wave,v.phase[u],dt);break;
         }
+        float oldL=0,oldR=0;if(o.mode==OscMode::sample&&v.dualSource){oldL=sampleRead(v.previousSource,v.previousPos[u]);oldR=sampleRead(v.previousSource,v.previousPos[u],true);v.previousPos[u]+=dt*v.previousSource->rate/261.625565;}
         if(o.mode!=OscMode::sample)y=x;
-        if(o.ring){x*=m;y*=m;}
-        if(o.drive>0){float d=1.f+o.drive*12.f;x=std::tanh(d*x)/std::tanh(d);y=std::tanh(d*y)/std::tanh(d);}
+        if(o.ring){x*=m;y*=m;oldL*=m;oldR*=m;}
+        if(o.drive>0){float d=1.f+o.drive*12.f;x=std::tanh(d*x)/std::tanh(d);y=std::tanh(d*y)/std::tanh(d);if(v.dualSource){oldL=std::tanh(d*oldL)/std::tanh(d);oldR=std::tanh(d*oldR)/std::tanh(d);}}
         v.phase[u]=wrap(v.phase[u]+dt);
         v.mod[u]=wrap(v.mod[u]+std::min(.45,dt*double(o.ratio)));
-        sum+=x;sumR+=y;
+        sum+=x;sumR+=y;oldSum+=oldL;oldSumR+=oldR;
     }
-    float l=sum*o.level/float(un),r=sumR*o.level/float(un);if(usesSource)return v.finishSource(l,r,right);if(right)*right=r;return l;
+    float l=sum*o.level/float(un),r=sumR*o.level/float(un);if(usesSource)return v.finishSource(l,r,right,oldSum*o.level/float(un),oldSumR*o.level/float(un));if(right)*right=r;return l;
 }
 }
