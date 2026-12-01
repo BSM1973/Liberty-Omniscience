@@ -5,12 +5,25 @@
 #include "CosmosMutation.h"
 #include "CosmosParallelBench.h"
 #include <iostream>
+#include <chrono>
 #include <vector>
 #include <cstdlib>
 #include <utility>
 void check(bool ok,const char* what){if(!ok){std::cerr<<what<<"\n";std::exit(1);}}
 static_assert(sizeof(cosmos::Engine)<4096,"Engine voice storage must not live on the stack");
 int main(){
+ {using Clock=std::chrono::steady_clock;constexpr int count=96000;constexpr double rate=48000.;auto analog=[](int,double phase,double){return float(std::sin(phase*6.283185307179586));};
+ cosmos::SampleData sample;sample.rate=rate;sample.mono.assign(count,.3f);sample.right.assign(count,-.2f);
+ double elapsed[2]{},peak[2]{},checksum[2]{};int transitions=0;
+ for(int mode=0;mode<2;++mode){cosmos::HybridVoice v;cosmos::OscParams o;o.level=1;o.mode=cosmos::OscMode::analog;o.unison=4;float r=0;
+ for(int offset=0;offset<count;offset+=240){if(mode&&offset){o.mode=o.mode==cosmos::OscMode::analog?cosmos::OscMode::fm:cosmos::OscMode::analog;++transitions;}auto start=Clock::now();
+ for(int i=0;i<240;++i){float l=cosmos::renderHybrid(v,o,&sample,261.625565/rate,rate,analog,120.,&r);check(std::isfinite(l)&&std::isfinite(r),"dual performance finite");checksum[mode]+=double(l)*l+double(r)*r;}
+ double us=std::chrono::duration<double,std::micro>(Clock::now()-start).count();elapsed[mode]+=us;peak[mode]=std::max(peak[mode],us);}}
+ check(checksum[0]>0&&checksum[1]>0&&transitions==399,"dual performance workload");
+ std::cerr<<"DUAL_ENGINE_BENCH,core_bytes,voice_bytes,samples,transitions,steady_mean_us,dual_mean_us,steady_peak_us,dual_peak_us\n";
+ std::cerr<<"DUAL_ENGINE_BENCH,"<<sizeof(cosmos::HybridCore)<<","<<sizeof(cosmos::HybridVoice)<<","<<count<<","<<transitions<<","<<elapsed[0]/400<<","<<elapsed[1]/400<<","<<peak[0]<<","<<peak[1]<<"\n";
+ }
+
  {cosmos::SampleData sample;sample.rate=48000;sample.mono.assign(8192,.3f);sample.right.assign(8192,-.2f);auto analog=[](int,double phase,double){return float(std::sin(phase*6.283185307179586));};const std::array<cosmos::OscMode,6> modes={cosmos::OscMode::analog,cosmos::OscMode::wavetable,cosmos::OscMode::fm,cosmos::OscMode::am,cosmos::OscMode::sample,cosmos::OscMode::granular};
  for(double rate:{44100.,48000.,96000.,192000.})for(auto from:modes)for(auto to:modes)if(from!=to){cosmos::HybridVoice v;cosmos::OscParams o;o.level=1;o.mode=from;float l=0,r=0;for(int i=0;i<512;++i)l=cosmos::renderHybrid(v,o,&sample,261.625565/rate,rate,analog,120.,&r);o.mode=to;l=cosmos::renderHybrid(v,o,&sample,261.625565/rate,rate,analog,120.,&r);check(v.modeDual,"dual engine activated");int length=std::max(2,int(rate*.005));for(int i=1;i<length;++i){l=cosmos::renderHybrid(v,o,&sample,261.625565/rate,rate,analog,120.,&r);check(std::isfinite(l)&&std::isfinite(r),"dual engine finite");}check(!v.modeDual&&v.modeRemaining==0&&v.outgoingSample==nullptr,"dual engine completes");o.mode=from;cosmos::renderHybrid(v,o,&sample,261.625565/rate,rate,analog,120.,&r);o.mode=to;cosmos::renderHybrid(v,o,&sample,261.625565/rate,rate,analog,120.,&r);check(!v.modeDual&&v.modeRemaining>0,"rapid changes bounded to one engine");}}
 

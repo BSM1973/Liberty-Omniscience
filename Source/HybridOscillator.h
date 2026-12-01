@@ -360,18 +360,18 @@ inline float renderHybridCore(HybridCore& v,const OscParams& o,const SampleData*
             case OscMode::fm:x=float(std::sin(2*hpi*v.phase[u]+double(o.depth)*6.*m));break;
             case OscMode::am:x=analog(o.wave,v.phase[u],dt)*(1.f-o.depth*.5f+o.depth*.5f*m);break;
             case OscMode::sample:
-                x=sampleRead(sample,v.samplePos[u]);y=sampleRead(sample,v.samplePos[u],true);
+                x=sampleRead(sample,v.samplePos[u]);y=sample&&sample->stereo()?sampleRead(sample,v.samplePos[u],true):x;
                 if(sample)v.samplePos[u]+=dt*sr/261.625565*sample->rate/sr;
                 break;
             default:x=analog(o.wave,v.phase[u],dt);break;
         }
-        float oldL=0,oldR=0;if(o.mode==OscMode::sample&&v.dualSource){oldL=sampleRead(v.previousSource,v.previousPos[u]);oldR=sampleRead(v.previousSource,v.previousPos[u],true);v.previousPos[u]+=dt*v.previousSource->rate/261.625565;}
+        float oldL=0,oldR=0;if(o.mode==OscMode::sample&&v.dualSource){oldL=sampleRead(v.previousSource,v.previousPos[u]);oldR=v.previousSource->stereo()?sampleRead(v.previousSource,v.previousPos[u],true):oldL;v.previousPos[u]+=dt*v.previousSource->rate/261.625565;}
         if(o.mode!=OscMode::sample)y=x;
         if(o.ring){x*=m;y*=m;oldL*=m;oldR*=m;}
         if(o.drive>0){float d=1.f+o.drive*12.f;x=std::tanh(d*x)/std::tanh(d);y=std::tanh(d*y)/std::tanh(d);if(v.dualSource){oldL=std::tanh(d*oldL)/std::tanh(d);oldR=std::tanh(d*oldR)/std::tanh(d);}}
         v.phase[u]=wrap(v.phase[u]+dt);
         v.mod[u]=wrap(v.mod[u]+std::min(.45,dt*double(o.ratio)));
-        sum+=x;sumR+=y;oldSum+=oldL;oldSumR+=oldR;
+        sum+=x;sumR+=y;if(v.dualSource){oldSum+=oldL;oldSumR+=oldR;}
     }
     float l=sum*o.level/float(un),r=sumR*o.level/float(un);if(usesSource){float outR=0;l=v.finishSource(l,r,&outR,oldSum*o.level/float(un),oldSumR*o.level/float(un));r=outR;}if(right)*right=r;return l;
 }
@@ -381,7 +381,7 @@ inline float renderHybrid(HybridVoice& v,const OscParams& o,const SampleData* sa
     v.beginMode(o,sample,sr);
     float r=0,oldL=0,oldR=0;
     float l=renderHybridCore(v,o,sample,noteDelta,sr,analog,bpm,&r);
-    if(v.modeDual)oldL=renderHybridCore(v.outgoing,v.outgoingParams,v.outgoingSample,noteDelta,sr,analog,bpm,&oldR);
+    if(v.modeDual){if(v.modeRemaining>1)oldL=renderHybridCore(v.outgoing,v.outgoingParams,v.outgoingSample,noteDelta,sr,analog,bpm,&oldR);}
     return v.finishMode(l,r,oldL,oldR,right);
 }
 
