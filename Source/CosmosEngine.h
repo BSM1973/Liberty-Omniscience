@@ -107,6 +107,17 @@ struct Env {
       return level;
     }
 };
+// Fixed-storage linear ramp; repeated targets do not restart an active ramp.
+struct MultiParameterRamp {
+    float current=0,target=0,step=0;int remaining=0;bool initialized=false;
+    void reset()noexcept{initialized=false;remaining=0;}
+    void set(float value,int samples)noexcept{
+        if(!initialized){current=target=value;remaining=0;initialized=true;return;}
+        if(value==target)return;target=value;remaining=std::max(1,samples);step=(target-current)/float(remaining);
+    }
+    float tick()noexcept{if(remaining>0){current+=step;if(--remaining==0)current=target;}return current;}
+    float advance(int samples)noexcept{int n=std::min(samples,remaining);if(n>0){current+=step*float(n);remaining-=n;if(!remaining)current=target;}return current;}
+};
 struct Voice {
     bool active=false, held=false;
     int note=0, channel=0; float velocity=0;bool browserPreview=false;
