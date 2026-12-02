@@ -83,6 +83,7 @@ bool qualifyProcessor(juce::AudioProcessor& a,juce::AudioProcessor& b,juce::Audi
 }
 bool cosmosTestImport(juce::AudioProcessor&,const juce::File&,bool);
 bool cosmosTestMultiImports(juce::AudioProcessor&,const juce::File&,const juce::File&);
+bool cosmosTestMemorySaturation(juce::AudioProcessor&,const juce::File&);
 bool cosmosTestAssets(juce::AudioProcessor&,bool);
 bool cosmosTestCache(juce::AudioProcessor&);
 bool cosmosTestLayout(juce::AudioProcessor&,const juce::File&);
@@ -119,6 +120,10 @@ bool qualifyImports(){
     aiRestored->setStateInformation(aiState.getData(),int(aiState.getSize()));
     ok=cosmosTestImport(*aiRestored,af,false)&&ok;
     for(int i=0;i<2048;++i)cycle.data[2*i+1]=.3f*float(std::cos(6.283185307179586*3*i/2048.));bool fixture=wav(std::filesystem::path(file.getFullPathName().toStdString()),cycle)&&aiff(std::filesystem::path(af.getFullPathName().toStdString()),cycle);auto multi=std::unique_ptr<juce::AudioProcessor>(createPluginFilter());bool multiOk=fixture&&cosmosTestMultiImports(*multi,file,af);ok=ok&&multiOk;std::cout<<"MULTI WAV/AIFF independent sources and audio: "<<(multiOk?"passed":"FAILED")<<'\n';
+    // Real 16-bit stereo WAVs: 1,048,576 frames each, 8 MiB decoded float payload.
+    bool saturationFixtures=true;
+    {Render large;large.data.assign(2u*1048576u,.125f);auto first=dir.getChildFile("memory-0.wav");saturationFixtures=wav(std::filesystem::path(first.getFullPathName().toStdString()),large);for(int j=1;j<9;++j)saturationFixtures=first.copyFileTo(dir.getChildFile("memory-"+juce::String(j)+".wav"))&&saturationFixtures;}
+    {auto stress=std::unique_ptr<juce::AudioProcessor>(createPluginFilter());bool saturationOk=saturationFixtures&&cosmosTestMemorySaturation(*stress,dir);ok=ok&&saturationOk;std::cout<<"MULTI 64 MiB exact saturation, rejection, dedup and reclamation: "<<(saturationOk?"passed":"FAILED")<<'\n';}
     dir.deleteRecursively();
     std::cout<<"Personal WAV/AIFF/table import and repeated restore: "<<(ok?"passed":"FAILED")<<'\n';
     return ok;

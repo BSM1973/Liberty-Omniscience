@@ -1542,6 +1542,20 @@ bool cosmosTestMultiImports(juce::AudioProcessor& p,const juce::File& wav,const 
   for(int cycle=0;cycle<16;++cycle){ok=x.loadMultiSample(2,0,aiff).isEmpty()&&ok;ok&=x.retainedBytes==bytesBefore;x.clearMultiSample(2,0);x.requestSampleAudit();{juce::AudioBuffer<float> audio(6,128);juce::MidiBuffer midi;if(cycle==0)midi.addEvent(juce::MidiMessage::noteOn(2,60,.8f),0);x.processBlock(audio,midi);for(int ch=0;ch<6;++ch)for(int i=0;i<128;++i)ok&=std::isfinite(audio.getSample(ch,i));}ok&=x.sampleAuditEligible()&&x.reclaimAuditedSampleForQA()==bBytes;ok&=x.retainedBytes+bBytes==bytesBefore&&x.retainedSamples.size()==1&&x.multi[1].sample[0].load()==a;}
   return ok;
 }
+bool cosmosTestMemorySaturation(juce::AudioProcessor& p,const juce::File& dir){
+  auto& x=static_cast<Processor&>(p);constexpr size_t limit=64u*1024u*1024u,chunk=8u*1024u*1024u;
+  bool ok=x.loadMultiPreset(1,0);x.prepareToPlay(48000,128);x.multiOn.store(true);
+  for(int j=0;j<8;++j){auto file=dir.getChildFile("memory-"+juce::String(j)+".wav");ok=x.loadMultiSample(1,0,file).isEmpty()&&ok;ok&=x.retainedBytes==size_t(j+1)*chunk;}
+  auto* last=x.multi[1].sample[0].load();auto extra=dir.getChildFile("memory-8.wav");
+  ok&=x.retainedBytes==limit&&x.retainedSamples.size()==8;
+  ok&=x.loadMultiSample(1,0,extra).isNotEmpty()&&x.multi[1].sample[0].load()==last&&x.retainedBytes==limit;
+  ok&=x.loadMultiSample(1,1,dir.getChildFile("memory-7.wav")).isEmpty()&&x.multi[1].sample[1].load()==last&&x.retainedBytes==limit;
+  x.requestSampleAudit();{juce::AudioBuffer<float> audio(2,128);juce::MidiBuffer midi;x.processBlock(audio,midi);}
+  ok&=x.sampleAuditEligible()&&x.reclaimAuditedSampleForQA()==chunk&&x.retainedBytes==limit-chunk;
+  ok=x.loadMultiSample(1,0,extra).isEmpty()&&ok;ok&=x.retainedBytes==limit&&x.multi[1].sample[1].load()==last;
+  x.clearMultiSample(1,0);x.clearMultiSample(1,1);x.releaseResources();ok&=x.retainedBytes==0&&x.retainedSamples.empty()&&x.retainedSamplePaths.empty()&&x.retainedSampleSizes.empty()&&x.retainedSampleTimes.empty();
+  return ok;
+}
 bool cosmosTestImport(juce::AudioProcessor& p,const juce::File& f,bool table){auto& x=static_cast<Processor&>(p);return (table?x.loadTable(0,f):x.loadSample(0,f)).isEmpty();}
 bool cosmosTestAssets(juce::AudioProcessor& p,bool expected){auto& x=static_cast<Processor&>(p);return (x.samples[0].load()!=nullptr)==expected&&(x.tables[0].load()!=nullptr)==expected;}
 bool cosmosTestLayout(juce::AudioProcessor& p,const juce::File& dir){auto& processor=static_cast<Processor&>(p);bool multiOk=processor.qualifyMulti();bool performanceOk=processor.qualifyMultiPerformance();bool factoryOk=processor.qualifyMultiFactory();bool parallelOk=processor.qualifyMultiParallel();std::unique_ptr<juce::AudioProcessorEditor> editor(p.createEditor());auto& e=static_cast<Editor&>(*editor);bool ui=e.qualifyModulationUI(dir);juce::Logger::writeToLog(ui?"Modulation drop target and halo: passed":"Modulation drop target and halo: FAILED");return e.qualifyLayout(dir)&&ui&&multiOk&&performanceOk&&factoryOk&&parallelOk;}
