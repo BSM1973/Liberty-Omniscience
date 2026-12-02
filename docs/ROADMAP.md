@@ -355,3 +355,6 @@ Add audio-owned reference query for primary and secondary voice histories includ
 
 ## v0.8.5.20 MULTITIMBRAL SAFE MEMORY RECLAMATION — graphical reader isolation
 Replace waveform preview persistent sample pointers with a fixed 2048-point owned snapshot, populated under sampleMutex from the current published primary source or factory grain. Painting and loop interaction no longer dereference imported sample buffers. Factory preview finite/available QA added. Live deletion remains disabled pending generation protocol and audit qualification, including all remaining patch readers, crossfade and saturation stress. No new audio callback lock. Production multicore disabled; 64 MiB/30 s limits unchanged. CI pending.
+
+### v0.8.5.20 compilation fix
+Run 46827837440 failed on both platforms because StudioShell still invoked the former three-argument WavePreview::update. Update StudioShell to use the owned 2048-point snapshot and four-argument signature, preserving factory grain selection and loop editing. No raw sample pointer reintroduced. CI pending.
