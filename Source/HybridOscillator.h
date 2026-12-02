@@ -260,6 +260,15 @@ inline float sampleRead(const SampleData* s,double pos,bool right=false) noexcep
     const auto i=std::size_t(pos),j=std::min(i+1,s->mono.size()-1);
     const auto& data=right&&s->stereo()?s->right:s->mono;return std::lerp(data[i],data[j],float(pos-double(i)));
 }
+// Stereo read shares bounds, indices and interpolation fraction without altering the transfer.
+inline void sampleReadStereo(const SampleData* s,double pos,float& l,float& r)noexcept{
+    l=r=0.f;
+    if(!s||s->mono.empty()||pos<0||pos>=double(s->mono.size()))return;
+    const auto i=std::size_t(pos),j=std::min(i+1,s->mono.size()-1);
+    const float frac=float(pos-double(i));
+    l=std::lerp(s->mono[i],s->mono[j],frac);
+    r=s->stereo()?std::lerp(s->right[i],s->right[j],frac):l;
+}
 inline bool canGroupTable(const OscParams& o)noexcept{
     return o.experimentalGrouped&&o.mode==OscMode::wavetable&&o.drift==0&&!o.sync&&!o.ring&&o.drive==0;
 }
@@ -369,12 +378,12 @@ inline float renderHybridCore(HybridCore& v,const OscParams& o,const SampleData*
             case OscMode::fm:x=float(std::sin(2*hpi*v.phase[u]+double(o.depth)*6.*m));break;
             case OscMode::am:x=analog(o.wave,v.phase[u],dt)*(1.f-o.depth*.5f+o.depth*.5f*m);break;
             case OscMode::sample:
-                x=sampleRead(sample,v.samplePos[u]);y=sample&&sample->stereo()?sampleRead(sample,v.samplePos[u],true):x;
+                sampleReadStereo(sample,v.samplePos[u],x,y);
                 if(sample)v.samplePos[u]+=dt*sr/261.625565*sample->rate/sr;
                 break;
             default:x=analog(o.wave,v.phase[u],dt);break;
         }
-        float oldL=0,oldR=0;if(o.mode==OscMode::sample&&v.dualSource){oldL=sampleRead(v.previousSource,v.previousPos[u]);oldR=v.previousSource->stereo()?sampleRead(v.previousSource,v.previousPos[u],true):oldL;v.previousPos[u]+=dt*v.previousSource->rate/261.625565;}
+        float oldL=0,oldR=0;if(o.mode==OscMode::sample&&v.dualSource){sampleReadStereo(v.previousSource,v.previousPos[u],oldL,oldR);v.previousPos[u]+=dt*v.previousSource->rate/261.625565;}
         if(o.mode!=OscMode::sample)y=x;
         if(o.ring){x*=m;y*=m;oldL*=m;oldR*=m;}
         if(o.drive>0){const bool same=x==y;x=std::tanh(drive*x)/driveNorm;y=same?x:std::tanh(drive*y)/driveNorm;if(v.dualSource){const bool oldSame=oldL==oldR;oldL=std::tanh(drive*oldL)/driveNorm;oldR=oldSame?oldL:std::tanh(drive*oldR)/driveNorm;}}
