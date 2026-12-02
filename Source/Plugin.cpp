@@ -1546,14 +1546,14 @@ bool cosmosTestMultiImports(juce::AudioProcessor& p,const juce::File& wav,const 
   x.prepareToPlay(48000,128);x.multiOn.store(true);
   for(int j=0;j<8;++j){x.multi[j].enabled.store(true);x.multi[j].channel.store(j+1);x.multi[j].output.store(j);x.multi[j].gain.store(.5f);x.multi[j].mute.store(false);x.multi[j].solo.store(false);x.multi[j].arpPattern.store(-1);}
   for(int j=0;j<8;++j)for(int k=0;k<4;++k){ok=x.loadMultiSample(j,k,wav).isEmpty()&&ok;x.writeMultiLayer(j,k,0,1);x.writeMultiLayer(j,k,1,.25f);for(int o=0;o<5;++o){x.writeMultiOsc(j,k,o,0,4);x.writeMultiOsc(j,k,o,2,.1f);x.writeMultiOsc(j,k,o,4,1);x.writeMultiOsc(j,k,o,13,0);x.writeMultiOsc(j,k,o,27,0);x.writeMultiOsc(j,k,o,15,8);}}
-  constexpr int stressBlocks=4096;std::array<double,8> stressEnergy{};double sum=0,peak=0;int misses=0;const auto before=x.multiResidentBytes();juce::AudioBuffer<float> audio(16,128);juce::MidiBuffer midi;midi.ensureSize(4096);
+  constexpr int stressBlocks=4096;std::array<double,8> stressEnergy{};std::array<double,6> modeSum{},modePeak{};std::array<int,6> modeCount{},modeMisses{};int currentMode=4;double sum=0,peak=0;int misses=0;const auto before=x.multiResidentBytes();juce::AudioBuffer<float> audio(16,128);juce::MidiBuffer midi;midi.ensureSize(4096);
   for(int block=0;block<stressBlocks;++block){midi.clear();if(block%64==0){for(int j=0;j<8;++j){midi.addEvent(juce::MidiMessage::allSoundOff(j+1),0);midi.addEvent(juce::MidiMessage::noteOn(j+1,60+j,.65f),1);}}
-    if(block%8==4){const int mode=(block/8+5)%6;for(int j=0;j<8;++j)for(int k=0;k<4;++k){ok=x.loadMultiSample(j,k,(block/8)%2?wav:aiff).isEmpty()&&ok;for(int o=0;o<5;++o)x.writeMultiOsc(j,k,o,0,float(mode));}}
-    auto start=juce::Time::getMillisecondCounterHiRes();x.processBlock(audio,midi);double budget=(juce::Time::getMillisecondCounterHiRes()-start)*48000./1280.;sum+=budget;peak=std::max(peak,budget);misses+=budget>100.;
+    if(block%8==4){const int mode=(block/8+5)%6;currentMode=mode;for(int j=0;j<8;++j)for(int k=0;k<4;++k){ok=x.loadMultiSample(j,k,(block/8)%2?wav:aiff).isEmpty()&&ok;for(int o=0;o<5;++o)x.writeMultiOsc(j,k,o,0,float(mode));}}
+    auto start=juce::Time::getMillisecondCounterHiRes();x.processBlock(audio,midi);double budget=(juce::Time::getMillisecondCounterHiRes()-start)*48000./1280.;sum+=budget;peak=std::max(peak,budget);misses+=budget>100.;modeSum[currentMode]+=budget;modePeak[currentMode]=std::max(modePeak[currentMode],budget);++modeCount[currentMode];modeMisses[currentMode]+=budget>100.;
     for(int ch=0;ch<16;++ch)for(int i=0;i<128;++i){auto f=audio.getSample(ch,i);ok&=std::isfinite(f);stressEnergy[ch/2]+=double(f)*f;}}
   for(auto energy:stressEnergy)ok&=energy>1.e-8;
   juce::String report="MULTI ULTIMATE 8-part / 160 configured oscillators: mean_budget_pct="+juce::String(sum/stressBlocks,6)+", peak_budget_pct="+juce::String(peak,6)+", misses="+juce::String(misses)+", rss_before="+juce::String(juce::int64(before))+", rss_after="+juce::String(juce::int64(x.multiResidentBytes()));
-  juce::Logger::writeToLog(report);x.releaseResources();
+  juce::Logger::writeToLog(report);for(int mode=0;mode<6;++mode){ok&=modeCount[mode]>0;juce::Logger::writeToLog("MULTI MODE BUDGET,"+juce::String(mode)+","+juce::String(modeCount[mode])+","+juce::String(modeSum[mode]/std::max(1,modeCount[mode]),6)+","+juce::String(modePeak[mode],6)+","+juce::String(modeMisses[mode]));}x.releaseResources();
   return ok;
 }
 bool cosmosTestMemorySaturation(juce::AudioProcessor& p,const juce::File& dir){

@@ -345,6 +345,7 @@ inline float renderHybridCore(HybridCore& v,const OscParams& o,const SampleData*
     v.syncPhase+=noteDelta;
     bool reset=v.syncPhase>=1.;if(reset)v.syncPhase-=1.;
     float sum=0,sumR=0,oldSum=0,oldSumR=0;
+    const float drive=1.f+o.drive*12.f;const float driveNorm=o.drive>0?std::tanh(drive):1.f;
     for(int u=0;u<un;++u){
         double spread=un==1?0.:2.*u/(un-1)-1.;
         double drift=0;
@@ -352,7 +353,8 @@ inline float renderHybridCore(HybridCore& v,const OscParams& o,const SampleData*
             drift=std::sin(2*hpi*v.driftPhase[u])*o.drift;
             v.driftPhase[u]=wrap(v.driftPhase[u]+(.25+.037*u)/sr);
         }
-        const double dt=std::clamp(base*std::exp2((spread*o.detune+drift)/1200.),0.,.45);
+        const double cents=spread*o.detune+drift;
+        const double dt=std::clamp(cents==0.?base:base*std::exp2(cents/1200.),0.,.45);
         if(o.sync&&reset)v.phase[u]=0;
         float m=(o.mode==OscMode::fm||o.mode==OscMode::am||o.ring)?float(std::sin(2*hpi*v.mod[u])):0.f,x=0,y=0;
         switch(o.mode){
@@ -368,7 +370,7 @@ inline float renderHybridCore(HybridCore& v,const OscParams& o,const SampleData*
         float oldL=0,oldR=0;if(o.mode==OscMode::sample&&v.dualSource){oldL=sampleRead(v.previousSource,v.previousPos[u]);oldR=v.previousSource->stereo()?sampleRead(v.previousSource,v.previousPos[u],true):oldL;v.previousPos[u]+=dt*v.previousSource->rate/261.625565;}
         if(o.mode!=OscMode::sample)y=x;
         if(o.ring){x*=m;y*=m;oldL*=m;oldR*=m;}
-        if(o.drive>0){float d=1.f+o.drive*12.f;x=std::tanh(d*x)/std::tanh(d);y=std::tanh(d*y)/std::tanh(d);if(v.dualSource){oldL=std::tanh(d*oldL)/std::tanh(d);oldR=std::tanh(d*oldR)/std::tanh(d);}}
+        if(o.drive>0){const bool same=x==y;x=std::tanh(drive*x)/driveNorm;y=same?x:std::tanh(drive*y)/driveNorm;if(v.dualSource){const bool oldSame=oldL==oldR;oldL=std::tanh(drive*oldL)/driveNorm;oldR=oldSame?oldL:std::tanh(drive*oldR)/driveNorm;}}
         v.phase[u]=wrap(v.phase[u]+dt);
         v.mod[u]=wrap(v.mod[u]+std::min(.45,dt*double(o.ratio)));
         sum+=x;sumR+=y;if(v.dualSource){oldSum+=oldL;oldSumR+=oldR;}
