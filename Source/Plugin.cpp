@@ -560,9 +560,13 @@ public:
   }
   // Single-flight reference audit: UI owns cache, audio owns voice histories. No live deletion yet.
   std::atomic<const cosmos::SampleData*> sampleAuditRequest{nullptr};std::atomic<int> sampleAuditResult{0};
+  std::atomic<std::uint64_t> samplePublicationGeneration{0},sampleAuditGeneration{0};
+  void publishSample(std::atomic<const cosmos::SampleData*>& slot,const cosmos::SampleData* ptr)noexcept{if(slot.load(std::memory_order_relaxed)==ptr)return;samplePublicationGeneration.fetch_add(1,std::memory_order_acq_rel);slot.store(ptr,std::memory_order_release);samplePublicationGeneration.fetch_add(1,std::memory_order_release);}
+  bool sampleAuditEligibleLocked()const noexcept{auto* ptr=sampleAuditRequest.load(std::memory_order_acquire);auto generation=samplePublicationGeneration.load(std::memory_order_acquire);return ptr&&sampleAuditResult.load(std::memory_order_acquire)==2&&generation==sampleAuditGeneration.load(std::memory_order_acquire)&&!(generation&1u)&&!samplePublished(ptr);}
+  bool sampleAuditEligible()const{std::lock_guard<std::mutex> lock(sampleMutex);return sampleAuditEligibleLocked();}
   bool samplePublished(const cosmos::SampleData* ptr)const noexcept{for(const auto& s:samples)if(s.load(std::memory_order_acquire)==ptr)return true;for(int j=1;j<8;++j)for(const auto& s:multi[j].sample)if(s.load(std::memory_order_acquire)==ptr)return true;return false;}
-  void requestSampleAudit(){std::lock_guard<std::mutex> lock(sampleMutex);if(sampleAuditRequest.load(std::memory_order_acquire))return;for(const auto& s:retainedSamples)if(!samplePublished(s.get())){sampleAuditResult.store(0,std::memory_order_relaxed);sampleAuditRequest.store(s.get(),std::memory_order_release);break;}}
-  void finishSampleAudit(){auto* candidate=sampleAuditRequest.load(std::memory_order_acquire);if(!candidate||sampleAuditResult.load(std::memory_order_relaxed)!=0)return;bool used=engine.referencesSample(candidate);for(int j=1;j<8;++j)if(auto* v=multi[j].voice.get())used|=v->synth.referencesSample(candidate);sampleAuditResult.store(used?1:2,std::memory_order_release);}
+  void requestSampleAudit(){std::lock_guard<std::mutex> lock(sampleMutex);if(sampleAuditRequest.load(std::memory_order_acquire))return;for(const auto& s:retainedSamples)if(!samplePublished(s.get())){sampleAuditGeneration.store(samplePublicationGeneration.load(std::memory_order_acquire),std::memory_order_relaxed);sampleAuditResult.store(0,std::memory_order_relaxed);sampleAuditRequest.store(s.get(),std::memory_order_release);break;}}
+  void finishSampleAudit(){auto* candidate=sampleAuditRequest.load(std::memory_order_acquire);if(!candidate||sampleAuditResult.load(std::memory_order_relaxed)!=0)return;bool used=engine.referencesSample(candidate);for(int j=1;j<8;++j)if(auto* v=multi[j].voice.get())used|=v->synth.referencesSample(candidate);auto generation=samplePublicationGeneration.load(std::memory_order_acquire);sampleAuditResult.store(generation!=sampleAuditGeneration.load(std::memory_order_relaxed)||(generation&1u)?3:used?1:2,std::memory_order_release);}
   // Only called at host releaseResources, after all voice engines have reset and callbacks have stopped.
   size_t reclaimSamplesAtQuiescence(){std::lock_guard<std::mutex> lock(sampleMutex);sampleAuditRequest.store(nullptr,std::memory_order_release);sampleAuditResult.store(0,std::memory_order_release);size_t freed=0;for(size_t i=retainedSamples.size();i>0;){--i;auto* ptr=retainedSamples[i].get();bool used=false;for(auto& s:samples)used|=s.load(std::memory_order_acquire)==ptr;for(int j=1;j<8;++j)for(auto& s:multi[j].sample)used|=s.load(std::memory_order_acquire)==ptr;if(used)continue;freed+=(ptr->mono.size()+ptr->right.size())*sizeof(float);retainedSamples.erase(retainedSamples.begin()+i);retainedSamplePaths.erase(retainedSamplePaths.begin()+i);retainedSampleSizes.erase(retainedSampleSizes.begin()+i);retainedSampleTimes.erase(retainedSampleTimes.begin()+i);}retainedBytes-=freed;return freed;}
   juce::String loadSample(int layer,const juce::File& file){return loadMultiSample(0,layer,file);}
@@ -573,7 +577,7 @@ public:
     auto& targetPath=part==0?samplePaths[layer]:multiSamplePaths[part][layer];auto& target=part==0?samples[layer]:multi[part].sample[layer];
     if(!file.existsAsFile())return "Fichier absent.";
     const auto path=file.getFullPathName();const auto bytes=file.getSize();const auto modified=file.getLastModificationTime();
-    for(size_t i=0;i<retainedSamples.size();++i)if(retainedSamplePaths[i]==path&&retainedSampleSizes[i]==bytes&&retainedSampleTimes[i]==modified){targetPath=path;target.store(retainedSamples[i].get(),std::memory_order_release);return {};}
+    for(size_t i=0;i<retainedSamples.size();++i)if(retainedSamplePaths[i]==path&&retainedSampleSizes[i]==bytes&&retainedSampleTimes[i]==modified){targetPath=path;publishSample(target,retainedSamples[i].get());return {};}
     auto reader=std::unique_ptr<juce::AudioFormatReader>(formats.createReaderFor(file));
     if(!reader || reader->lengthInSamples<=0 || reader->lengthInSamples>5760000 || reader->sampleRate<=0 || reader->lengthInSamples>reader->sampleRate*30)
       return "Fichier incompatible ou supérieur à 30 secondes.";
@@ -586,12 +590,12 @@ public:
       auto clean=[](float x){return std::isfinite(x)?std::clamp(x,-1.f,1.f):0.f;};s->mono[size_t(i)]=clean(buffer.getSample(0,i));if(stereo)s->right[size_t(i)]=clean(buffer.getSample(1,i));
     }
     auto ptr=s.get();retainedSamplePaths.push_back(path);retainedSampleSizes.push_back(bytes);retainedSampleTimes.push_back(modified);retainedSamples.push_back(std::move(s));retainedBytes+=sampleBytes;
-    targetPath=path;target.store(ptr,std::memory_order_release);
+    targetPath=path;publishSample(target,ptr);
     return {};
   }
   void clearMultiSample(int part,int layer,const juce::String& missing={}){
     if(part<1||part>=8||layer<0||layer>=4)return;std::lock_guard<std::mutex> lock(sampleMutex);
-    multiSamplePaths[part][layer]=missing;multi[part].sample[layer].store(nullptr,std::memory_order_release);
+    multiSamplePaths[part][layer]=missing;publishSample(multi[part].sample[layer],nullptr);
   }
   juce::String multiSampleName(int part,int layer)const{
     if(part==0)return sampleName(layer);
@@ -793,7 +797,7 @@ public:
       if(int(t.getProperty("schema",1))<5)for(int k=0;k<4;++k){const char* fk[]={"fModel","f2Model","fRoute","fRes","fDrive","f2Cutoff","f2Res","f2Drive","fMix","fTrim"};for(auto key:fk)if(auto* par=state.getParameter(id(k,key)))par->setValueNotifyingHost(par->getDefaultValue());}
       for(int k=0;k<4;++k){
         auto path=t.getProperty(juce::Identifier("sample"+juce::String(k))).toString();
-        {std::lock_guard<std::mutex> lock(sampleMutex);samples[k].store(nullptr);samplePaths[k]=path;}
+        {std::lock_guard<std::mutex> lock(sampleMutex);publishSample(samples[k],nullptr);samplePaths[k]=path;}
         if(path.isNotEmpty())loadSample(k,juce::File(path));
         auto tab=t.getProperty(juce::Identifier("table"+juce::String(k))).toString();
         {std::lock_guard<std::mutex> lock(sampleMutex);tables[k].store(nullptr);tablePaths[k]=tab;}
@@ -1529,7 +1533,7 @@ bool cosmosTestMultiImports(juce::AudioProcessor& p,const juce::File& wav,const 
   ok=ok&&energy[0]<1.e-10&&energy[1]>1.e-8&&energy[2]>1.e-8&&difference[1]>1.e-8&&difference[2]>1.e-8;
   // Release only unreferenced buffers at a host lifecycle boundary; preserve a shared, published source.
   ok=x.loadMultiSample(1,1,aiff).isEmpty()&&ok;auto bytesBefore=x.retainedBytes;auto bBytes=(b->mono.size()+b->right.size())*sizeof(float);x.clearMultiSample(2,0);x.releaseResources();ok&=x.retainedBytes==bytesBefore&&x.multi[1].sample[1].load()==b;x.clearMultiSample(1,1);x.releaseResources();ok&=x.retainedBytes+bBytes==bytesBefore&&x.retainedSamples.size()==1&&x.multi[1].sample[0].load()==a;ok=x.loadMultiSample(2,0,aiff).isEmpty()&&ok;ok&=x.retainedBytes==bytesBefore&&x.retainedSamples.size()==2;x.prepareToPlay(48000,128);
-  auto visual=x.samplePreviewSnapshot(0,1);ok&=visual.available&&std::all_of(visual.points.begin(),visual.points.end(),[](float f){return std::isfinite(f);});x.clearMultiSample(2,0);x.requestSampleAudit();ok&=x.sampleAuditRequest.load()!=nullptr;{juce::AudioBuffer<float> audio(6,128);juce::MidiBuffer midi;x.processBlock(audio,midi);}ok&=x.sampleAuditResult.load()==2&&x.retainedBytes==bytesBefore;x.releaseResources();ok&=x.retainedBytes+bBytes==bytesBefore&&x.sampleAuditRequest.load()==nullptr;x.prepareToPlay(48000,128);return ok;
+  auto visual=x.samplePreviewSnapshot(0,1);ok&=visual.available&&std::all_of(visual.points.begin(),visual.points.end(),[](float f){return std::isfinite(f);});x.clearMultiSample(2,0);x.requestSampleAudit();ok&=x.sampleAuditRequest.load()!=nullptr;{juce::AudioBuffer<float> audio(6,128);juce::MidiBuffer midi;x.processBlock(audio,midi);}ok&=x.sampleAuditResult.load()==2&&x.retainedBytes==bytesBefore&&x.sampleAuditEligible();ok=x.loadMultiSample(2,0,aiff).isEmpty()&&ok;ok&=!x.sampleAuditEligible();x.clearMultiSample(2,0);ok&=!x.sampleAuditEligible();x.releaseResources();ok&=x.retainedBytes+bBytes==bytesBefore&&x.sampleAuditRequest.load()==nullptr;x.prepareToPlay(48000,128);return ok;
 }
 bool cosmosTestImport(juce::AudioProcessor& p,const juce::File& f,bool table){auto& x=static_cast<Processor&>(p);return (table?x.loadTable(0,f):x.loadSample(0,f)).isEmpty();}
 bool cosmosTestAssets(juce::AudioProcessor& p,bool expected){auto& x=static_cast<Processor&>(p);return (x.samples[0].load()!=nullptr)==expected&&(x.tables[0].load()!=nullptr)==expected;}

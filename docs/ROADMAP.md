@@ -358,3 +358,6 @@ Replace waveform preview persistent sample pointers with a fixed 2048-point owne
 
 ### v0.8.5.20 compilation fix
 Run 46827837440 failed on both platforms because StudioShell still invoked the former three-argument WavePreview::update. Update StudioShell to use the owned 2048-point snapshot and four-argument signature, preserving factory grain selection and loop editing. No raw sample pointer reintroduced. CI pending.
+
+## v0.8.5.21 MULTITIMBRAL DYNAMIC MEMORY ENGINE — generation guard
+Track sample slot publication changes with an odd/even generation counter, serialize writers using existing sampleMutex, capture generation with audit request and invalidate stale audit results. Eligibility rechecks generation and current publication under sampleMutex. QA verifies an otherwise eligible candidate becomes ineligible after republishing and remains invalid after clearing again (ABA sequence). No deletion while rendering is enabled yet; no new audio lock or allocation. Crossfade stress, full saturation, all-reader lifetime audit and acoustic/GUI certification remain open. Production multicore disabled; 64 MiB/30 s limits unchanged. CI pending.
