@@ -92,15 +92,17 @@ float renderGrains(GrainVoice& v,const GrainParams& p,const Sample* s,double not
         }
         v.countdown=std::max(1.,(plan?plan->interval:sr/rate)*(1.+p.blur*.45*v.random()));
     }
+    bool stereo=false;if constexpr(requires{ s->stereo();s->right; })stereo=right&&s->stereo();
+    const auto last=s->mono.size()-1;
     float out=0,outR=0;
     for(auto& g:v.grains)if(g.age<g.length){
-        g.pos=grainWrap(g.pos,lo,hi);size_t i=std::min(size_t(g.pos),s->mono.size()-1);
-        double next=grainWrap(double(i)+1,lo,hi);size_t j=std::min(size_t(next),s->mono.size()-1);
-        float x=std::lerp(s->mono[i],s->mono[j],float(g.pos-double(i)));
+        g.pos=grainWrap(g.pos,lo,hi);size_t i=std::min(size_t(g.pos),last);
+        double next=grainWrap(double(i)+1,lo,hi);size_t j=std::min(size_t(next),last);
+        const float fraction=float(g.pos-double(i));float x=std::lerp(s->mono[i],s->mono[j],fraction);
         float progress=float(g.age)/float(g.length-1);
-        float window=p.experimentalWindow?fastGrainWindow(p.window,progress):grainWindow(p.window,progress);out+=x*window;if(right){float y=x;if constexpr(requires{ s->stereo();s->right; }){if(s->stereo())y=std::lerp(s->right[i],s->right[j],float(g.pos-double(i)));}outR+=y*window;}++g.age;g.pos+=g.step;
+        float window=p.experimentalWindow?fastGrainWindow(p.window,progress):grainWindow(p.window,progress);out+=x*window;if(right){float y=x;if constexpr(requires{ s->stereo();s->right; }){if(stereo)y=std::lerp(s->right[i],s->right[j],fraction);}outR+=y*window;}++g.age;g.pos+=g.step;
     }
     double overlap=rate*double(p.size)*.001;
-    float normal=float(plan?plan->normal:std::max(1.,overlap*.55));if(right)*right=outR/normal;return out/normal;
+    float normal=float(plan?plan->normal:std::max(1.,overlap*.55));const float left=out/normal;if(right)*right=stereo?outR/normal:left;return left;
 }
 }
