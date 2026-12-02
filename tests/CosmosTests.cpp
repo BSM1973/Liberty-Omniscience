@@ -12,6 +12,9 @@
 void check(bool ok,const char* what){if(!ok){std::cerr<<what<<"\n";std::exit(1);}}
 static_assert(sizeof(cosmos::Engine)<4096,"Engine voice storage must not live on the stack");
 int main(){
+ {cosmos::HybridCore v;for(float drive:{0.f,.2f,.2f,.8f,0.f,.8f,.1f}){const float expected=drive>0.f?std::tanh(1.f+12.f*drive):1.f;check(v.driveNormalization(drive)==expected,"drive normalization cache exact across retargets");}auto copied=v;check(copied.driveNormalization(.1f)==v.driveNormalization(.1f),"outgoing drive cache copy");check(copied.driveNormalization(.7f)==std::tanh(1.f+12.f*.7f),"outgoing drive cache independent");}
+ {auto analog=[](int,double phase,double){return float(std::sin(2*cosmos::hpi*phase));};for(double rate:{44100.,48000.,96000.,192000.})for(bool ring:{false,true}){cosmos::HybridCore v;cosmos::OscParams o;o.mode=cosmos::OscMode::fm;o.level=1;o.ratio=2;const double dt=261.625565/rate;double phase=0,mod=0;for(int i=0;i<2048;++i){o.depth=(i/128)%2?.65f:0.f;o.drive=(i/64)%3*.25f;o.ring=ring;float m=float(std::sin(2*cosmos::hpi*mod));float expected=float(std::sin(2*cosmos::hpi*phase+double(o.depth)*6.*m));if(ring)expected*=m;if(o.drive>0){const float d=1.f+o.drive*12.f;expected=std::tanh(d*expected)/std::tanh(d);}float right=0;const float actual=cosmos::renderHybridCore(v,o,nullptr,dt,rate,analog,120.,&right);check(std::abs(actual-expected)<1.e-6f&&std::abs(right-expected)<1.e-6f,"FM cache and zero-depth phase continuity");phase=cosmos::wrap(phase+dt);mod=cosmos::wrap(mod+std::min(.45,dt*double(o.ratio)));}}}
+
  {using Clock=std::chrono::steady_clock;constexpr int count=96000;constexpr double rate=48000.;auto analog=[](int,double phase,double){return float(std::sin(phase*6.283185307179586));};
  cosmos::SampleData sample;sample.rate=rate;sample.mono.assign(count,.3f);sample.right.assign(count,-.2f);
  double elapsed[2]{},peak[2]{},checksum[2]{};int transitions=0;

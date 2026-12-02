@@ -201,6 +201,12 @@ struct HybridCore {
     float cacheMorph=-1,cacheRatio=-1;int cacheSource=-1;
     const HDTable* cacheTable=nullptr;
     double cachedNoteDelta=-1;float cachedTune=0;double cachedBaseFrequency=0;
+    float cachedDrive=-1.f,cachedDriveNorm=1.f;
+    float driveNormalization(float amount)noexcept{
+        if(amount<=0.f)return 1.f;
+        if(cachedDrive!=amount){cachedDrive=amount;cachedDriveNorm=std::tanh(1.f+12.f*amount);}
+        return cachedDriveNorm;
+    }
     GrainVoice grain;
     const SampleData* sourceSeen=nullptr;const SampleData* previousSource=nullptr;std::array<double,maxUnison> previousPos{};GrainVoice previousGrain;bool dualSource=false;OscMode previousMode=OscMode::analog;bool sourceInitialized=false;float lastL=0,lastR=0,fadeL=0,fadeR=0;int fadeRemaining=0,fadeLength=0;
     void beginSource(const SampleData* source,OscMode mode,double sr)noexcept{if(sourceInitialized&&(source!=sourceSeen||mode!=previousMode)){dualSource=fadeRemaining==0&&sourceSeen&&mode==previousMode;previousSource=dualSource?sourceSeen:nullptr;previousPos=samplePos;if(dualSource&&mode==OscMode::granular)previousGrain=grain;fadeL=lastL;fadeR=lastR;fadeLength=std::max(2,int(sr*.005));fadeRemaining=fadeLength;samplePos={};grain=GrainVoice{};}sourceSeen=source;previousMode=mode;sourceInitialized=true;}
@@ -339,13 +345,14 @@ inline float renderHybridCore(HybridCore& v,const OscParams& o,const SampleData*
     if(o.mode==OscMode::granular){
         float y=0,oldL=0,oldR=0;float x=renderGrains(v.grain,o.grain,sample,base*sr/261.625565,sr,bpm,&y);if(v.dualSource)oldL=renderGrains(v.previousGrain,o.grain,v.previousSource,base*sr/261.625565,sr,bpm,&oldR);
         if(o.ring){float m=float(std::sin(2*hpi*v.mod[0]));x*=m;y*=m;oldL*=m;oldR*=m;v.mod[0]=wrap(v.mod[0]+std::min(.45,base*double(o.ratio)));}
-        if(o.drive>0){float d=1+12*o.drive;const float norm=std::tanh(d);const bool same=x==y;x=std::tanh(d*x)/norm;y=same?x:std::tanh(d*y)/norm;if(v.dualSource){const bool sameOld=oldL==oldR;oldL=std::tanh(d*oldL)/norm;oldR=sameOld?oldL:std::tanh(d*oldR)/norm;}}
+        if(o.drive>0){float d=1+12*o.drive;const float norm=v.driveNormalization(o.drive);const bool same=x==y;x=std::tanh(d*x)/norm;y=same?x:std::tanh(d*y)/norm;if(v.dualSource){const bool sameOld=oldL==oldR;oldL=std::tanh(d*oldL)/norm;oldR=sameOld?oldL:std::tanh(d*oldR)/norm;}}
         float outR=0;float outL=v.finishSource(x*o.level,y*o.level,&outR,oldL*o.level,oldR*o.level);if(right)*right=outR;return outL;
     }
     v.syncPhase+=noteDelta;
     bool reset=v.syncPhase>=1.;if(reset)v.syncPhase-=1.;
     float sum=0,sumR=0,oldSum=0,oldSumR=0;
-    const float drive=1.f+o.drive*12.f;const float driveNorm=o.drive>0?std::tanh(drive):1.f;
+    const float drive=1.f+o.drive*12.f;const float driveNorm=v.driveNormalization(o.drive);
+    const bool needsModulator=o.ring||((o.mode==OscMode::fm||o.mode==OscMode::am)&&o.depth!=0.f);
     for(int u=0;u<un;++u){
         double spread=un==1?0.:2.*u/(un-1)-1.;
         double drift=0;
@@ -356,7 +363,7 @@ inline float renderHybridCore(HybridCore& v,const OscParams& o,const SampleData*
         const double cents=spread*o.detune+drift;
         const double dt=std::clamp(cents==0.?base:base*std::exp2(cents/1200.),0.,.45);
         if(o.sync&&reset)v.phase[u]=0;
-        float m=(o.mode==OscMode::fm||o.mode==OscMode::am||o.ring)?float(std::sin(2*hpi*v.mod[u])):0.f,x=0,y=0;
+        float m=needsModulator?float(std::sin(2*hpi*v.mod[u])):0.f,x=0,y=0;
         switch(o.mode){
             case OscMode::wavetable:x=readTable(o,v.phase[u],dt);break;
             case OscMode::fm:x=float(std::sin(2*hpi*v.phase[u]+double(o.depth)*6.*m));break;
