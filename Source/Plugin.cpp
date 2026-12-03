@@ -1558,12 +1558,14 @@ bool cosmosTestMultiImports(juce::AudioProcessor& p,const juce::File& wav,const 
   // The matrix uses equal callback counts and equal edit cadence in callbacks,
   // not equal rendered time. All timing samples are observations, not pass gates.
   juce::String bufferCsv="frames,sample_rate,blocks,rendered_seconds,mean_budget_pct,p95_budget_pct,p99_budget_pct,peak_budget_pct,deadline_misses,rss_before,rss_after,finite,all_buses_energy\n";
+  juce::String detailCsv="frames,target_mode,edit_callback,blocks,mean_budget_pct,peak_budget_pct,deadline_misses\n";
   constexpr int matrixBlocks=512;
   for(int frames:{32,64,128,256,512}){
     x.prepareToPlay(48000,frames);x.multiOn.store(true);
     for(int j=0;j<8;++j)for(int k=0;k<4;++k){ok=x.loadMultiSample(j,k,wav).isEmpty()&&ok;for(int o=0;o<5;++o)x.writeMultiOsc(j,k,o,0,4);}
     juce::AudioBuffer<float> matrixAudio(16,frames);juce::MidiBuffer matrixMidi;matrixMidi.ensureSize(4096);
     std::array<double,matrixBlocks> budgets{};std::array<double,8> energies{};std::array<int,6> modeVisits{};
+    std::array<std::array<double,2>,6> detailSum{},detailPeak{};std::array<std::array<int,2>,6> detailCount{},detailMiss{};
     double total=0,maxBudget=0;int missed=0,mode=4;bool finite=true;const auto rssStart=x.multiResidentBytes();
     for(int block=0;block<matrixBlocks;++block){
       matrixAudio.clear();matrixMidi.clear();
@@ -1573,15 +1575,20 @@ bool cosmosTestMultiImports(juce::AudioProcessor& p,const juce::File& wav,const 
       auto budget=(juce::Time::getMillisecondCounterHiRes()-start)*48000./(10.*frames);
       if(!std::isfinite(budget)||budget<0){finite=false;budget=0;}
       budgets[block]=budget;total+=budget;maxBudget=std::max(maxBudget,budget);missed+=budget>100.;
+      const int edited=block%8==4?1:0;detailSum[mode][edited]+=budget;detailPeak[mode][edited]=std::max(detailPeak[mode][edited],budget);++detailCount[mode][edited];detailMiss[mode][edited]+=budget>100.;
       for(int ch=0;ch<16;++ch)for(int i=0;i<frames;++i){const float f=matrixAudio.getSample(ch,i);finite&=std::isfinite(f);energies[ch/2]+=double(f)*f;}
     }
     const auto rssEnd=x.multiResidentBytes();std::sort(budgets.begin(),budgets.end());
     const bool audible=std::all_of(energies.begin(),energies.end(),[](double e){return std::isfinite(e)&&e>1.e-8;});
     ok&=finite&&audible&&std::all_of(modeVisits.begin(),modeVisits.end(),[](int count){return count>0;});
     const auto row=juce::String(frames)+",48000,"+juce::String(matrixBlocks)+","+juce::String(double(matrixBlocks)*frames/48000.,6)+","+juce::String(total/matrixBlocks,6)+","+juce::String(budgets[(95*matrixBlocks+99)/100-1],6)+","+juce::String(budgets[(99*matrixBlocks+99)/100-1],6)+","+juce::String(maxBudget,6)+","+juce::String(missed)+","+juce::String(juce::int64(rssStart))+","+juce::String(juce::int64(rssEnd))+","+juce::String(int(finite))+","+juce::String(int(audible));
-    bufferCsv+=row+"\n";juce::Logger::writeToLog("MULTI BUFFER MATRIX,"+row);x.releaseResources();
+    bufferCsv+=row+"\n";juce::Logger::writeToLog("MULTI BUFFER MATRIX,"+row);
+    int detailTotal=0,detailMisses=0;
+    for(int m=0;m<6;++m)for(int e=0;e<2;++e){const int n=detailCount[m][e];detailTotal+=n;detailMisses+=detailMiss[m][e];ok&=n>0;const auto detail=juce::String(frames)+","+juce::String(m)+","+juce::String(e)+","+juce::String(n)+","+juce::String(detailSum[m][e]/std::max(1,n),6)+","+juce::String(detailPeak[m][e],6)+","+juce::String(detailMiss[m][e]);detailCsv+=detail+"\n";juce::Logger::writeToLog("MULTI BUFFER DETAIL,"+detail);}
+    ok&=detailTotal==matrixBlocks&&detailMisses==missed;x.releaseResources();
   }
   ok&=juce::File::getCurrentWorkingDirectory().getChildFile("cosmos-multi-buffer-matrix.csv").replaceWithText(bufferCsv);
+  ok&=juce::File::getCurrentWorkingDirectory().getChildFile("cosmos-multi-buffer-detail.csv").replaceWithText(detailCsv);
   return ok;
 }
 bool cosmosTestMemorySaturation(juce::AudioProcessor& p,const juce::File& dir){

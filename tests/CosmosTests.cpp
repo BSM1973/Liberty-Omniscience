@@ -11,7 +11,48 @@
 #include <utility>
 void check(bool ok,const char* what){if(!ok){std::cerr<<what<<"\n";std::exit(1);}}
 static_assert(sizeof(cosmos::Engine)<4096,"Engine voice storage must not live on the stack");
+namespace cosmos {
+// Frozen v0.8.5.29 granular renderer for numerical regression checks.
+template<class Sample>
+float referenceRenderGrainsQA(GrainVoice& v,const GrainParams& p,const Sample* s,double noteRatio,double sr,double bpm,float* right=nullptr) noexcept {
+    if(right)*right=0;if(!s||s->mono.size()<2)return 0;
+    const GrainPlan* plan=p.experimentalPrepared?&prepareGrainPlan(v,p,*s,noteRatio,sr,bpm):nullptr;
+    double end=double(s->mono.size()),lo=plan?plan->lo:std::clamp(double(p.loopStart),0.,.999)*end;
+    double hi=plan?plan->hi:std::clamp(double(p.loopEnd),0.,1.)*end;
+    lo=std::min(lo,end-1.);hi=std::clamp(hi,lo+1.,end);
+    if(v.priorPosition!=p.position){v.scan=lo+(hi-lo)*p.position;v.priorPosition=p.position;}
+    double speed=std::max(.125,double(p.stretch));
+    if(!p.freeze)v.scan=grainWrap(v.scan+(plan?plan->scanStep:(p.reverse?-1.:1.)*s->rate/sr/speed),lo,hi);
+    double rate=plan?plan->rate:std::clamp(double(p.density),1.,80.);
+    if(!plan&&p.sync)rate*=std::clamp(bpm,20.,300.)/60.;
+    if(--v.countdown<=0){
+        Grain* target=nullptr;for(auto& g:v.grains)if(g.age>=g.length){target=&g;break;}
+        if(target){
+            double jitter=(p.spread+p.blur*.3)*v.random()*(hi-lo);
+            target->pos=grainWrap(v.scan+jitter,lo,hi);
+            target->step=(plan?plan->pitchScale:noteRatio*s->rate/sr)*std::exp2(v.random()*p.pitchJitter/1200.)*(p.reverse?-1.:1.);
+            target->length=plan?plan->length:std::max(2,int(sr*std::clamp(double(p.size),5.,500.)*.001));
+            target->age=0;
+        }
+        v.countdown=std::max(1.,(plan?plan->interval:sr/rate)*(1.+p.blur*.45*v.random()));
+    }
+    bool stereo=false;if constexpr(requires{ s->stereo();s->right; })stereo=right&&s->stereo();
+    const auto last=s->mono.size()-1;
+    float out=0,outR=0;
+    for(auto& g:v.grains)if(g.age<g.length){
+        g.pos=grainWrap(g.pos,lo,hi);size_t i=std::min(size_t(g.pos),last);
+        double next=grainWrap(double(i)+1,lo,hi);size_t j=std::min(size_t(next),last);
+        const float fraction=float(g.pos-double(i));float x=std::lerp(s->mono[i],s->mono[j],fraction);
+        float progress=float(g.age)/float(g.length-1);
+        float window=p.experimentalWindow?fastGrainWindow(p.window,progress):grainWindow(p.window,progress);out+=x*window;if(right){float y=x;if constexpr(requires{ s->stereo();s->right; }){if(stereo)y=std::lerp(s->right[i],s->right[j],fraction);}outR+=y*window;}++g.age;g.pos+=g.step;
+    }
+    double overlap=rate*double(p.size)*.001;
+    float normal=float(plan?plan->normal:std::max(1.,overlap*.55));const float left=out/normal;if(right)*right=stereo?outR/normal:left;return left;
+}
+}
 int main(){
+ {cosmos::SampleData s;s.rate=44100;s.mono.resize(4096);s.right.resize(4096);for(int i=0;i<4096;++i){s.mono[i]=float(std::sin(i*.027));s.right[i]=float(std::cos(i*.039));}for(bool stereo:{true,false}){if(!stereo)s.right.clear();for(bool prepared:{false,true})for(bool reverse:{false,true})for(bool stereoOutput:{false,true})for(float jitter:{0.f,37.f}){cosmos::GrainVoice a,b;a.seed(123456);b.seed(123456);cosmos::GrainParams p;p.size=23;p.density=70;p.pitchJitter=jitter;p.blur=.3f;p.reverse=reverse;p.experimentalPrepared=prepared;p.loopStart=.11f;p.loopEnd=.87f;for(int i=0;i<4096;++i){if(i==2048)p.pitchJitter=jitter==0.f?37.f:0.f;float ar=0,br=0;float al=cosmos::renderGrains(a,p,&s,1.3,48000,120,stereoOutput?&ar:nullptr),bl=cosmos::referenceRenderGrainsQA(b,p,&s,1.3,48000,120,stereoOutput?&br:nullptr);check(al==bl&&ar==br&&a.rng==b.rng&&a.countdown==b.countdown,"granular exact reference and RNG progression");for(size_t k=0;k<a.grains.size();++k)check(a.grains[k].pos==b.grains[k].pos&&a.grains[k].step==b.grains[k].step&&a.grains[k].age==b.grains[k].age&&a.grains[k].length==b.grains[k].length,"granular state equivalence");}}}
+
  {cosmos::SampleData s;s.mono={.1f,-.2f,.3f,-.4f};s.right={-.3f,.4f,-.5f,.6f};for(int kind=0;kind<4;++kind){if(kind==1)s.right.resize(2);if(kind==2)s.right.clear();if(kind==3)s.mono.clear();for(int i=-4;i<=20;++i){const double pos=i*.25;float l=9,r=9;cosmos::sampleReadStereo(&s,pos,l,r);check(l==cosmos::sampleRead(&s,pos)&&r==cosmos::sampleRead(&s,pos,true),"shared stereo interpolation exact");}}float l=1,r=1;cosmos::sampleReadStereo(nullptr,0,l,r);check(l==0&&r==0,"missing stereo source silence");}
 
  {cosmos::HybridCore v;for(float drive:{0.f,.2f,.2f,.8f,0.f,.8f,.1f}){const float expected=drive>0.f?std::tanh(1.f+12.f*drive):1.f;check(v.driveNormalization(drive)==expected,"drive normalization cache exact across retargets");}auto copied=v;check(copied.driveNormalization(.1f)==v.driveNormalization(.1f),"outgoing drive cache copy");check(copied.driveNormalization(.7f)==std::tanh(1.f+12.f*.7f),"outgoing drive cache independent");}
