@@ -274,11 +274,15 @@ inline float sampleRead(const SampleData* s,double pos,bool right=false) noexcep
 // Stereo read shares bounds, indices and interpolation fraction without altering the transfer.
 inline void sampleReadStereo(const SampleData* s,double pos,float& l,float& r)noexcept{
     l=r=0.f;
-    if(!s||s->mono.empty()||pos<0||pos>=double(s->mono.size()))return;
-    const auto i=std::size_t(pos),j=std::min(i+1,s->mono.size()-1);
+    if(!s||pos<0)return;
+    const auto n=s->mono.size();
+    if(pos>=double(n)||n==0)return;
+    const auto i=std::size_t(pos),j=std::min(i+1,n-1);
     const float frac=float(pos-double(i));
-    l=std::lerp(s->mono[i],s->mono[j],frac);
-    r=s->stereo()?std::lerp(s->right[i],s->right[j],frac):l;
+    const auto* left=s->mono.data();
+    l=std::lerp(left[i],left[j],frac);
+    r=l;
+    if(s->stereo()){const auto* right=s->right.data();r=std::lerp(right[i],right[j],frac);}
 }
 inline bool canGroupTable(const OscParams& o)noexcept{
     return o.experimentalGrouped&&o.mode==OscMode::wavetable&&o.drift==0&&!o.sync&&!o.ring&&o.drive==0;
@@ -383,20 +387,24 @@ inline float renderHybridCore(HybridCore& v,const OscParams& o,const SampleData*
     const bool independentStereo=o.mode==OscMode::sample;
     const float drive=1.f+o.drive*12.f;const float driveNorm=v.driveNormalization(o.drive);
     const bool needsModulator=o.ring||((o.mode==OscMode::fm||o.mode==OscMode::am)&&o.depth!=0.f);
-    const bool staticPitch=(o.mode==OscMode::fm||o.mode==OscMode::am)&&o.drift==0.f&&un>1&&o.detune!=0.f;
+    const bool staticPitch=o.drift==0.f&&un>1&&o.detune!=0.f;
     if(staticPitch){prepareStaticPitch(v,o,base,un);prepareStaticModulation(v,o,un);}
     const double fmDepth=double(o.depth)*6.;
     const float amHalfDepth=o.depth*.5f;
     const float amBase=1.f-amHalfDepth;
     for(int u=0;u<un;++u){
-        double spread=un==1?0.:2.*u/(un-1)-1.;
-        double drift=0;
-        if(o.drift>0){
-            drift=std::sin(2*hpi*v.driftPhase[u])*o.drift;
-            v.driftPhase[u]=wrap(v.driftPhase[u]+(.25+.037*u)/sr);
+        double dt=base;
+        if(staticPitch)dt=v.cachedDelta[u];
+        else{
+            double spread=un==1?0.:2.*u/(un-1)-1.;
+            double drift=0;
+            if(o.drift>0){
+                drift=std::sin(2*hpi*v.driftPhase[u])*o.drift;
+                v.driftPhase[u]=wrap(v.driftPhase[u]+(.25+.037*u)/sr);
+            }
+            const double cents=spread*o.detune+drift;
+            dt=std::clamp(cents==0.?base:base*std::exp2(cents/1200.),0.,.45);
         }
-        const double cents=spread*o.detune+drift;
-        const double dt=staticPitch?v.cachedDelta[u]:std::clamp(cents==0.?base:base*std::exp2(cents/1200.),0.,.45);
         if(o.sync&&reset)v.phase[u]=0;
         float m=needsModulator?float(std::sin(2*hpi*v.mod[u])):0.f,x=0,y=0;
         switch(o.mode){

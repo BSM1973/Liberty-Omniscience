@@ -159,6 +159,8 @@ float renderGrains(GrainVoice& v,const GrainParams& p,const Sample* s,double not
     bool stereo=false;if constexpr(requires{ s->stereo();s->right; })stereo=right&&s->stereo();
     const auto last=loop.last;
     const auto* mono=s->mono.data();
+    const float* stereoData=nullptr;
+    if constexpr(requires{ s->stereo();s->right; }){if(stereo)stereoData=s->right.data();}
     float out=0,outR=0;
     // Visit only active slots, in the same ascending order as the reference sum.
     for(std::uint32_t pending=v.activeMask;pending;pending&=pending-1){
@@ -166,7 +168,7 @@ float renderGrains(GrainVoice& v,const GrainParams& p,const Sample* s,double not
         g.pos=loop.wrap(g.pos);size_t i=std::min(size_t(g.pos),last);
         const size_t j=loop.next(i);
         const float fraction=float(g.pos-double(i));float x=std::lerp(mono[i],mono[j],fraction);
-        const float window=p.experimentalWindow?fastGrainWindow(p.window,float(g.age)/float(g.length-1)):exactGrainWindow(p.window,g.age,g.length);out+=x*window;if constexpr(requires{ s->stereo();s->right; }){if(stereo)outR+=std::lerp(s->right[i],s->right[j],fraction)*window;}++g.age;g.pos+=g.step;if(g.age>=g.length)v.activeMask&=~(std::uint32_t(1)<<slot);
+        const float window=p.experimentalWindow?fastGrainWindow(p.window,float(g.age)/float(g.length-1)):exactGrainWindow(p.window,g.age,g.length);out+=x*window;if(stereoData)outR+=std::lerp(stereoData[i],stereoData[j],fraction)*window;++g.age;g.pos+=g.step;if(g.age>=g.length)v.activeMask&=~(std::uint32_t(1)<<slot);
     }
     double overlap=rate*double(p.size)*.001;
     float normal=float(plan?plan->normal:std::max(1.,overlap*.55));const float left=out/normal;if(right)*right=stereo?outR/normal:left;return left;

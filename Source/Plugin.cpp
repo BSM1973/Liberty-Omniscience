@@ -1650,7 +1650,7 @@ bool cosmosTestMultiImports(juce::AudioProcessor& p,const juce::File& wav,const 
   // Additional time-aligned offline endurance, same edit/note schedule at both sizes.
   // Cache is warmed before measuring. No concurrent deletion is attempted.
   juce::String enduranceCsv="frames,sample_rate,blocks,rendered_seconds,edits,mean_budget_pct,p95_budget_pct,p99_budget_pct,peak_budget_pct,deadline_misses,rss_start,rss_peak_sampled,rss_end,cache_bytes_start,cache_bytes_end,cache_entries_start,cache_entries_end,finite,all_buses_energy,cache_stable\n";
-  constexpr int enduranceSamples=48000*24,editPeriod=1024,notePeriod=8192;
+  constexpr int enduranceSamples=48000*32,editPeriod=1024,notePeriod=8192;
   juce::String enduranceModesCsv="frames,target_mode,callbacks,mean_budget_pct,peak_budget_pct,deadline_misses\n";
   for(int frames:{32,64}){
     x.prepareToPlay(48000,frames);x.multiOn.store(true);
@@ -1793,7 +1793,7 @@ bool cosmosTestMultiImports(juce::AudioProcessor& p,const juce::File& wav,const 
   // Epoch reclamation experiment: actual deletion in a later callback, after the
   // audited callback has exited. No lifecycle/preset replacement or untracked readers.
   juce::String reclaimCsv="frames,cycles,blocked_after_ack_before_exit,reclaimed_during_next_callback,reimported,bytes_reclaimed,post_callbacks,finite,all_buses_energy,cache_stable\n";
-  constexpr int reclaimCycles=64,postBlocks=8;
+  constexpr int reclaimCycles=96,postBlocks=8;
   for(int frames:{32,64}){
     x.prepareToPlay(48000,frames);x.multiOn.store(true);
     for(int j=0;j<8;++j)for(int k=0;k<4;++k){
