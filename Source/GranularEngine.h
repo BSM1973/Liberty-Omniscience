@@ -81,14 +81,35 @@ inline float fastGrainWindow(int type,float x)noexcept{
     const auto& table=hannLut();float p=std::clamp(x,0.f,1.f)*4096.f;
     int i=std::min(int(p),4095);return std::lerp(table[i],table[i+1],p-i);
 }
-inline double grainWrap(double x,double lo,double hi) noexcept {
-    double n=std::max(1.,hi-lo);double y=x-lo;
+inline double grainWrapSpan(double x,double lo,double n) noexcept {
+    double y=x-lo;
     // Keep the identical offset arithmetic, avoid fmod inside one cycle.
     if(y>=0&&y<n)return lo+y;
     if(y>=n&&y<2*n)return lo+(y-n);
     if(y<0&&y>=-n)return lo+(y+n);
     y=std::fmod(y,n);return lo+(y<0?y+n:y);
 }
+inline double grainWrap(double x,double lo,double hi) noexcept {
+    return grainWrapSpan(x,lo,std::max(1.,hi-lo));
+}
+struct GrainLoopRead {
+    double lo,span;
+    std::size_t last,first=0,end=0;
+    bool integral=false;
+    GrainLoopRead(double low,double high,std::size_t lastIndex)noexcept
+      :lo(low),span(std::max(1.,high-low)),last(lastIndex){
+        // For integer boundaries in the exact double integer range, the original
+        // offset/re-add arithmetic is exact. Fractional loops retain that arithmetic.
+        if(low>=0.&&high<=9007199254740991.&&std::floor(low)==low&&std::floor(high)==high&&high>low){
+            first=std::size_t(low);end=std::size_t(high);integral=true;
+        }
+    }
+    double wrap(double x)const noexcept{return grainWrapSpan(x,lo,span);}
+    std::size_t next(std::size_t i)const noexcept{
+        if(integral&&i>=first&&i<end)return std::min(i+1==end?first:i+1,last);
+        return std::min(std::size_t(wrap(double(i)+1)),last);
+    }
+};
 template<class Sample>
 const GrainPlan& prepareGrainPlan(GrainVoice& v,const GrainParams& p,const Sample& s,double noteRatio,double sr,double bpm)noexcept{
     const auto& q=v.prior;
@@ -112,9 +133,10 @@ float renderGrains(GrainVoice& v,const GrainParams& p,const Sample* s,double not
     double end=double(s->mono.size()),lo=plan?plan->lo:std::clamp(double(p.loopStart),0.,.999)*end;
     double hi=plan?plan->hi:std::clamp(double(p.loopEnd),0.,1.)*end;
     lo=std::min(lo,end-1.);hi=std::clamp(hi,lo+1.,end);
+    const GrainLoopRead loop(lo,hi,s->mono.size()-1);
     if(v.priorPosition!=p.position){v.scan=lo+(hi-lo)*p.position;v.priorPosition=p.position;}
     double speed=std::max(.125,double(p.stretch));
-    if(!p.freeze)v.scan=grainWrap(v.scan+(plan?plan->scanStep:(p.reverse?-1.:1.)*s->rate/sr/speed),lo,hi);
+    if(!p.freeze)v.scan=loop.wrap(v.scan+(plan?plan->scanStep:(p.reverse?-1.:1.)*s->rate/sr/speed));
     double rate=plan?plan->rate:std::clamp(double(p.density),1.,80.);
     if(!plan&&p.sync)rate*=std::clamp(bpm,20.,300.)/60.;
     if(--v.countdown<=0){
@@ -123,7 +145,7 @@ float renderGrains(GrainVoice& v,const GrainParams& p,const Sample* s,double not
             const unsigned slot=std::countr_zero(freeMask);
             auto* target=&v.grains[slot];
             double jitter=(p.spread+p.blur*.3)*v.random()*(hi-lo);
-            target->pos=grainWrap(v.scan+jitter,lo,hi);
+            target->pos=loop.wrap(v.scan+jitter);
             // Preserve RNG progression even when pitch jitter is zero.
             const float pitchRandom=v.random();
             const double pitchFactor=p.pitchJitter==0.f?1.:std::exp2(pitchRandom*p.pitchJitter/1200.);
@@ -134,13 +156,13 @@ float renderGrains(GrainVoice& v,const GrainParams& p,const Sample* s,double not
         v.countdown=std::max(1.,(plan?plan->interval:sr/rate)*(1.+p.blur*.45*v.random()));
     }
     bool stereo=false;if constexpr(requires{ s->stereo();s->right; })stereo=right&&s->stereo();
-    const auto last=s->mono.size()-1;
+    const auto last=loop.last;
     float out=0,outR=0;
     // Visit only active slots, in the same ascending order as the reference sum.
     for(std::uint32_t pending=v.activeMask;pending;pending&=pending-1){
         const unsigned slot=std::countr_zero(pending);auto& g=v.grains[slot];
-        g.pos=grainWrap(g.pos,lo,hi);size_t i=std::min(size_t(g.pos),last);
-        double next=grainWrap(double(i)+1,lo,hi);size_t j=std::min(size_t(next),last);
+        g.pos=loop.wrap(g.pos);size_t i=std::min(size_t(g.pos),last);
+        const size_t j=loop.next(i);
         const float fraction=float(g.pos-double(i));float x=std::lerp(s->mono[i],s->mono[j],fraction);
         const float window=p.experimentalWindow?fastGrainWindow(p.window,float(g.age)/float(g.length-1)):exactGrainWindow(p.window,g.age,g.length);out+=x*window;if constexpr(requires{ s->stereo();s->right; }){if(stereo)outR+=std::lerp(s->right[i],s->right[j],fraction)*window;}++g.age;g.pos+=g.step;if(g.age>=g.length)v.activeMask&=~(std::uint32_t(1)<<slot);
     }
