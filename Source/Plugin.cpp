@@ -1650,7 +1650,8 @@ bool cosmosTestMultiImports(juce::AudioProcessor& p,const juce::File& wav,const 
   // Additional time-aligned offline endurance, same edit/note schedule at both sizes.
   // Cache is warmed before measuring. No concurrent deletion is attempted.
   juce::String enduranceCsv="frames,sample_rate,blocks,rendered_seconds,edits,mean_budget_pct,p95_budget_pct,p99_budget_pct,peak_budget_pct,deadline_misses,rss_start,rss_peak_sampled,rss_end,cache_bytes_start,cache_bytes_end,cache_entries_start,cache_entries_end,finite,all_buses_energy,cache_stable\n";
-  constexpr int enduranceSamples=48000*12,editPeriod=1024,notePeriod=8192;
+  constexpr int enduranceSamples=48000*24,editPeriod=1024,notePeriod=8192;
+  juce::String enduranceModesCsv="frames,target_mode,callbacks,mean_budget_pct,peak_budget_pct,deadline_misses\n";
   for(int frames:{32,64}){
     x.prepareToPlay(48000,frames);x.multiOn.store(true);
     for(int j=0;j<8;++j)for(int k=0;k<4;++k){
@@ -1664,6 +1665,7 @@ bool cosmosTestMultiImports(juce::AudioProcessor& p,const juce::File& wav,const 
     std::vector<double> timings(static_cast<std::size_t>(blocks),0.);
     juce::AudioBuffer<float> b(16,frames);juce::MidiBuffer m;m.ensureSize(4096);
     std::array<double,8> energies{};std::array<int,6> modeVisits{};
+    std::array<double,6> modeTotal{},modePeak{};std::array<int,6> modeMiss{};
     bool finite=true,cacheStable=true;int mode=5,edits=0,misses=0;double total=0,peak=0;
     for(int block=0;block<blocks;++block){
       const int offset=block*frames;b.clear();m.clear();
@@ -1683,6 +1685,7 @@ bool cosmosTestMultiImports(juce::AudioProcessor& p,const juce::File& wav,const 
       double budget=(juce::Time::getMillisecondCounterHiRes()-begin)*48000./(10.*frames);
       if(!std::isfinite(budget)||budget<0){finite=false;budget=0;}
       timings[static_cast<std::size_t>(block)]=budget;total+=budget;peak=std::max(peak,budget);misses+=budget>100.;
+      modeTotal[mode]+=budget;modePeak[mode]=std::max(modePeak[mode],budget);modeMiss[mode]+=budget>100.;
       for(int ch=0;ch<16;++ch)for(int i=0;i<frames;++i){const float f=b.getSample(ch,i);finite&=std::isfinite(f);energies[ch/2]+=double(f)*f;}
       cacheStable&=x.retainedBytes==cacheStart&&x.retainedSamples.size()==entriesStart;
       if(offset%notePeriod==0)rssPeak=std::max(rssPeak,x.multiResidentBytes());
@@ -1691,10 +1694,16 @@ bool cosmosTestMultiImports(juce::AudioProcessor& p,const juce::File& wav,const 
     std::sort(timings.begin(),timings.end());
     const bool audible=std::all_of(energies.begin(),energies.end(),[](double e){return std::isfinite(e)&&e>1.e-8;});
     ok&=finite&&audible&&cacheStable&&edits==(enduranceSamples+editPeriod-1)/editPeriod&&std::all_of(modeVisits.begin(),modeVisits.end(),[](int count){return count>0;});
-    const auto row=juce::String(frames)+",48000,"+juce::String(blocks)+",12,"+juce::String(edits)+","+juce::String(total/blocks,6)+","+juce::String(timings[(95*blocks+99)/100-1],6)+","+juce::String(timings[(99*blocks+99)/100-1],6)+","+juce::String(peak,6)+","+juce::String(misses)+","+juce::String(juce::int64(rssStart))+","+juce::String(juce::int64(rssPeak))+","+juce::String(juce::int64(rssEnd))+","+juce::String(juce::int64(cacheStart))+","+juce::String(juce::int64(x.retainedBytes))+","+juce::String(juce::int64(entriesStart))+","+juce::String(juce::int64(x.retainedSamples.size()))+","+juce::String(int(finite))+","+juce::String(int(audible))+","+juce::String(int(cacheStable));
-    enduranceCsv+=row+"\n";juce::Logger::writeToLog("MULTI SHORT BUFFER ENDURANCE,"+row);x.releaseResources();
+    const auto row=juce::String(frames)+",48000,"+juce::String(blocks)+","+juce::String(enduranceSamples/48000)+","+juce::String(edits)+","+juce::String(total/blocks,6)+","+juce::String(timings[(95*blocks+99)/100-1],6)+","+juce::String(timings[(99*blocks+99)/100-1],6)+","+juce::String(peak,6)+","+juce::String(misses)+","+juce::String(juce::int64(rssStart))+","+juce::String(juce::int64(rssPeak))+","+juce::String(juce::int64(rssEnd))+","+juce::String(juce::int64(cacheStart))+","+juce::String(juce::int64(x.retainedBytes))+","+juce::String(juce::int64(entriesStart))+","+juce::String(juce::int64(x.retainedSamples.size()))+","+juce::String(int(finite))+","+juce::String(int(audible))+","+juce::String(int(cacheStable));
+    enduranceCsv+=row+"\n";juce::Logger::writeToLog("MULTI SHORT BUFFER ENDURANCE,"+row);
+    int counted=0,countedMisses=0;
+    for(int m=0;m<6;++m){const int n=modeVisits[m];counted+=n;countedMisses+=modeMiss[m];ok&=n>0;
+      enduranceModesCsv+=juce::String(frames)+","+juce::String(m)+","+juce::String(n)+","+juce::String(modeTotal[m]/std::max(1,n),6)+","+juce::String(modePeak[m],6)+","+juce::String(modeMiss[m])+"\n";
+    }
+    ok&=counted==blocks&&countedMisses==misses;x.releaseResources();
   }
   ok&=juce::File::getCurrentWorkingDirectory().getChildFile("cosmos-multi-short-buffer-endurance.csv").replaceWithText(enduranceCsv);
+  ok&=juce::File::getCurrentWorkingDirectory().getChildFile("cosmos-multi-endurance-modes.csv").replaceWithText(enduranceModesCsv);
   // Real processor with one audio owner and two cache-publishing threads.
   // All sample objects remain retained until both publishers and rendering stop.
   juce::String concurrentCsv="frames,callbacks,publishers,load_calls,overlap_observations,forced_conflicts,cache_bytes_before,cache_bytes_after,entries_before,entries_after,finite,all_buses_energy,cache_stable,deadline_misses\n";
@@ -1784,7 +1793,7 @@ bool cosmosTestMultiImports(juce::AudioProcessor& p,const juce::File& wav,const 
   // Epoch reclamation experiment: actual deletion in a later callback, after the
   // audited callback has exited. No lifecycle/preset replacement or untracked readers.
   juce::String reclaimCsv="frames,cycles,blocked_after_ack_before_exit,reclaimed_during_next_callback,reimported,bytes_reclaimed,post_callbacks,finite,all_buses_energy,cache_stable\n";
-  constexpr int reclaimCycles=32,postBlocks=8;
+  constexpr int reclaimCycles=64,postBlocks=8;
   for(int frames:{32,64}){
     x.prepareToPlay(48000,frames);x.multiOn.store(true);
     for(int j=0;j<8;++j)for(int k=0;k<4;++k){

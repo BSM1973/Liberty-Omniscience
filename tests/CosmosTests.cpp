@@ -267,7 +267,196 @@ inline float referencePitch36QA(HybridVoice& v,const OscParams& o,const SampleDa
     return v.finishMode(l,r,oldL,oldR,right);
 }
 }
+namespace cosmos {
+// Frozen v0.8.5.40 scalar and granular render paths for the consolidated changes.
+struct ReferenceLoop41QA {
+    double lo,span;
+    std::size_t last,first=0,end=0;
+    bool integral=false;
+    ReferenceLoop41QA(double low,double high,std::size_t lastIndex)noexcept
+      :lo(low),span(std::max(1.,high-low)),last(lastIndex){
+        // For integer boundaries in the exact double integer range, the original
+        // offset/re-add arithmetic is exact. Fractional loops retain that arithmetic.
+        if(low>=0.&&high<=9007199254740991.&&std::floor(low)==low&&std::floor(high)==high&&high>low){
+            first=std::size_t(low);end=std::size_t(high);integral=true;
+        }
+    }
+    double wrap(double x)const noexcept{return grainWrapSpan(x,lo,span);}
+    std::size_t next(std::size_t i)const noexcept{
+        if(integral&&i>=first&&i<end)return std::min(i+1==end?first:i+1,last);
+        return std::min(std::size_t(wrap(double(i)+1)),last);
+    }
+};
+template<class Sample>
+float referenceConsolidatedGrains41QA(GrainVoice& v,const GrainParams& p,const Sample* s,double noteRatio,double sr,double bpm,float* right=nullptr) noexcept {
+    if(right)*right=0;if(!s||s->mono.size()<2)return 0;
+    const GrainPlan* plan=p.experimentalPrepared?&prepareGrainPlan(v,p,*s,noteRatio,sr,bpm):nullptr;
+    double end=double(s->mono.size()),lo=plan?plan->lo:std::clamp(double(p.loopStart),0.,.999)*end;
+    double hi=plan?plan->hi:std::clamp(double(p.loopEnd),0.,1.)*end;
+    lo=std::min(lo,end-1.);hi=std::clamp(hi,lo+1.,end);
+    const ReferenceLoop41QA loop(lo,hi,s->mono.size()-1);
+    if(v.priorPosition!=p.position){v.scan=lo+(hi-lo)*p.position;v.priorPosition=p.position;}
+    double speed=std::max(.125,double(p.stretch));
+    if(!p.freeze)v.scan=loop.wrap(v.scan+(plan?plan->scanStep:(p.reverse?-1.:1.)*s->rate/sr/speed));
+    double rate=plan?plan->rate:std::clamp(double(p.density),1.,80.);
+    if(!plan&&p.sync)rate*=std::clamp(bpm,20.,300.)/60.;
+    if(--v.countdown<=0){
+        const std::uint32_t freeMask=GrainVoice::allGrains&~v.activeMask;
+        if(freeMask){
+            const unsigned slot=std::countr_zero(freeMask);
+            auto* target=&v.grains[slot];
+            double jitter=(p.spread+p.blur*.3)*v.random()*(hi-lo);
+            target->pos=loop.wrap(v.scan+jitter);
+            // Preserve RNG progression even when pitch jitter is zero.
+            const float pitchRandom=v.random();
+            const double pitchFactor=p.pitchJitter==0.f?1.:std::exp2(pitchRandom*p.pitchJitter/1200.);
+            target->step=(plan?plan->pitchScale:noteRatio*s->rate/sr)*pitchFactor*(p.reverse?-1.:1.);
+            target->length=plan?plan->length:std::max(2,int(sr*std::clamp(double(p.size),5.,500.)*.001));
+            target->age=0;v.activeMask|=std::uint32_t(1)<<slot;
+        }
+        v.countdown=std::max(1.,(plan?plan->interval:sr/rate)*(1.+p.blur*.45*v.random()));
+    }
+    bool stereo=false;if constexpr(requires{ s->stereo();s->right; })stereo=right&&s->stereo();
+    const auto last=loop.last;
+    float out=0,outR=0;
+    // Visit only active slots, in the same ascending order as the reference sum.
+    for(std::uint32_t pending=v.activeMask;pending;pending&=pending-1){
+        const unsigned slot=std::countr_zero(pending);auto& g=v.grains[slot];
+        g.pos=loop.wrap(g.pos);size_t i=std::min(size_t(g.pos),last);
+        const size_t j=loop.next(i);
+        const float fraction=float(g.pos-double(i));float x=std::lerp(s->mono[i],s->mono[j],fraction);
+        const float window=p.experimentalWindow?fastGrainWindow(p.window,float(g.age)/float(g.length-1)):exactGrainWindow(p.window,g.age,g.length);out+=x*window;if constexpr(requires{ s->stereo();s->right; }){if(stereo)outR+=std::lerp(s->right[i],s->right[j],fraction)*window;}++g.age;g.pos+=g.step;if(g.age>=g.length)v.activeMask&=~(std::uint32_t(1)<<slot);
+    }
+    double overlap=rate*double(p.size)*.001;
+    float normal=float(plan?plan->normal:std::max(1.,overlap*.55));const float left=out/normal;if(right)*right=stereo?outR/normal:left;return left;
+}
+template<class Analog>
+inline float referenceConsolidatedCore41QA(HybridCore& v,const OscParams& o,const SampleData* sample,double noteDelta,double sr,Analog analog,double bpm=120.,float* right=nullptr) noexcept {
+    if(right)*right=0;
+    if(o.level<=0)return 0;
+    int un=std::clamp(o.unison,1,maxUnison);
+    const double base=cachedBase(v,o,noteDelta);
+    const bool usesSource=o.mode==OscMode::sample||o.mode==OscMode::granular;if(usesSource)v.beginSource(sample,o.mode,sr);else{v.sourceInitialized=false;v.fadeRemaining=0;v.dualSource=false;v.previousSource=nullptr;}
+    if(canGroupTable(o)){float x=renderGroupedTable(v,o,base,noteDelta);if(right)*right=x;return x;}
+    if(o.mode==OscMode::granular){
+        float y=0,oldL=0,oldR=0;float x=renderGrains(v.grain,o.grain,sample,base*sr/261.625565,sr,bpm,&y);if(v.dualSource)oldL=renderGrains(v.previousGrain,o.grain,v.previousSource,base*sr/261.625565,sr,bpm,&oldR);
+        if(o.ring){float m=float(std::sin(2*hpi*v.mod[0]));x*=m;y*=m;oldL*=m;oldR*=m;v.mod[0]=wrap(v.mod[0]+std::min(.45,base*double(o.ratio)));}
+        if(o.drive>0){float d=1+12*o.drive;const float norm=v.driveNormalization(o.drive);const bool same=x==y;x=std::tanh(d*x)/norm;y=same?x:std::tanh(d*y)/norm;if(v.dualSource){const bool sameOld=oldL==oldR;oldL=std::tanh(d*oldL)/norm;oldR=sameOld?oldL:std::tanh(d*oldR)/norm;}}
+        float outR=0;float outL=v.finishSource(x*o.level,y*o.level,&outR,oldL*o.level,oldR*o.level);if(right)*right=outR;return outL;
+    }
+    v.syncPhase+=noteDelta;
+    bool reset=v.syncPhase>=1.;if(reset)v.syncPhase-=1.;
+    float sum=0,sumR=0,oldSum=0,oldSumR=0;
+    // Only the sample branch has independent stereo lanes here; granular has its own path.
+    const bool independentStereo=o.mode==OscMode::sample;
+    const float drive=1.f+o.drive*12.f;const float driveNorm=v.driveNormalization(o.drive);
+    const bool needsModulator=o.ring||((o.mode==OscMode::fm||o.mode==OscMode::am)&&o.depth!=0.f);
+    const bool staticPitch=(o.mode==OscMode::fm||o.mode==OscMode::am)&&o.drift==0.f&&un>1&&o.detune!=0.f;
+    if(staticPitch)prepareStaticPitch(v,o,base,un);
+    for(int u=0;u<un;++u){
+        double spread=un==1?0.:2.*u/(un-1)-1.;
+        double drift=0;
+        if(o.drift>0){
+            drift=std::sin(2*hpi*v.driftPhase[u])*o.drift;
+            v.driftPhase[u]=wrap(v.driftPhase[u]+(.25+.037*u)/sr);
+        }
+        const double cents=spread*o.detune+drift;
+        const double dt=staticPitch?v.cachedDelta[u]:std::clamp(cents==0.?base:base*std::exp2(cents/1200.),0.,.45);
+        if(o.sync&&reset)v.phase[u]=0;
+        float m=needsModulator?float(std::sin(2*hpi*v.mod[u])):0.f,x=0,y=0;
+        switch(o.mode){
+            case OscMode::wavetable:x=readTable(o,v.phase[u],dt);break;
+            case OscMode::fm:x=float(std::sin(2*hpi*v.phase[u]+double(o.depth)*6.*m));break;
+            case OscMode::am:x=analog(o.wave,v.phase[u],dt)*(1.f-o.depth*.5f+o.depth*.5f*m);break;
+            case OscMode::sample:
+                sampleReadStereo(sample,v.samplePos[u],x,y);
+                if(sample)v.samplePos[u]+=dt*sr/261.625565*sample->rate/sr;
+                break;
+            default:x=analog(o.wave,v.phase[u],dt);break;
+        }
+        float oldL=0,oldR=0;if(o.mode==OscMode::sample&&v.dualSource){sampleReadStereo(v.previousSource,v.previousPos[u],oldL,oldR);v.previousPos[u]+=dt*v.previousSource->rate/261.625565;}
+        if(o.ring){x*=m;if(independentStereo)y*=m;if(v.dualSource){oldL*=m;oldR*=m;}}
+        if(o.drive>0){const bool same=independentStereo&&x==y;x=std::tanh(drive*x)/driveNorm;if(independentStereo)y=same?x:std::tanh(drive*y)/driveNorm;if(v.dualSource){const bool oldSame=oldL==oldR;oldL=std::tanh(drive*oldL)/driveNorm;oldR=oldSame?oldL:std::tanh(drive*oldR)/driveNorm;}}
+        v.phase[u]=wrap(v.phase[u]+dt);
+        v.mod[u]=wrap(v.mod[u]+std::min(.45,dt*double(o.ratio)));
+        sum+=x;if(independentStereo)sumR+=y;if(v.dualSource){oldSum+=oldL;oldSumR+=oldR;}
+    }
+    float l=sum*o.level/float(un),r=independentStereo?sumR*o.level/float(un):l;if(usesSource){float outR=0;l=v.finishSource(l,r,&outR,oldSum*o.level/float(un),oldSumR*o.level/float(un));r=outR;}if(right)*right=r;return l;
+}
+template<class Analog>
+inline float referenceConsolidated41QA(HybridVoice& v,const OscParams& o,const SampleData* sample,double noteDelta,double sr,Analog analog,double bpm=120.,float* right=nullptr) noexcept {
+    if(o.level<=0){if(right)*right=0;return 0;}
+    // No outgoing mode or blend work on a stable mode; still publish its last state.
+    if(v.modeStable(o.mode)){
+        float r=0;const float l=referenceConsolidatedCore41QA(v,o,sample,noteDelta,sr,analog,bpm,&r);
+        v.observeMode(o,sample,l,r);if(right)*right=r;return l;
+    }
+    v.beginMode(o,sample,sr);
+    float r=0,oldL=0,oldR=0;
+    float l=referenceConsolidatedCore41QA(v,o,sample,noteDelta,sr,analog,bpm,&r);
+    if(v.modeDual){if(v.modeRemaining>1)oldL=referenceConsolidatedCore41QA(v.outgoing,v.outgoingParams,v.outgoingSample,noteDelta,sr,analog,bpm,&oldR);}
+    return v.finishMode(l,r,oldL,oldR,right);
+}
+}
 int main(){
+ {
+   std::ofstream report("cosmos-consolidated-dsp-ab.csv");check(bool(report),"consolidated DSP report open");
+   report<<"engine,configuration,samples,reference_ms,optimized_ms\n";
+   using Clock=std::chrono::steady_clock;
+   auto analog=[](int,double phase,double){return float(std::sin(2*cosmos::hpi*phase));};
+   cosmos::SampleData sample;sample.rate=48000;sample.mono.resize(8192);sample.right.resize(8192);
+   for(int i=0;i<8192;++i){sample.mono[i]=float(std::sin(i*.027));sample.right[i]=float(std::cos(i*.039));}
+   int cases=0;
+   for(double sr:{44100.,48000.,96000.,192000.})for(int un:{1,4,16})for(bool ring:{false,true}){
+     cosmos::HybridVoice a,b;cosmos::OscParams o;o.level=.73f;o.unison=un;o.ring=ring;
+     for(int i=0;i<16384;++i){
+       const int stage=i/1024;
+       o.mode=stage%3==0?cosmos::OscMode::fm:stage%3==1?cosmos::OscMode::am:cosmos::OscMode::wavetable;
+       o.detune=float(stage%4)*19.f;o.ratio=1.f+float((i/113)%5)*.25f;o.depth=float((i/97)%8)/7.f;o.drift=stage%5==2?7.f:0.f;
+       o.experimentalGrouped=false;o.morph=float(stage%7)/6.f;
+       const double note=(261.625565+float(stage%3)*17.f)/sr;
+       float ar=0,br=0;const float al=cosmos::renderHybrid(a,o,nullptr,note,sr,analog,120.,&ar);
+       const float bl=cosmos::referenceConsolidated41QA(b,o,nullptr,note,sr,analog,120.,&br);
+       check(al==bl&&ar==br&&a.phase==b.phase&&a.mod==b.mod&&a.outgoing.phase==b.outgoing.phase&&a.outgoing.mod==b.outgoing.mod,"consolidated FM AM exact");
+     }
+     ++cases;
+   }
+   for(double sr:{44100.,48000.,96000.,192000.})for(int shape=0;shape<3;++shape)for(bool prepared:{false,true}){
+     cosmos::GrainVoice a,b;a.seed(123456);b.seed(123456);
+     cosmos::GrainParams p;p.density=80.f;p.sync=true;p.size=100.f;p.experimentalPrepared=prepared;
+     if(shape==1){p.loopStart=.125f;p.loopEnd=.875f;}if(shape==2){p.loopStart=.113f;p.loopEnd=.873f;}
+     for(int i=0;i<32768;++i){
+       if(i==8192)p.reverse=true;if(i==16384)p.freeze=true;if(i==24576){p.position=.7f;p.size=20.f;}
+       float ar=0,br=0;const float al=cosmos::renderGrains(a,p,&sample,1.3,sr,300.,&ar);
+       const float bl=cosmos::referenceConsolidatedGrains41QA(b,p,&sample,1.3,sr,300.,&br);
+       check(al==bl&&ar==br&&a.activeMask==b.activeMask&&a.rng==b.rng&&a.scan==b.scan&&a.countdown==b.countdown,"consolidated granular exact");
+       for(std::size_t k=0;k<a.grains.size();++k)check(a.grains[k].age==b.grains[k].age&&a.grains[k].pos==b.grains[k].pos&&a.grains[k].step==b.grains[k].step&&a.grains[k].length==b.grains[k].length,"consolidated granular state");
+     }
+     ++cases;
+   }
+   check(cases==48,"consolidated DSP scenario count");
+   for(int config=0;config<5;++config){
+     double ms[2]{},checksum[2]{};
+     for(int trial=0;trial<4;++trial)for(int turn=0;turn<2;++turn){
+       const int which=(trial+turn)%2;cosmos::HybridVoice v;cosmos::GrainVoice grain;grain.seed(123456);
+       cosmos::OscParams o;o.level=.73f;o.unison=16;o.detune=19.f;o.depth=.6f;o.ratio=2.f;o.mode=config==0?cosmos::OscMode::fm:cosmos::OscMode::am;
+       cosmos::GrainParams p;p.density=80.f;p.sync=true;
+       if(config==3){p.loopStart=.125f;p.loopEnd=.875f;}if(config==4){p.loopStart=.113f;p.loopEnd=.873f;}
+       const auto begin=Clock::now();
+       for(int i=0;i<65536;++i){
+         float r=0,l=0;
+         if(config<2)l=which?cosmos::renderHybrid(v,o,nullptr,261.625565/48000.,48000.,analog,120.,&r):cosmos::referenceConsolidated41QA(v,o,nullptr,261.625565/48000.,48000.,analog,120.,&r);
+         else l=which?cosmos::renderGrains(grain,p,&sample,1.3,48000.,300.,&r):cosmos::referenceConsolidatedGrains41QA(grain,p,&sample,1.3,48000.,300.,&r);
+         checksum[which]+=double(l)*l+double(r)*r;
+       }
+       ms[which]+=std::chrono::duration<double,std::milli>(Clock::now()-begin).count();
+     }
+     check(checksum[0]==checksum[1]&&checksum[0]>0,"consolidated DSP A/B checksum");
+     report<<(config<2?"FM_AM":"GRANULAR")<<","<<config<<",262144,"<<ms[0]<<","<<ms[1]<<"\n";
+   }
+   report.flush();check(bool(report),"consolidated DSP report written");
+ }
+
  {
    cosmos::SampleData a,b;a.rate=b.rate=48000;
    a.mono.assign(8192,.3f);a.right.assign(8192,-.2f);

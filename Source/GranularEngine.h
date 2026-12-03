@@ -100,6 +100,7 @@ struct GrainLoopRead {
       :lo(low),span(std::max(1.,high-low)),last(lastIndex){
         // For integer boundaries in the exact double integer range, the original
         // offset/re-add arithmetic is exact. Fractional loops retain that arithmetic.
+        if(low==0.&&high==double(lastIndex)+1.&&high<=9007199254740991.){first=0;end=lastIndex+1;integral=true;return;}
         if(low>=0.&&high<=9007199254740991.&&std::floor(low)==low&&std::floor(high)==high&&high>low){
             first=std::size_t(low);end=std::size_t(high);integral=true;
         }
@@ -157,13 +158,14 @@ float renderGrains(GrainVoice& v,const GrainParams& p,const Sample* s,double not
     }
     bool stereo=false;if constexpr(requires{ s->stereo();s->right; })stereo=right&&s->stereo();
     const auto last=loop.last;
+    const auto* mono=s->mono.data();
     float out=0,outR=0;
     // Visit only active slots, in the same ascending order as the reference sum.
     for(std::uint32_t pending=v.activeMask;pending;pending&=pending-1){
         const unsigned slot=std::countr_zero(pending);auto& g=v.grains[slot];
         g.pos=loop.wrap(g.pos);size_t i=std::min(size_t(g.pos),last);
         const size_t j=loop.next(i);
-        const float fraction=float(g.pos-double(i));float x=std::lerp(s->mono[i],s->mono[j],fraction);
+        const float fraction=float(g.pos-double(i));float x=std::lerp(mono[i],mono[j],fraction);
         const float window=p.experimentalWindow?fastGrainWindow(p.window,float(g.age)/float(g.length-1)):exactGrainWindow(p.window,g.age,g.length);out+=x*window;if constexpr(requires{ s->stereo();s->right; }){if(stereo)outR+=std::lerp(s->right[i],s->right[j],fraction)*window;}++g.age;g.pos+=g.step;if(g.age>=g.length)v.activeMask&=~(std::uint32_t(1)<<slot);
     }
     double overlap=rate*double(p.size)*.001;

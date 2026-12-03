@@ -301,6 +301,12 @@ inline void prepareStaticPitch(HybridCore& v,const OscParams& o,double base,int 
     // Scalar FM/AM may update the shared pitch cache before a table renderer runs.
     v.tablePlanDirty=true;v.modPlanDirty=true;
 }
+inline void prepareStaticModulation(HybridCore& v,const OscParams& o,int un)noexcept{
+    if(v.modPlanDirty||v.cacheRatio!=o.ratio){
+      for(int u=0;u<un;++u)v.cachedModDelta[u]=std::min(.45,v.cachedDelta[u]*double(o.ratio));
+      v.cacheRatio=o.ratio;v.modPlanDirty=false;
+    }
+}
 inline int prepareTable(HybridCore& v,const OscParams& o,double base) noexcept{
     int un=std::clamp(o.unison,1,maxUnison);
     prepareStaticPitch(v,o,base,un);
@@ -308,10 +314,7 @@ inline int prepareTable(HybridCore& v,const OscParams& o,double base) noexcept{
       for(int u=0;u<un;++u)v.cachedRead[u]=planTable(o,v.cachedDelta[u]);
       v.cacheMorph=o.morph;v.cacheSource=o.tableSource;v.cacheTable=o.userTable;v.tablePlanDirty=false;
     }
-    if(v.modPlanDirty||v.cacheRatio!=o.ratio){
-      for(int u=0;u<un;++u)v.cachedModDelta[u]=std::min(.45,v.cachedDelta[u]*double(o.ratio));
-      v.cacheRatio=o.ratio;v.modPlanDirty=false;
-    }
+    prepareStaticModulation(v,o,un);
     return un;
 }
 inline float renderGroupedTable(HybridCore& v,const OscParams& o,double base,double noteDelta) noexcept {
@@ -367,7 +370,8 @@ inline float renderHybridCore(HybridCore& v,const OscParams& o,const SampleData*
     const bool usesSource=o.mode==OscMode::sample||o.mode==OscMode::granular;if(usesSource)v.beginSource(sample,o.mode,sr);else{v.sourceInitialized=false;v.fadeRemaining=0;v.dualSource=false;v.previousSource=nullptr;}
     if(canGroupTable(o)){float x=renderGroupedTable(v,o,base,noteDelta);if(right)*right=x;return x;}
     if(o.mode==OscMode::granular){
-        float y=0,oldL=0,oldR=0;float x=renderGrains(v.grain,o.grain,sample,base*sr/261.625565,sr,bpm,&y);if(v.dualSource)oldL=renderGrains(v.previousGrain,o.grain,v.previousSource,base*sr/261.625565,sr,bpm,&oldR);
+        const double grainRatio=base*sr/261.625565;
+        float y=0,oldL=0,oldR=0;float x=renderGrains(v.grain,o.grain,sample,grainRatio,sr,bpm,&y);if(v.dualSource)oldL=renderGrains(v.previousGrain,o.grain,v.previousSource,grainRatio,sr,bpm,&oldR);
         if(o.ring){float m=float(std::sin(2*hpi*v.mod[0]));x*=m;y*=m;oldL*=m;oldR*=m;v.mod[0]=wrap(v.mod[0]+std::min(.45,base*double(o.ratio)));}
         if(o.drive>0){float d=1+12*o.drive;const float norm=v.driveNormalization(o.drive);const bool same=x==y;x=std::tanh(d*x)/norm;y=same?x:std::tanh(d*y)/norm;if(v.dualSource){const bool sameOld=oldL==oldR;oldL=std::tanh(d*oldL)/norm;oldR=sameOld?oldL:std::tanh(d*oldR)/norm;}}
         float outR=0;float outL=v.finishSource(x*o.level,y*o.level,&outR,oldL*o.level,oldR*o.level);if(right)*right=outR;return outL;
@@ -380,7 +384,10 @@ inline float renderHybridCore(HybridCore& v,const OscParams& o,const SampleData*
     const float drive=1.f+o.drive*12.f;const float driveNorm=v.driveNormalization(o.drive);
     const bool needsModulator=o.ring||((o.mode==OscMode::fm||o.mode==OscMode::am)&&o.depth!=0.f);
     const bool staticPitch=(o.mode==OscMode::fm||o.mode==OscMode::am)&&o.drift==0.f&&un>1&&o.detune!=0.f;
-    if(staticPitch)prepareStaticPitch(v,o,base,un);
+    if(staticPitch){prepareStaticPitch(v,o,base,un);prepareStaticModulation(v,o,un);}
+    const double fmDepth=double(o.depth)*6.;
+    const float amHalfDepth=o.depth*.5f;
+    const float amBase=1.f-amHalfDepth;
     for(int u=0;u<un;++u){
         double spread=un==1?0.:2.*u/(un-1)-1.;
         double drift=0;
@@ -394,8 +401,8 @@ inline float renderHybridCore(HybridCore& v,const OscParams& o,const SampleData*
         float m=needsModulator?float(std::sin(2*hpi*v.mod[u])):0.f,x=0,y=0;
         switch(o.mode){
             case OscMode::wavetable:x=readTable(o,v.phase[u],dt);break;
-            case OscMode::fm:x=float(std::sin(2*hpi*v.phase[u]+double(o.depth)*6.*m));break;
-            case OscMode::am:x=analog(o.wave,v.phase[u],dt)*(1.f-o.depth*.5f+o.depth*.5f*m);break;
+            case OscMode::fm:x=float(std::sin(2*hpi*v.phase[u]+fmDepth*m));break;
+            case OscMode::am:x=analog(o.wave,v.phase[u],dt)*(amBase+amHalfDepth*m);break;
             case OscMode::sample:
                 sampleReadStereo(sample,v.samplePos[u],x,y);
                 if(sample)v.samplePos[u]+=dt*sr/261.625565*sample->rate/sr;
@@ -406,7 +413,7 @@ inline float renderHybridCore(HybridCore& v,const OscParams& o,const SampleData*
         if(o.ring){x*=m;if(independentStereo)y*=m;if(v.dualSource){oldL*=m;oldR*=m;}}
         if(o.drive>0){const bool same=independentStereo&&x==y;x=std::tanh(drive*x)/driveNorm;if(independentStereo)y=same?x:std::tanh(drive*y)/driveNorm;if(v.dualSource){const bool oldSame=oldL==oldR;oldL=std::tanh(drive*oldL)/driveNorm;oldR=oldSame?oldL:std::tanh(drive*oldR)/driveNorm;}}
         v.phase[u]=wrap(v.phase[u]+dt);
-        v.mod[u]=wrap(v.mod[u]+std::min(.45,dt*double(o.ratio)));
+        v.mod[u]=wrap(v.mod[u]+(staticPitch?v.cachedModDelta[u]:std::min(.45,dt*double(o.ratio))));
         sum+=x;if(independentStereo)sumR+=y;if(v.dualSource){oldSum+=oldL;oldSumR+=oldR;}
     }
     float l=sum*o.level/float(un),r=independentStereo?sumR*o.level/float(un):l;if(usesSource){float outR=0;l=v.finishSource(l,r,&outR,oldSum*o.level/float(un),oldSumR*o.level/float(un));r=outR;}if(right)*right=r;return l;
