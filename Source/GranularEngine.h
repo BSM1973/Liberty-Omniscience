@@ -1,5 +1,6 @@
 #pragma once
 #include <array>
+#include <bit>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -20,6 +21,9 @@ struct GrainPlan {
 };
 struct GrainVoice {
     std::array<Grain,16> grains{};
+    // Only the renderer mutates grain lifetimes; copying/resetting the voice copies/resets this mask.
+    std::uint32_t activeMask=0;
+    static constexpr std::uint32_t allGrains=0xffffu;
     double countdown=0,scan=0;float priorPosition=-1;
     std::uint32_t rng=1;
     GrainPlan plan{};
@@ -114,8 +118,10 @@ float renderGrains(GrainVoice& v,const GrainParams& p,const Sample* s,double not
     double rate=plan?plan->rate:std::clamp(double(p.density),1.,80.);
     if(!plan&&p.sync)rate*=std::clamp(bpm,20.,300.)/60.;
     if(--v.countdown<=0){
-        Grain* target=nullptr;for(auto& g:v.grains)if(g.age>=g.length){target=&g;break;}
-        if(target){
+        const std::uint32_t freeMask=GrainVoice::allGrains&~v.activeMask;
+        if(freeMask){
+            const unsigned slot=std::countr_zero(freeMask);
+            auto* target=&v.grains[slot];
             double jitter=(p.spread+p.blur*.3)*v.random()*(hi-lo);
             target->pos=grainWrap(v.scan+jitter,lo,hi);
             // Preserve RNG progression even when pitch jitter is zero.
@@ -123,18 +129,20 @@ float renderGrains(GrainVoice& v,const GrainParams& p,const Sample* s,double not
             const double pitchFactor=p.pitchJitter==0.f?1.:std::exp2(pitchRandom*p.pitchJitter/1200.);
             target->step=(plan?plan->pitchScale:noteRatio*s->rate/sr)*pitchFactor*(p.reverse?-1.:1.);
             target->length=plan?plan->length:std::max(2,int(sr*std::clamp(double(p.size),5.,500.)*.001));
-            target->age=0;
+            target->age=0;v.activeMask|=std::uint32_t(1)<<slot;
         }
         v.countdown=std::max(1.,(plan?plan->interval:sr/rate)*(1.+p.blur*.45*v.random()));
     }
     bool stereo=false;if constexpr(requires{ s->stereo();s->right; })stereo=right&&s->stereo();
     const auto last=s->mono.size()-1;
     float out=0,outR=0;
-    for(auto& g:v.grains)if(g.age<g.length){
+    // Visit only active slots, in the same ascending order as the reference sum.
+    for(std::uint32_t pending=v.activeMask;pending;pending&=pending-1){
+        const unsigned slot=std::countr_zero(pending);auto& g=v.grains[slot];
         g.pos=grainWrap(g.pos,lo,hi);size_t i=std::min(size_t(g.pos),last);
         double next=grainWrap(double(i)+1,lo,hi);size_t j=std::min(size_t(next),last);
         const float fraction=float(g.pos-double(i));float x=std::lerp(s->mono[i],s->mono[j],fraction);
-        const float window=p.experimentalWindow?fastGrainWindow(p.window,float(g.age)/float(g.length-1)):exactGrainWindow(p.window,g.age,g.length);out+=x*window;if constexpr(requires{ s->stereo();s->right; }){if(stereo)outR+=std::lerp(s->right[i],s->right[j],fraction)*window;}++g.age;g.pos+=g.step;
+        const float window=p.experimentalWindow?fastGrainWindow(p.window,float(g.age)/float(g.length-1)):exactGrainWindow(p.window,g.age,g.length);out+=x*window;if constexpr(requires{ s->stereo();s->right; }){if(stereo)outR+=std::lerp(s->right[i],s->right[j],fraction)*window;}++g.age;g.pos+=g.step;if(g.age>=g.length)v.activeMask&=~(std::uint32_t(1)<<slot);
     }
     double overlap=rate*double(p.size)*.001;
     float normal=float(plan?plan->normal:std::max(1.,overlap*.55));const float left=out/normal;if(right)*right=stereo?outR/normal:left;return left;
