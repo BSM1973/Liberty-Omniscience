@@ -149,8 +149,8 @@ public:
     explicit Engine(bool withFX=true):fxState(withFX?fxRacks:0){}
     // Audio-owner query: inspect both active and outgoing cores without dereferencing sample pointers.
     bool referencesSample(const SampleData* p)const noexcept{if(!p)return false;for(const auto& voice:v)if(voice.active)for(const auto& layer:voice.hybrid)for(const auto& h:layer){if(h.sourceSeen==p||h.previousSource==p||h.lastSample==p||h.outgoingSample==p||h.outgoing.sourceSeen==p||h.outgoing.previousSource==p)return true;}return false;}
-    void prepareDry(double rate)noexcept{sr=std::max(8000.,rate);(void)waveBank();(void)hdBank();(void)factoryGrains();(void)hannLut();(void)sineLut();reset();}
-    void prepare(double rate) noexcept {sr=std::max(8000.,rate);(void)waveBank();(void)hdBank();(void)factoryGrains();(void)hannLut();(void)sineLut();int fxIndex=0;for(auto& rack:fxState)for(auto& slot:rack.slots){slot.prepare(sr);slot.creative.spectral.schedule=(fxIndex++*103)%1024;}for(auto& a:fxLayerAlign)a.prepare(fxSlots*4096);reset();}
+    void prepareDry(double rate)noexcept{sr=std::max(8000.,rate);(void)waveBank();(void)hdBank();(void)factoryGrains();(void)hannLut();prepareExactGrainWindows();(void)sineLut();reset();}
+    void prepare(double rate) noexcept {sr=std::max(8000.,rate);(void)waveBank();(void)hdBank();(void)factoryGrains();(void)hannLut();prepareExactGrainWindows();(void)sineLut();int fxIndex=0;for(auto& rack:fxState)for(auto& slot:rack.slots){slot.prepare(sr);slot.creative.spectral.schedule=(fxIndex++*103)%1024;}for(auto& a:fxLayerAlign)a.prepare(fxSlots*4096);reset();}
     void reset() noexcept {for(auto& voice:v)voice.reset();pedal={};bend={};midiTables[0]={};channelPressure={};midiTables[1]={};counter=0;freeCycles={};nexusMotion={};nexusCC.fill(-1);for(auto& rack:fxState)for(auto& slot:rack.slots)slot.reset();for(auto& a:fxLayerAlign)a.reset();}
     void noteOn(int ch,int note,float velocity,bool preview=false) noexcept {
       if(ch<0||ch>=16)return;

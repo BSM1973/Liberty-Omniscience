@@ -114,6 +114,46 @@ inline float referenceHybrid31QA(HybridVoice& v,const OscParams& o,const SampleD
 }
 int main(){
  {
+   cosmos::prepareExactGrainWindows();
+   int checked=0;
+   for(int length:{882,960,1920,3840,4410,4800,9600,19200,2,137,1234}){
+     for(int type:{0,1,2}){
+       for(int age=0;age<length;++age){
+         check(cosmos::exactGrainWindow(type,age,length)==cosmos::grainWindow(type,float(age)/float(length-1)),"exact discrete grain window");
+         ++checked;
+       }
+     }
+   }
+   check(checked==140955,"discrete grain window coefficient count");
+ }
+ {
+   cosmos::SampleData s;s.rate=48000;s.mono.resize(8192);s.right.resize(8192);
+   for(int i=0;i<8192;++i){s.mono[i]=float(std::sin(i*.027));s.right[i]=float(std::cos(i*.039));}
+   int cases=0;
+   for(double sr:{44100.,48000.,96000.,192000.}){
+     for(float duration:{20.f,100.f,37.f}){
+       for(int window:{0,1,2}){
+         for(bool prepared:{false,true}){
+           cosmos::GrainVoice a,b;a.seed(123456);b.seed(123456);
+           cosmos::GrainParams p;p.size=duration;p.density=80.f;p.pitchJitter=17.f;p.blur=.3f;p.window=window;p.experimentalPrepared=prepared;p.loopStart=.11f;p.loopEnd=.87f;
+           ++cases;
+           for(int i=0;i<24576;++i){
+             if(i==8192)p.reverse=true;
+             if(i==16384){p.size=duration==20.f?100.f:20.f;p.freeze=true;}
+             float ar=0,br=0;
+             const float al=cosmos::renderGrains(a,p,&s,1.3,sr,120.,&ar);
+             const float bl=cosmos::referenceRenderGrainsQA(b,p,&s,1.3,sr,120.,&br);
+             check(al==bl&&ar==br&&a.rng==b.rng&&a.countdown==b.countdown,"exact grain window stereo reference");
+             for(std::size_t k=0;k<a.grains.size();++k)check(a.grains[k].age==b.grains[k].age&&a.grains[k].length==b.grains[k].length&&a.grains[k].pos==b.grains[k].pos&&a.grains[k].step==b.grains[k].step,"exact grain window state reference");
+           }
+         }
+       }
+     }
+   }
+   check(cases==72,"grain window scenario coverage");
+ }
+
+ {
    cosmos::SampleData a,b;a.rate=44100;b.rate=48000;
    a.mono.resize(4096);a.right.resize(4096);b.mono.resize(4096);
    for(int i=0;i<4096;++i){a.mono[i]=float(std::sin(i*.027));a.right[i]=float(std::cos(i*.039));b.mono[i]=float(std::cos(i*.017));}

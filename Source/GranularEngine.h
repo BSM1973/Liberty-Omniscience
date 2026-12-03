@@ -33,6 +33,38 @@ inline float grainWindow(int type,float x) noexcept {
     if(type==2)return std::min(1.f,std::min(x,1.f-x)*8.f);
     return .5f-.5f*float(std::cos(6.283185307179586*x));
 }
+// Exact discrete Hann coefficients, not an interpolated approximation.
+// Immutable tables are explicitly warmed at engine preparation, never rebuilt on edits.
+// Common 20 ms and 100 ms grains at 44.1/48/96/192 kHz; other lengths use the reference.
+template<std::size_t N>
+inline const std::array<float,N>& exactHann(){
+    static const auto values=[]{
+        std::array<float,N> a{};
+        for(std::size_t i=0;i<N;++i)a[i]=grainWindow(0,float(i)/float(N-1));
+        return a;
+    }();
+    return values;
+}
+inline const float* exactHannForLength(int length)noexcept{
+    switch(length){
+        case 882:return exactHann<882>().data();
+        case 960:return exactHann<960>().data();
+        case 1920:return exactHann<1920>().data();
+        case 3840:return exactHann<3840>().data();
+        case 4410:return exactHann<4410>().data();
+        case 4800:return exactHann<4800>().data();
+        case 9600:return exactHann<9600>().data();
+        case 19200:return exactHann<19200>().data();
+        default:return nullptr;
+    }
+}
+inline void prepareExactGrainWindows()noexcept{
+    for(int n:{882,960,1920,3840,4410,4800,9600,19200})(void)exactHannForLength(n);
+}
+inline float exactGrainWindow(int type,int age,int length)noexcept{
+    if(type==0){if(const auto* values=exactHannForLength(length))return values[age];}
+    return grainWindow(type,float(age)/float(length-1));
+}
 inline const std::array<float,4097>& hannLut(){
     static const auto values=[]{
         std::array<float,4097> a{};
@@ -102,8 +134,7 @@ float renderGrains(GrainVoice& v,const GrainParams& p,const Sample* s,double not
         g.pos=grainWrap(g.pos,lo,hi);size_t i=std::min(size_t(g.pos),last);
         double next=grainWrap(double(i)+1,lo,hi);size_t j=std::min(size_t(next),last);
         const float fraction=float(g.pos-double(i));float x=std::lerp(s->mono[i],s->mono[j],fraction);
-        float progress=float(g.age)/float(g.length-1);
-        float window=p.experimentalWindow?fastGrainWindow(p.window,progress):grainWindow(p.window,progress);out+=x*window;if constexpr(requires{ s->stereo();s->right; }){if(stereo)outR+=std::lerp(s->right[i],s->right[j],fraction)*window;}++g.age;g.pos+=g.step;
+        const float window=p.experimentalWindow?fastGrainWindow(p.window,float(g.age)/float(g.length-1)):exactGrainWindow(p.window,g.age,g.length);out+=x*window;if constexpr(requires{ s->stereo();s->right; }){if(stereo)outR+=std::lerp(s->right[i],s->right[j],fraction)*window;}++g.age;g.pos+=g.step;
     }
     double overlap=rate*double(p.size)*.001;
     float normal=float(plan?plan->normal:std::max(1.,overlap*.55));const float left=out/normal;if(right)*right=stereo?outR/normal:left;return left;
