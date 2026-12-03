@@ -40,12 +40,14 @@ jobs:
         run: |
           cat build/cosmos-active-grain-ab.csv
           cat build/cosmos-grain-interpolation-ab.csv
+          cat build/cosmos-static-pitch-ab.csv
       - uses: actions/upload-artifact@v4
         with:
           name: Cosmos-granular-AB-${{ matrix.name }}
           path: |
             build/cosmos-active-grain-ab.csv
             build/cosmos-grain-interpolation-ab.csv
+            build/cosmos-static-pitch-ab.csv
           if-no-files-found: error
       - name: Render 370 presets and verify processor state
         shell: bash
@@ -55,6 +57,11 @@ jobs:
           else
             ./build/CosmosPresetQA
           fi
+      - name: Export multitimbral timing reports
+        shell: bash
+        run: |
+          cat cosmos-multi-buffer-matrix.csv
+          cat cosmos-multi-short-buffer-endurance.csv
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -213,12 +220,12 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: runner.os == 'macOS'
         with:
-          name: Omniscience-v0.8.5.35-macOS-ARM64
+          name: Omniscience-v0.8.5.36-macOS-ARM64
           path: Omniscience-macOS-ARM64.zip
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Windows'
         with:
-          name: Omniscience-v0.8.5.35-Windows-x64
+          name: Omniscience-v0.8.5.36-Windows-x64
           path: Omniscience-Windows-x64.zip
           if-no-files-found: error

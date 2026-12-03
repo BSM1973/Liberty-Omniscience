@@ -199,7 +199,141 @@ float referenceInterpolation34QA(GrainVoice& v,const GrainParams& p,const Sample
     float normal=float(plan?plan->normal:std::max(1.,overlap*.55));const float left=out/normal;if(right)*right=stereo?outR/normal:left;return left;
 }
 }
+namespace cosmos {
+// Frozen v0.8.5.35 scalar path, using unchanged audio primitives.
+template<class Analog>
+inline float referencePitchCore36QA(HybridCore& v,const OscParams& o,const SampleData* sample,double noteDelta,double sr,Analog analog,double bpm=120.,float* right=nullptr) noexcept {
+    if(right)*right=0;
+    if(o.level<=0)return 0;
+    int un=std::clamp(o.unison,1,maxUnison);
+    const double base=cachedBase(v,o,noteDelta);
+    const bool usesSource=o.mode==OscMode::sample||o.mode==OscMode::granular;if(usesSource)v.beginSource(sample,o.mode,sr);else{v.sourceInitialized=false;v.fadeRemaining=0;v.dualSource=false;v.previousSource=nullptr;}
+    if(canGroupTable(o)){float x=renderGroupedTable(v,o,base,noteDelta);if(right)*right=x;return x;}
+    if(o.mode==OscMode::granular){
+        float y=0,oldL=0,oldR=0;float x=renderGrains(v.grain,o.grain,sample,base*sr/261.625565,sr,bpm,&y);if(v.dualSource)oldL=renderGrains(v.previousGrain,o.grain,v.previousSource,base*sr/261.625565,sr,bpm,&oldR);
+        if(o.ring){float m=float(std::sin(2*hpi*v.mod[0]));x*=m;y*=m;oldL*=m;oldR*=m;v.mod[0]=wrap(v.mod[0]+std::min(.45,base*double(o.ratio)));}
+        if(o.drive>0){float d=1+12*o.drive;const float norm=v.driveNormalization(o.drive);const bool same=x==y;x=std::tanh(d*x)/norm;y=same?x:std::tanh(d*y)/norm;if(v.dualSource){const bool sameOld=oldL==oldR;oldL=std::tanh(d*oldL)/norm;oldR=sameOld?oldL:std::tanh(d*oldR)/norm;}}
+        float outR=0;float outL=v.finishSource(x*o.level,y*o.level,&outR,oldL*o.level,oldR*o.level);if(right)*right=outR;return outL;
+    }
+    v.syncPhase+=noteDelta;
+    bool reset=v.syncPhase>=1.;if(reset)v.syncPhase-=1.;
+    float sum=0,sumR=0,oldSum=0,oldSumR=0;
+    // Only the sample branch has independent stereo lanes here; granular has its own path.
+    const bool independentStereo=o.mode==OscMode::sample;
+    const float drive=1.f+o.drive*12.f;const float driveNorm=v.driveNormalization(o.drive);
+    const bool needsModulator=o.ring||((o.mode==OscMode::fm||o.mode==OscMode::am)&&o.depth!=0.f);
+    for(int u=0;u<un;++u){
+        double spread=un==1?0.:2.*u/(un-1)-1.;
+        double drift=0;
+        if(o.drift>0){
+            drift=std::sin(2*hpi*v.driftPhase[u])*o.drift;
+            v.driftPhase[u]=wrap(v.driftPhase[u]+(.25+.037*u)/sr);
+        }
+        const double cents=spread*o.detune+drift;
+        const double dt=std::clamp(cents==0.?base:base*std::exp2(cents/1200.),0.,.45);
+        if(o.sync&&reset)v.phase[u]=0;
+        float m=needsModulator?float(std::sin(2*hpi*v.mod[u])):0.f,x=0,y=0;
+        switch(o.mode){
+            case OscMode::wavetable:x=readTable(o,v.phase[u],dt);break;
+            case OscMode::fm:x=float(std::sin(2*hpi*v.phase[u]+double(o.depth)*6.*m));break;
+            case OscMode::am:x=analog(o.wave,v.phase[u],dt)*(1.f-o.depth*.5f+o.depth*.5f*m);break;
+            case OscMode::sample:
+                sampleReadStereo(sample,v.samplePos[u],x,y);
+                if(sample)v.samplePos[u]+=dt*sr/261.625565*sample->rate/sr;
+                break;
+            default:x=analog(o.wave,v.phase[u],dt);break;
+        }
+        float oldL=0,oldR=0;if(o.mode==OscMode::sample&&v.dualSource){sampleReadStereo(v.previousSource,v.previousPos[u],oldL,oldR);v.previousPos[u]+=dt*v.previousSource->rate/261.625565;}
+        if(o.ring){x*=m;if(independentStereo)y*=m;if(v.dualSource){oldL*=m;oldR*=m;}}
+        if(o.drive>0){const bool same=independentStereo&&x==y;x=std::tanh(drive*x)/driveNorm;if(independentStereo)y=same?x:std::tanh(drive*y)/driveNorm;if(v.dualSource){const bool oldSame=oldL==oldR;oldL=std::tanh(drive*oldL)/driveNorm;oldR=oldSame?oldL:std::tanh(drive*oldR)/driveNorm;}}
+        v.phase[u]=wrap(v.phase[u]+dt);
+        v.mod[u]=wrap(v.mod[u]+std::min(.45,dt*double(o.ratio)));
+        sum+=x;if(independentStereo)sumR+=y;if(v.dualSource){oldSum+=oldL;oldSumR+=oldR;}
+    }
+    float l=sum*o.level/float(un),r=independentStereo?sumR*o.level/float(un):l;if(usesSource){float outR=0;l=v.finishSource(l,r,&outR,oldSum*o.level/float(un),oldSumR*o.level/float(un));r=outR;}if(right)*right=r;return l;
+}
+template<class Analog>
+inline float referencePitch36QA(HybridVoice& v,const OscParams& o,const SampleData* sample,double noteDelta,double sr,Analog analog,double bpm=120.,float* right=nullptr) noexcept {
+    if(o.level<=0){if(right)*right=0;return 0;}
+    // No outgoing mode or blend work on a stable mode; still publish its last state.
+    if(v.modeStable(o.mode)){
+        float r=0;const float l=referencePitchCore36QA(v,o,sample,noteDelta,sr,analog,bpm,&r);
+        v.observeMode(o,sample,l,r);if(right)*right=r;return l;
+    }
+    v.beginMode(o,sample,sr);
+    float r=0,oldL=0,oldR=0;
+    float l=referencePitchCore36QA(v,o,sample,noteDelta,sr,analog,bpm,&r);
+    if(v.modeDual){if(v.modeRemaining>1)oldL=referencePitchCore36QA(v.outgoing,v.outgoingParams,v.outgoingSample,noteDelta,sr,analog,bpm,&oldR);}
+    return v.finishMode(l,r,oldL,oldR,right);
+}
+}
 int main(){
+ {
+   auto analog=[](int,double phase,double){return float(std::sin(2*cosmos::hpi*phase));};
+   int cases=0;
+   for(double sr:{44100.,48000.,96000.,192000.}){
+     for(int unison:{1,4,16}){
+       for(bool ring:{false,true}){
+         cosmos::HybridVoice a,b;cosmos::OscParams o;o.level=.73f;o.unison=unison;o.ring=ring;
+         ++cases;
+         for(int i=0;i<16384;++i){
+           const int stage=i/1024;
+           o.mode=stage%3==0?cosmos::OscMode::fm:stage%3==1?cosmos::OscMode::am:cosmos::OscMode::wavetable;
+           o.detune=(stage%4)*19.f;o.tune=float(stage%5-2);o.ratio=1.f+float(stage%4)*.5f;
+           o.depth=(i/97)%2?.6f:0.f;o.drive=(i/193)%2?.3f:0.f;
+           o.drift=stage%5==2?7.f:0.f;o.morph=float(stage%7)/6.f;
+           // Grouped mode is separately verified against freshly computed table plans below.
+           o.experimentalGrouped=false;
+           float ar=0,br=0;
+           const double note=(261.625565+float(stage%3)*17.f)/sr;
+           const float al=cosmos::renderHybrid(a,o,nullptr,note,sr,analog,120.,&ar);
+           const float bl=cosmos::referencePitch36QA(b,o,nullptr,note,sr,analog,120.,&br);
+           check(al==bl&&ar==br&&a.phase==b.phase&&a.mod==b.mod&&a.driftPhase==b.driftPhase&&a.modeRemaining==b.modeRemaining,"static pitch exact hybrid reference");
+           if(i%1024==0){
+             auto copy=a;cosmos::OscParams table=o;table.mode=cosmos::OscMode::wavetable;table.drift=0;
+             const double base=cosmos::cachedBase(copy,table,note);
+             cosmos::prepareStaticPitch(copy,table,base,unison);
+             // Change pitch using scalar cache, then switch to a grouped table without a further pitch change.
+             table.detune+=13.f;cosmos::prepareStaticPitch(copy,table,base,unison);
+             cosmos::prepareTable(copy,table,base);
+             for(int u=0;u<unison;++u){
+               const double spread=unison==1?0.:2.*u/(unison-1)-1.;
+               const double delta=std::clamp(base*std::exp2(spread*table.detune/1200.),0.,.45);
+               const auto plan=cosmos::planTable(table,delta);
+               check(copy.cachedDelta[u]==delta&&copy.cachedModDelta[u]==std::min(.45,delta*double(table.ratio))&&copy.cachedRead[u].read(.371)==plan.read(.371),"static pitch grouped plan invalidation");
+             }
+             check(!copy.tablePlanDirty&&!copy.modPlanDirty,"table cache clean");
+           }
+         }
+       }
+     }
+   }
+   check(cases==24,"static pitch scenario count");
+   std::ofstream report("cosmos-static-pitch-ab.csv");check(bool(report),"static pitch report open");
+   report<<"mode,unison,samples,reference_ms,optimized_ms,core_bytes\n";
+   using Clock=std::chrono::steady_clock;
+   for(auto mode:{cosmos::OscMode::fm,cosmos::OscMode::am}){
+     for(int unison:{1,4,16}){
+       double ms[2]{},checksum[2]{};
+       for(int trial=0;trial<4;++trial){
+         for(int turn=0;turn<2;++turn){
+           const int which=(trial+turn)%2;cosmos::HybridVoice v;cosmos::OscParams o;
+           o.mode=mode;o.level=.73f;o.unison=unison;o.detune=19.f;o.depth=.6f;o.ratio=2.f;
+           const auto begin=Clock::now();
+           for(int i=0;i<65536;++i){
+             float r=0;const float l=which?cosmos::renderHybrid(v,o,nullptr,261.625565/48000.,48000.,analog,120.,&r):cosmos::referencePitch36QA(v,o,nullptr,261.625565/48000.,48000.,analog,120.,&r);
+             checksum[which]+=double(l)*l+double(r)*r;
+           }
+           ms[which]+=std::chrono::duration<double,std::milli>(Clock::now()-begin).count();
+         }
+       }
+       check(checksum[0]==checksum[1]&&checksum[0]>0,"static pitch A/B checksum");
+       report<<int(mode)<<","<<unison<<",262144,"<<ms[0]<<","<<ms[1]<<","<<sizeof(cosmos::HybridCore)<<"\n";
+     }
+   }
+   report.flush();check(bool(report),"static pitch report written");
+ }
+
  {
    std::ofstream report("cosmos-grain-interpolation-ab.csv");
    check(bool(report),"interpolation A/B report open");

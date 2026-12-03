@@ -200,6 +200,7 @@ struct HybridCore {
     std::array<TableReadPlan,maxUnison> cachedRead{};
     float cacheMorph=-1,cacheRatio=-1;int cacheSource=-1;
     const HDTable* cacheTable=nullptr;
+    bool tablePlanDirty=true,modPlanDirty=true;
     double cachedNoteDelta=-1;float cachedTune=0;double cachedBaseFrequency=0;
     float cachedDrive=-1.f,cachedDriveNorm=1.f;
     float driveNormalization(float amount)noexcept{
@@ -279,23 +280,27 @@ inline double cachedBase(HybridCore& v,const OscParams& o,double noteDelta)noexc
     }
     return v.cachedBaseFrequency;
 }
+inline void prepareStaticPitch(HybridCore& v,const OscParams& o,double base,int un)noexcept{
+    if(v.cacheBase==base&&v.cacheDetune==o.detune&&v.cacheUnison==un)return;
+    for(int u=0;u<un;++u){
+        double spread=un==1?0.:2.*u/(un-1)-1.;
+        const double cents=spread*o.detune;
+        v.cachedDelta[u]=std::clamp(cents==0.?base:base*std::exp2(cents/1200.),0.,.45);
+    }
+    v.cacheBase=base;v.cacheDetune=o.detune;v.cacheUnison=un;
+    // Scalar FM/AM may update the shared pitch cache before a table renderer runs.
+    v.tablePlanDirty=true;v.modPlanDirty=true;
+}
 inline int prepareTable(HybridCore& v,const OscParams& o,double base) noexcept{
     int un=std::clamp(o.unison,1,maxUnison);
-    bool pitch=v.cacheBase!=base||v.cacheDetune!=o.detune||v.cacheUnison!=un;
-    if(pitch){
-      for(int u=0;u<un;++u){
-        double spread=un==1?0.:2.*u/(un-1)-1.;
-        v.cachedDelta[u]=std::clamp(base*std::exp2(spread*o.detune/1200.),0.,.45);
-      }
-      v.cacheBase=base;v.cacheDetune=o.detune;v.cacheUnison=un;
-    }
-    if(pitch||v.cacheMorph!=o.morph||v.cacheSource!=o.tableSource||v.cacheTable!=o.userTable){
+    prepareStaticPitch(v,o,base,un);
+    if(v.tablePlanDirty||v.cacheMorph!=o.morph||v.cacheSource!=o.tableSource||v.cacheTable!=o.userTable){
       for(int u=0;u<un;++u)v.cachedRead[u]=planTable(o,v.cachedDelta[u]);
-      v.cacheMorph=o.morph;v.cacheSource=o.tableSource;v.cacheTable=o.userTable;
+      v.cacheMorph=o.morph;v.cacheSource=o.tableSource;v.cacheTable=o.userTable;v.tablePlanDirty=false;
     }
-    if(pitch||v.cacheRatio!=o.ratio){
+    if(v.modPlanDirty||v.cacheRatio!=o.ratio){
       for(int u=0;u<un;++u)v.cachedModDelta[u]=std::min(.45,v.cachedDelta[u]*double(o.ratio));
-      v.cacheRatio=o.ratio;
+      v.cacheRatio=o.ratio;v.modPlanDirty=false;
     }
     return un;
 }
@@ -364,6 +369,8 @@ inline float renderHybridCore(HybridCore& v,const OscParams& o,const SampleData*
     const bool independentStereo=o.mode==OscMode::sample;
     const float drive=1.f+o.drive*12.f;const float driveNorm=v.driveNormalization(o.drive);
     const bool needsModulator=o.ring||((o.mode==OscMode::fm||o.mode==OscMode::am)&&o.depth!=0.f);
+    const bool staticPitch=(o.mode==OscMode::fm||o.mode==OscMode::am)&&o.drift==0.f&&un>1&&o.detune!=0.f;
+    if(staticPitch)prepareStaticPitch(v,o,base,un);
     for(int u=0;u<un;++u){
         double spread=un==1?0.:2.*u/(un-1)-1.;
         double drift=0;
@@ -372,7 +379,7 @@ inline float renderHybridCore(HybridCore& v,const OscParams& o,const SampleData*
             v.driftPhase[u]=wrap(v.driftPhase[u]+(.25+.037*u)/sr);
         }
         const double cents=spread*o.detune+drift;
-        const double dt=std::clamp(cents==0.?base:base*std::exp2(cents/1200.),0.,.45);
+        const double dt=staticPitch?v.cachedDelta[u]:std::clamp(cents==0.?base:base*std::exp2(cents/1200.),0.,.45);
         if(o.sync&&reset)v.phase[u]=0;
         float m=needsModulator?float(std::sin(2*hpi*v.mod[u])):0.f,x=0,y=0;
         switch(o.mode){
