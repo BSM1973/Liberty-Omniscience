@@ -15,7 +15,7 @@
 #include <condition_variable>
 #include <functional>
 #include <chrono>
-#include "SampleReclaimGate.h"
+#include "SampleAuditEpoch.h"
 #endif
 #if defined(COSMOS_PRESET_QA) && JUCE_MAC
 #include <mach/mach.h>
@@ -565,20 +565,33 @@ public:
   std::atomic<const cosmos::SampleData*> sampleAuditRequest{nullptr};std::atomic<int> sampleAuditResult{0};
   std::atomic<std::uint64_t> samplePublicationGeneration{0},sampleAuditGeneration{0};
   void publishSample(std::atomic<const cosmos::SampleData*>& slot,const cosmos::SampleData* ptr)noexcept{if(slot.load(std::memory_order_relaxed)==ptr)return;samplePublicationGeneration.fetch_add(1,std::memory_order_acq_rel);slot.store(ptr,std::memory_order_release);samplePublicationGeneration.fetch_add(1,std::memory_order_release);}
-  bool sampleAuditEligibleLocked()const noexcept{auto* ptr=sampleAuditRequest.load(std::memory_order_acquire);auto generation=samplePublicationGeneration.load(std::memory_order_acquire);return ptr&&sampleAuditResult.load(std::memory_order_acquire)==2&&generation==sampleAuditGeneration.load(std::memory_order_acquire)&&!(generation&1u)&&!samplePublished(ptr);}
+  bool sampleAuditEligibleLocked()const noexcept{
+    auto* ptr=sampleAuditRequest.load(std::memory_order_acquire);
+    const auto generation=samplePublicationGeneration.load(std::memory_order_acquire);
+    if(!ptr||sampleAuditResult.load(std::memory_order_acquire)!=2||generation!=sampleAuditGeneration.load(std::memory_order_acquire)||(generation&1u)||samplePublished(ptr))return false;
+#if defined(COSMOS_PRESET_QA)
+    return sampleAuditEpochForQA.hasCompleted(sampleAuditBoundaryForQA.load(std::memory_order_relaxed));
+#else
+    return true;
+#endif
+  }
   bool sampleAuditEligible()const{std::lock_guard<std::mutex> lock(sampleMutex);return sampleAuditEligibleLocked();}
 #if defined(COSMOS_PRESET_QA)
   // Offline-only injection point for a deterministic publication during the audit scan.
   std::function<void()> sampleAuditAfterScanForQA;
-  cosmos::SampleReclaimGate sampleReclaimGateForQA;
+  cosmos::SampleAuditEpoch sampleAuditEpochForQA;
+  std::atomic<std::uint64_t> sampleAuditBoundaryForQA{0};
+  std::function<void()> sampleAuditAfterAckForQA,sampleSnapshotForQA;
   // Experimental only: caller owns the offline QA render sequence; no concurrent callback or editor.
-  size_t reclaimAuditedSampleForQA(){auto lease=sampleReclaimGateForQA.tryReclaim();if(!lease.owns_lock())return 0;std::lock_guard<std::mutex> lock(sampleMutex);if(!sampleAuditEligibleLocked())return 0;auto* ptr=sampleAuditRequest.load(std::memory_order_acquire);for(size_t i=0;i<retainedSamples.size();++i)if(retainedSamples[i].get()==ptr){auto bytes=(ptr->mono.size()+ptr->right.size())*sizeof(float);sampleAuditRequest.store(nullptr,std::memory_order_release);sampleAuditResult.store(0,std::memory_order_release);retainedSamples.erase(retainedSamples.begin()+i);retainedSamplePaths.erase(retainedSamplePaths.begin()+i);retainedSampleSizes.erase(retainedSampleSizes.begin()+i);retainedSampleTimes.erase(retainedSampleTimes.begin()+i);retainedBytes-=bytes;return bytes;}return 0;}
+  size_t reclaimAuditedSampleForQA(){std::lock_guard<std::mutex> lock(sampleMutex);if(!sampleAuditEligibleLocked())return 0;auto* ptr=sampleAuditRequest.load(std::memory_order_acquire);for(size_t i=0;i<retainedSamples.size();++i)if(retainedSamples[i].get()==ptr){auto bytes=(ptr->mono.size()+ptr->right.size())*sizeof(float);sampleAuditRequest.store(nullptr,std::memory_order_release);sampleAuditResult.store(0,std::memory_order_release);retainedSamples.erase(retainedSamples.begin()+i);retainedSamplePaths.erase(retainedSamplePaths.begin()+i);retainedSampleSizes.erase(retainedSampleSizes.begin()+i);retainedSampleTimes.erase(retainedSampleTimes.begin()+i);retainedBytes-=bytes;return bytes;}return 0;}
 #endif
   bool samplePublished(const cosmos::SampleData* ptr)const noexcept{for(const auto& s:samples)if(s.load(std::memory_order_acquire)==ptr)return true;for(int j=1;j<8;++j)for(const auto& s:multi[j].sample)if(s.load(std::memory_order_acquire)==ptr)return true;return false;}
   void requestSampleAudit(){std::lock_guard<std::mutex> lock(sampleMutex);if(sampleAuditRequest.load(std::memory_order_acquire))return;for(const auto& s:retainedSamples)if(!samplePublished(s.get())){sampleAuditGeneration.store(samplePublicationGeneration.load(std::memory_order_acquire),std::memory_order_relaxed);sampleAuditResult.store(0,std::memory_order_relaxed);sampleAuditRequest.store(s.get(),std::memory_order_release);break;}}
   void finishSampleAudit(){
+    // Observe the result first: a completed request may be cleared by a QA worker.
+    if(sampleAuditResult.load(std::memory_order_acquire)!=0)return;
     auto* candidate=sampleAuditRequest.load(std::memory_order_acquire);
-    if(!candidate||sampleAuditResult.load(std::memory_order_relaxed)!=0)return;
+    if(!candidate)return;
     const auto requested=sampleAuditGeneration.load(std::memory_order_relaxed);
     const auto before=samplePublicationGeneration.load(std::memory_order_acquire);
     if(before!=requested||(before&1u)){sampleAuditResult.store(3,std::memory_order_release);return;}
@@ -589,7 +602,14 @@ public:
     if(sampleAuditAfterScanForQA)sampleAuditAfterScanForQA();
 #endif
     const auto after=samplePublicationGeneration.load(std::memory_order_acquire);
-    sampleAuditResult.store(after!=before||(after&1u)||published?3:used?1:2,std::memory_order_release);
+    const int result=after!=before||(after&1u)||published?3:used?1:2;
+#if defined(COSMOS_PRESET_QA)
+    if(result==2)sampleAuditBoundaryForQA.store(sampleAuditEpochForQA.acknowledgementBoundary(),std::memory_order_relaxed);
+#endif
+    sampleAuditResult.store(result,std::memory_order_release);
+#if defined(COSMOS_PRESET_QA)
+    if(sampleAuditAfterAckForQA)sampleAuditAfterAckForQA();
+#endif
   }
   // Only called at host releaseResources, after all voice engines have reset and callbacks have stopped.
   size_t reclaimSamplesAtQuiescence(){std::lock_guard<std::mutex> lock(sampleMutex);sampleAuditRequest.store(nullptr,std::memory_order_release);sampleAuditResult.store(0,std::memory_order_release);size_t freed=0;for(size_t i=retainedSamples.size();i>0;){--i;auto* ptr=retainedSamples[i].get();bool used=false;for(auto& s:samples)used|=s.load(std::memory_order_acquire)==ptr;for(int j=1;j<8;++j)for(auto& s:multi[j].sample)used|=s.load(std::memory_order_acquire)==ptr;if(used)continue;freed+=(ptr->mono.size()+ptr->right.size())*sizeof(float);retainedSamples.erase(retainedSamples.begin()+i);retainedSamplePaths.erase(retainedSamplePaths.begin()+i);retainedSampleSizes.erase(retainedSampleSizes.begin()+i);retainedSampleTimes.erase(retainedSampleTimes.begin()+i);}retainedBytes-=freed;return freed;}
@@ -706,11 +726,15 @@ public:
   int consumeLearn(){int learned=learnResult.exchange(-1);if(learned>=64*128&&learned<66*128){if(auto* par=state.getParameter(nexusKeys[12+learned/128-64])){par->beginChangeGesture();par->setValueNotifyingHost(par->convertTo0to1(float(learned%128)));par->endChangeGesture();}return learned;}if(learned>=0)if(auto* par=state.getParameter(mid(learned/128,"source"))){par->beginChangeGesture();par->setValueNotifyingHost(par->convertTo0to1(float(27+learned%128)));par->endChangeGesture();if(auto* enabled=state.getParameter(mid(learned/128,"enabled"))){enabled->beginChangeGesture();enabled->setValueNotifyingHost(1.f);enabled->endChangeGesture();}}return learned;}
   void processBlock(juce::AudioBuffer<float>& b,juce::MidiBuffer& midi)override{
 #if defined(COSMOS_PRESET_QA)
-    // Offline lifetime experiment: guard the entire callback, including patch snapshots.
-    auto sampleLeaseForQA=sampleReclaimGateForQA.enterCallback();
+    // Nonblocking offline epoch: publish completion only after all callback locals die.
+    auto sampleScopeForQA=sampleAuditEpochForQA.enterCallback();
 #endif
     juce::ScopedNoDenormals nd;b.clear();if(b.getNumChannels()<2)return;
-    auto p=patch();bool hostPlaying=false;const bool multiMode=multiOn.load();const int mainChannel=multi[0].channel.load()-1;
+    auto p=patch();
+#if defined(COSMOS_PRESET_QA)
+    if(sampleSnapshotForQA)sampleSnapshotForQA();
+#endif
+    bool hostPlaying=false;const bool multiMode=multiOn.load();const int mainChannel=multi[0].channel.load()-1;
     if(auto* ph=getPlayHead())if(auto position=ph->getPosition()){hostPlaying=position->getIsPlaying();if(auto bpm=position->getBpm())p.bpm=*bpm;if(auto ppq=position->getPpqPosition()){p.ppq=*ppq;p.transportValid=position->getIsPlaying()&&std::isfinite(*ppq);}}
     const double multiPPQ=p.ppq;studioTempo.store(float(p.bpm),std::memory_order_relaxed);for(auto& rack:p.fx)for(auto& f:rack.slots)f.bpm=p.bpm;
     processMotion(p,b.getNumSamples());
@@ -1757,9 +1781,9 @@ bool cosmosTestMultiImports(juce::AudioProcessor& p,const juce::File& wav,const 
     x.releaseResources();
   }
   ok&=juce::File::getCurrentWorkingDirectory().getChildFile("cosmos-multi-concurrent-publication.csv").replaceWithText(concurrentCsv);
-  // Deferred reclamation experiment: two threads, actual sample deletion, but never inside
-  // an active callback. Lifecycle calls and preset replacement are forbidden until join.
-  juce::String reclaimCsv="frames,cycles,blocked_in_callback,reclaimed_after_callback,reimported,bytes_reclaimed,post_callbacks,finite,all_buses_energy,cache_stable\n";
+  // Epoch reclamation experiment: actual deletion in a later callback, after the
+  // audited callback has exited. No lifecycle/preset replacement or untracked readers.
+  juce::String reclaimCsv="frames,cycles,blocked_after_ack_before_exit,reclaimed_during_next_callback,reimported,bytes_reclaimed,post_callbacks,finite,all_buses_energy,cache_stable\n";
   constexpr int reclaimCycles=32,postBlocks=8;
   for(int frames:{32,64}){
     x.prepareToPlay(48000,frames);x.multiOn.store(true);
@@ -1780,37 +1804,42 @@ bool cosmosTestMultiImports(juce::AudioProcessor& p,const juce::File& wav,const 
       x.requestSampleAudit();
       ok&=x.sampleAuditRequest.load()!=nullptr&&x.sampleAuditResult.load()==0;
       std::mutex gateMutex;std::condition_variable cv;
-      bool scanReached=false,attempted=false,afterCallback=false,abort=false,hookOK=false;
+      bool ackReached=false,attempted=false,nextEntered=false,workerDone=false,abort=false,hookOK=false,nextOK=false;
       size_t prematureBytes=0,freedBytes=0;
       std::thread worker([&]{
         std::unique_lock<std::mutex> lock(gateMutex);
-        if(!cv.wait_for(lock,std::chrono::seconds(5),[&]{return scanReached||abort;})||abort)return;
+        if(!cv.wait_for(lock,std::chrono::seconds(5),[&]{return ackReached||abort;})||abort)return;
         lock.unlock();prematureBytes=x.reclaimAuditedSampleForQA();
         lock.lock();attempted=true;cv.notify_all();
-        if(!cv.wait_for(lock,std::chrono::seconds(5),[&]{return afterCallback||abort;})||abort)return;
-        lock.unlock();
-        const auto limit=std::chrono::steady_clock::now()+std::chrono::seconds(5);
-        do{freedBytes=x.reclaimAuditedSampleForQA();if(freedBytes)break;std::this_thread::yield();}while(std::chrono::steady_clock::now()<limit);
+        if(!cv.wait_for(lock,std::chrono::seconds(5),[&]{return nextEntered||abort;})||abort)return;
+        lock.unlock();freedBytes=x.reclaimAuditedSampleForQA();
+        lock.lock();workerDone=true;cv.notify_all();
       });
-      x.sampleAuditAfterScanForQA=[&]{
-        std::unique_lock<std::mutex> lock(gateMutex);scanReached=true;cv.notify_all();
+      x.sampleAuditAfterAckForQA=[&]{
+        std::unique_lock<std::mutex> lock(gateMutex);ackReached=true;cv.notify_all();
         hookOK=cv.wait_for(lock,std::chrono::seconds(5),[&]{return attempted;});
       };
       audio.clear();midi.clear();
       if(cycle==0)for(int j=0;j<8;++j)midi.addEvent(juce::MidiMessage::noteOn(j+1,60+j,.65f),1);
-      x.processBlock(audio,midi);x.sampleAuditAfterScanForQA={};
+      x.processBlock(audio,midi);x.sampleAuditAfterAckForQA={};
       const bool eligible=x.sampleAuditEligible();
-      {std::lock_guard<std::mutex> lock(gateMutex);afterCallback=true;abort=!hookOK||!eligible;cv.notify_all();}
-      // The worker races the next callbacks for the offline gate. It may delete only
-      // between callbacks; the next patch snapshot is built after the lease is obtained.
+      {std::lock_guard<std::mutex> lock(gateMutex);abort=!hookOK||!eligible;cv.notify_all();}
+      // Force actual deletion in the next callback after its main patch snapshot.
+      // Test waits are QA injection only; the epoch itself never waits.
+      x.sampleSnapshotForQA=[&]{
+        std::unique_lock<std::mutex> lock(gateMutex);nextEntered=true;cv.notify_all();
+        if(!abort)nextOK=cv.wait_for(lock,std::chrono::seconds(5),[&]{return workerDone;});
+      };
       for(int block=0;block<postBlocks;++block){
         audio.clear();midi.clear();x.processBlock(audio,midi);
+        if(block==0)x.sampleSnapshotForQA={};
         for(int ch=0;ch<16;++ch)for(int i=0;i<frames;++i){const float f=audio.getSample(ch,i);finite&=std::isfinite(f);energies[ch/2]+=double(f)*f;}
       }
+      {std::lock_guard<std::mutex> lock(gateMutex);abort=true;cv.notify_all();}
       worker.join();
-      blocked+=hookOK&&prematureBytes==0;reclaimed+=freedBytes==sampleBytes&&sampleBytes>0;totalFreed+=freedBytes;
+      blocked+=hookOK&&prematureBytes==0;reclaimed+=nextOK&&freedBytes==sampleBytes&&sampleBytes>0;totalFreed+=freedBytes;
       stable&=x.retainedBytes+sampleBytes==warmBytes&&x.retainedSamples.size()+1==warmEntries;
-      ok&=eligible&&hookOK&&prematureBytes==0&&freedBytes==sampleBytes&&sampleBytes>0;
+      ok&=eligible&&hookOK&&nextOK&&prematureBytes==0&&freedBytes==sampleBytes&&sampleBytes>0;
       if(freedBytes!=sampleBytes||!sampleBytes)break;
       // Reimport from disk, then unpublish without rendering this new object.
       const bool loaded=x.loadMultiSample(7,3,aiff).isEmpty()&&x.loadMultiSample(7,3,wav).isEmpty();

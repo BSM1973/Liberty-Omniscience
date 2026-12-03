@@ -42,11 +42,15 @@ jobs:
           clang++ -std=c++20 -O1 -g -fsanitize=address -fno-omit-frame-pointer -pthread -ISource tests/CosmosReclaimGateQA.cpp -o build/CosmosReclaimGateASan
           set -o pipefail
           ASAN_OPTIONS=halt_on_error=1:abort_on_error=1 ./build/CosmosReclaimGateASan | tee build/cosmos-reclaim-asan.txt
+          clang++ -std=c++20 -O1 -g -fsanitize=address -fno-omit-frame-pointer -pthread -ISource tests/CosmosAuditEpochQA.cpp -o build/CosmosAuditEpochASan
+          ASAN_OPTIONS=halt_on_error=1:abort_on_error=1 ./build/CosmosAuditEpochASan | tee build/cosmos-epoch-asan.txt
       - uses: actions/upload-artifact@v4
         if: runner.os == 'macOS'
         with:
           name: Cosmos-reclaim-ASan-macOS
-          path: build/cosmos-reclaim-asan.txt
+          path: |
+            build/cosmos-reclaim-asan.txt
+            build/cosmos-epoch-asan.txt
           if-no-files-found: error
       - name: Export granular A/B timing reports
         shell: bash
@@ -237,12 +241,12 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: runner.os == 'macOS'
         with:
-          name: Omniscience-v0.8.5.39-macOS-ARM64
+          name: Omniscience-v0.8.5.40-macOS-ARM64
           path: Omniscience-macOS-ARM64.zip
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Windows'
         with:
-          name: Omniscience-v0.8.5.39-Windows-x64
+          name: Omniscience-v0.8.5.40-Windows-x64
           path: Omniscience-Windows-x64.zip
           if-no-files-found: error
