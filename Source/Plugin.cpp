@@ -1589,6 +1589,54 @@ bool cosmosTestMultiImports(juce::AudioProcessor& p,const juce::File& wav,const 
   }
   ok&=juce::File::getCurrentWorkingDirectory().getChildFile("cosmos-multi-buffer-matrix.csv").replaceWithText(bufferCsv);
   ok&=juce::File::getCurrentWorkingDirectory().getChildFile("cosmos-multi-buffer-detail.csv").replaceWithText(detailCsv);
+  // Additional time-aligned offline endurance, same edit/note schedule at both sizes.
+  // Cache is warmed before measuring. No concurrent deletion is attempted.
+  juce::String enduranceCsv="frames,sample_rate,blocks,rendered_seconds,edits,mean_budget_pct,p95_budget_pct,p99_budget_pct,peak_budget_pct,deadline_misses,rss_start,rss_peak_sampled,rss_end,cache_bytes_start,cache_bytes_end,cache_entries_start,cache_entries_end,finite,all_buses_energy,cache_stable\n";
+  constexpr int enduranceSamples=48000*12,editPeriod=1024,notePeriod=8192;
+  for(int frames:{32,64}){
+    x.prepareToPlay(48000,frames);x.multiOn.store(true);
+    for(int j=0;j<8;++j)for(int k=0;k<4;++k){
+      ok=x.loadMultiSample(j,k,aiff).isEmpty()&&ok;
+      ok=x.loadMultiSample(j,k,wav).isEmpty()&&ok;
+      for(int o=0;o<5;++o)x.writeMultiOsc(j,k,o,0,5);
+    }
+    const auto cacheStart=x.retainedBytes,entriesStart=x.retainedSamples.size();
+    const auto rssStart=x.multiResidentBytes();auto rssPeak=rssStart;
+    const int blocks=enduranceSamples/frames;
+    std::vector<double> timings(static_cast<std::size_t>(blocks),0.);
+    juce::AudioBuffer<float> b(16,frames);juce::MidiBuffer m;m.ensureSize(4096);
+    std::array<double,8> energies{};std::array<int,6> modeVisits{};
+    bool finite=true,cacheStable=true;int mode=5,edits=0,misses=0;double total=0,peak=0;
+    for(int block=0;block<blocks;++block){
+      const int offset=block*frames;b.clear();m.clear();
+      if(offset%notePeriod==0)for(int j=0;j<8;++j){
+        m.addEvent(juce::MidiMessage::allSoundOff(j+1),0);
+        m.addEvent(juce::MidiMessage::noteOn(j+1,60+j,.65f),1);
+      }
+      if(offset%editPeriod==0){
+        mode=(offset/editPeriod)%6;++edits;
+        for(int j=0;j<8;++j)for(int k=0;k<4;++k){
+          ok=x.loadMultiSample(j,k,edits%2?wav:aiff).isEmpty()&&ok;
+          for(int o=0;o<5;++o)x.writeMultiOsc(j,k,o,0,float(mode));
+        }
+      }
+      ++modeVisits[mode];
+      const auto begin=juce::Time::getMillisecondCounterHiRes();x.processBlock(b,m);
+      double budget=(juce::Time::getMillisecondCounterHiRes()-begin)*48000./(10.*frames);
+      if(!std::isfinite(budget)||budget<0){finite=false;budget=0;}
+      timings[static_cast<std::size_t>(block)]=budget;total+=budget;peak=std::max(peak,budget);misses+=budget>100.;
+      for(int ch=0;ch<16;++ch)for(int i=0;i<frames;++i){const float f=b.getSample(ch,i);finite&=std::isfinite(f);energies[ch/2]+=double(f)*f;}
+      cacheStable&=x.retainedBytes==cacheStart&&x.retainedSamples.size()==entriesStart;
+      if(offset%notePeriod==0)rssPeak=std::max(rssPeak,x.multiResidentBytes());
+    }
+    const auto rssEnd=x.multiResidentBytes();rssPeak=std::max(rssPeak,rssEnd);
+    std::sort(timings.begin(),timings.end());
+    const bool audible=std::all_of(energies.begin(),energies.end(),[](double e){return std::isfinite(e)&&e>1.e-8;});
+    ok&=finite&&audible&&cacheStable&&edits==(enduranceSamples+editPeriod-1)/editPeriod&&std::all_of(modeVisits.begin(),modeVisits.end(),[](int count){return count>0;});
+    const auto row=juce::String(frames)+",48000,"+juce::String(blocks)+",12,"+juce::String(edits)+","+juce::String(total/blocks,6)+","+juce::String(timings[(95*blocks+99)/100-1],6)+","+juce::String(timings[(99*blocks+99)/100-1],6)+","+juce::String(peak,6)+","+juce::String(misses)+","+juce::String(juce::int64(rssStart))+","+juce::String(juce::int64(rssPeak))+","+juce::String(juce::int64(rssEnd))+","+juce::String(juce::int64(cacheStart))+","+juce::String(juce::int64(x.retainedBytes))+","+juce::String(juce::int64(entriesStart))+","+juce::String(juce::int64(x.retainedSamples.size()))+","+juce::String(int(finite))+","+juce::String(int(audible))+","+juce::String(int(cacheStable));
+    enduranceCsv+=row+"\n";juce::Logger::writeToLog("MULTI SHORT BUFFER ENDURANCE,"+row);x.releaseResources();
+  }
+  ok&=juce::File::getCurrentWorkingDirectory().getChildFile("cosmos-multi-short-buffer-endurance.csv").replaceWithText(enduranceCsv);
   return ok;
 }
 bool cosmosTestMemorySaturation(juce::AudioProcessor& p,const juce::File& dir){

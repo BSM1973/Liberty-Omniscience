@@ -66,6 +66,7 @@ jobs:
             cosmos-multi-parallel.csv
             cosmos-multi-buffer-matrix.csv
             cosmos-multi-buffer-detail.csv
+            cosmos-multi-short-buffer-endurance.csv
             cosmos-preset-audio/
             cosmos-ui-qa/
           if-no-files-found: warn
@@ -212,12 +213,12 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: runner.os == 'macOS'
         with:
-          name: Omniscience-v0.8.5.34-macOS-ARM64
+          name: Omniscience-v0.8.5.35-macOS-ARM64
           path: Omniscience-macOS-ARM64.zip
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Windows'
         with:
-          name: Omniscience-v0.8.5.34-Windows-x64
+          name: Omniscience-v0.8.5.35-Windows-x64
           path: Omniscience-Windows-x64.zip
           if-no-files-found: error

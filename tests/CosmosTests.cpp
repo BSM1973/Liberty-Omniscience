@@ -292,7 +292,7 @@ int main(){
    // Same process, alternating reference/optimized order; timings are informational.
    cosmos::prepareExactGrainWindows();
    using Clock=std::chrono::steady_clock;
-   std::ofstream activeReport("cosmos-active-grain-ab.csv");check(bool(activeReport),"active grain A/B report open");activeReport<<"density,samples,reference_ms,optimized_ms,voice_bytes\n";
+   std::ofstream activeReport("cosmos-active-grain-ab.csv");check(bool(activeReport),"active grain A/B report open");activeReport<<"density,samples,reference_ms,optimized_ms,voice_bytes\n"; // Isolated v0.8.5.32 linear vs v0.8.5.33 masked traversal.
    for(float density:{1.f,20.f,80.f}){
      double ms[2]{},checksum[2]{};
      for(int trial=0;trial<4;++trial){
@@ -301,7 +301,7 @@ int main(){
          cosmos::GrainParams p;p.size=100.f;p.density=density;p.sync=true;
          const auto begin=Clock::now();
          for(int i=0;i<65536;++i){
-           float r=0;const float l=mode?cosmos::renderGrains(v,p,&s,1.3,48000.,300.,&r):cosmos::referenceActiveGrains33QA(v,p,&s,1.3,48000.,300.,&r);
+           float r=0;const float l=mode?cosmos::referenceInterpolation34QA(v,p,&s,1.3,48000.,300.,&r):cosmos::referenceActiveGrains33QA(v,p,&s,1.3,48000.,300.,&r);
            checksum[mode]+=double(l)*l+double(r)*r;
          }
          ms[mode]+=std::chrono::duration<double,std::milli>(Clock::now()-begin).count();
