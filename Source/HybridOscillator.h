@@ -227,27 +227,37 @@ struct HybridVoice:HybridCore {
     bool modeSeen=false,modeDual=false;OscMode activeMode=OscMode::analog;
     float modeLastL=0,modeLastR=0,modeStartL=0,modeStartR=0;int modeRemaining=0,modeLength=0;
     bool modeStable(OscMode mode)const noexcept{return !modeSeen||(activeMode==mode&&modeRemaining==0);}
+    static bool modeUsesSample(OscMode mode)noexcept{return mode==OscMode::sample||mode==OscMode::granular;}
+    void discardCurrentSourceHistory()noexcept{sourceInitialized=false;sourceSeen=nullptr;dualSource=false;previousSource=nullptr;fadeRemaining=0;}
+    void discardOutgoingSourceHistory()noexcept{outgoingSample=nullptr;outgoing.sourceInitialized=false;outgoing.sourceSeen=nullptr;outgoing.previousSource=nullptr;outgoing.dualSource=false;outgoing.fadeRemaining=0;}
+    // Conservative pointer inventory: no dereference, includes copied outgoing core histories.
+    unsigned sampleReferenceMask(const SampleData* p)const noexcept{
+        if(!p)return 0;
+        return (sourceSeen==p?1u:0u)|(previousSource==p?2u:0u)|(lastSample==p?4u:0u)|(outgoingSample==p?8u:0u)|(outgoing.sourceSeen==p?16u:0u)|(outgoing.previousSource==p?32u:0u);
+    }
     void beginMode(const OscParams& params,const SampleData* sample,double sr)noexcept{
         auto mode=params.mode;
         if(modeSeen&&mode!=activeMode){
             modeDual=modeRemaining==0;
             if(modeDual){outgoing=static_cast<const HybridCore&>(*this);outgoingParams=lastParams;outgoingSample=lastSample;}
-            else outgoingSample=nullptr;
+            else discardOutgoingSourceHistory();
             modeStartL=modeLastL;modeStartR=modeLastR;modeLength=std::max(2,int(sr*.005));modeRemaining=modeLength;
-            sourceInitialized=false;dualSource=false;previousSource=nullptr;fadeRemaining=0;
+            discardCurrentSourceHistory();
             if(mode==OscMode::sample)samplePos={};if(mode==OscMode::granular)grain=GrainVoice{};
         }
-        activeMode=mode;modeSeen=true;lastParams=params;lastSample=sample;
+        activeMode=mode;modeSeen=true;lastParams=params;lastSample=modeUsesSample(mode)?sample:nullptr;
+        if(!modeUsesSample(mode))discardCurrentSourceHistory();
     }
     void observeMode(const OscParams& params,const SampleData* sample,float l,float r)noexcept{
-        activeMode=params.mode;modeSeen=true;lastParams=params;lastSample=sample;modeLastL=l;modeLastR=r;
+        activeMode=params.mode;modeSeen=true;lastParams=params;lastSample=modeUsesSample(params.mode)?sample:nullptr;modeLastL=l;modeLastR=r;
+        if(!modeUsesSample(params.mode))discardCurrentSourceHistory();
     }
     float finishMode(float l,float r,float oldL,float oldR,float* right)noexcept{
         if(modeRemaining>0){float t=1.f-float(modeRemaining-1)/float(modeLength-1);
             // The first sample remains exactly continuous, then the live outgoing engine takes over.
             if(modeDual&&modeRemaining!=modeLength){l=std::lerp(oldL,l,t);r=std::lerp(oldR,r,t);}
             else{l=std::lerp(modeStartL,l,t);r=std::lerp(modeStartR,r,t);}
-            if(--modeRemaining==0){modeDual=false;outgoingSample=nullptr;outgoing.sourceSeen=nullptr;outgoing.previousSource=nullptr;outgoing.dualSource=false;outgoing.fadeRemaining=0;}
+            if(--modeRemaining==0){modeDual=false;discardOutgoingSourceHistory();}
         }
         modeLastL=l;modeLastR=r;if(right)*right=r;return l;
     }

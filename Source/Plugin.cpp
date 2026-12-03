@@ -570,7 +570,18 @@ public:
 #endif
   bool samplePublished(const cosmos::SampleData* ptr)const noexcept{for(const auto& s:samples)if(s.load(std::memory_order_acquire)==ptr)return true;for(int j=1;j<8;++j)for(const auto& s:multi[j].sample)if(s.load(std::memory_order_acquire)==ptr)return true;return false;}
   void requestSampleAudit(){std::lock_guard<std::mutex> lock(sampleMutex);if(sampleAuditRequest.load(std::memory_order_acquire))return;for(const auto& s:retainedSamples)if(!samplePublished(s.get())){sampleAuditGeneration.store(samplePublicationGeneration.load(std::memory_order_acquire),std::memory_order_relaxed);sampleAuditResult.store(0,std::memory_order_relaxed);sampleAuditRequest.store(s.get(),std::memory_order_release);break;}}
-  void finishSampleAudit(){auto* candidate=sampleAuditRequest.load(std::memory_order_acquire);if(!candidate||sampleAuditResult.load(std::memory_order_relaxed)!=0)return;bool used=engine.referencesSample(candidate);for(int j=1;j<8;++j)if(auto* v=multi[j].voice.get())used|=v->synth.referencesSample(candidate);auto generation=samplePublicationGeneration.load(std::memory_order_acquire);sampleAuditResult.store(generation!=sampleAuditGeneration.load(std::memory_order_relaxed)||(generation&1u)?3:used?1:2,std::memory_order_release);}
+  void finishSampleAudit(){
+    auto* candidate=sampleAuditRequest.load(std::memory_order_acquire);
+    if(!candidate||sampleAuditResult.load(std::memory_order_relaxed)!=0)return;
+    const auto requested=sampleAuditGeneration.load(std::memory_order_relaxed);
+    const auto before=samplePublicationGeneration.load(std::memory_order_acquire);
+    if(before!=requested||(before&1u)){sampleAuditResult.store(3,std::memory_order_release);return;}
+    bool used=engine.referencesSample(candidate);
+    for(int j=1;j<8;++j)if(auto* v=multi[j].voice.get())used|=v->synth.referencesSample(candidate);
+    const bool published=samplePublished(candidate);
+    const auto after=samplePublicationGeneration.load(std::memory_order_acquire);
+    sampleAuditResult.store(after!=before||(after&1u)||published?3:used?1:2,std::memory_order_release);
+  }
   // Only called at host releaseResources, after all voice engines have reset and callbacks have stopped.
   size_t reclaimSamplesAtQuiescence(){std::lock_guard<std::mutex> lock(sampleMutex);sampleAuditRequest.store(nullptr,std::memory_order_release);sampleAuditResult.store(0,std::memory_order_release);size_t freed=0;for(size_t i=retainedSamples.size();i>0;){--i;auto* ptr=retainedSamples[i].get();bool used=false;for(auto& s:samples)used|=s.load(std::memory_order_acquire)==ptr;for(int j=1;j<8;++j)for(auto& s:multi[j].sample)used|=s.load(std::memory_order_acquire)==ptr;if(used)continue;freed+=(ptr->mono.size()+ptr->right.size())*sizeof(float);retainedSamples.erase(retainedSamples.begin()+i);retainedSamplePaths.erase(retainedSamplePaths.begin()+i);retainedSampleSizes.erase(retainedSampleSizes.begin()+i);retainedSampleTimes.erase(retainedSampleTimes.begin()+i);}retainedBytes-=freed;return freed;}
   juce::String loadSample(int layer,const juce::File& file){return loadMultiSample(0,layer,file);}
@@ -1538,6 +1549,16 @@ bool cosmosTestMultiImports(juce::AudioProcessor& p,const juce::File& wav,const 
   // Release only unreferenced buffers at a host lifecycle boundary; preserve a shared, published source.
   ok=x.loadMultiSample(1,1,aiff).isEmpty()&&ok;auto bytesBefore=x.retainedBytes;auto bBytes=(b->mono.size()+b->right.size())*sizeof(float);x.clearMultiSample(2,0);x.releaseResources();ok&=x.retainedBytes==bytesBefore&&x.multi[1].sample[1].load()==b;x.clearMultiSample(1,1);x.releaseResources();ok&=x.retainedBytes+bBytes==bytesBefore&&x.retainedSamples.size()==1&&x.multi[1].sample[0].load()==a;ok=x.loadMultiSample(2,0,aiff).isEmpty()&&ok;ok&=x.retainedBytes==bytesBefore&&x.retainedSamples.size()==2;x.prepareToPlay(48000,128);
   auto visual=x.samplePreviewSnapshot(0,1);ok&=visual.available&&std::all_of(visual.points.begin(),visual.points.end(),[](float f){return std::isfinite(f);});x.clearMultiSample(2,0);x.requestSampleAudit();ok&=x.sampleAuditRequest.load()!=nullptr;{juce::AudioBuffer<float> audio(6,128);juce::MidiBuffer midi;x.processBlock(audio,midi);}ok&=x.sampleAuditResult.load()==2&&x.retainedBytes==bytesBefore&&x.sampleAuditEligible();ok=x.loadMultiSample(2,0,aiff).isEmpty()&&ok;ok&=!x.sampleAuditEligible()&&x.reclaimAuditedSampleForQA()==0;x.clearMultiSample(2,0);ok&=!x.sampleAuditEligible()&&x.reclaimAuditedSampleForQA()==0;x.releaseResources();ok&=x.retainedBytes+bBytes==bytesBefore&&x.sampleAuditRequest.load()==nullptr;x.prepareToPlay(48000,128);
+  // A candidate republished after request but before acknowledgement must be rejected.
+  // Sequential, deterministic interleaving only; live deletion is deliberately disabled.
+  ok=x.loadMultiSample(2,0,aiff).isEmpty()&&ok;
+  x.clearMultiSample(2,0);x.requestSampleAudit();
+  ok&=x.sampleAuditRequest.load()!=nullptr&&x.sampleAuditResult.load()==0;
+  ok=x.loadMultiSample(2,0,aiff).isEmpty()&&ok;
+  {juce::AudioBuffer<float> audio(6,128);juce::MidiBuffer midi;x.processBlock(audio,midi);}
+  ok&=x.sampleAuditResult.load()==3&&!x.sampleAuditEligible()&&x.reclaimAuditedSampleForQA()==0&&x.retainedBytes==bytesBefore;
+  x.clearMultiSample(2,0);x.releaseResources();
+  ok&=x.retainedBytes+bBytes==bytesBefore&&x.sampleAuditRequest.load()==nullptr;x.prepareToPlay(48000,128);
   // Reclaim between actual callbacks without releaseResources or engine reset, then reimport.
   for(int cycle=0;cycle<256;++cycle){ok=x.loadMultiSample(2,0,aiff).isEmpty()&&ok;ok&=x.retainedBytes==bytesBefore;x.clearMultiSample(2,0);x.requestSampleAudit();{juce::AudioBuffer<float> audio(6,128);juce::MidiBuffer midi;if(cycle==0)midi.addEvent(juce::MidiMessage::noteOn(2,60,.8f),0);x.processBlock(audio,midi);for(int ch=0;ch<6;++ch)for(int i=0;i<128;++i)ok&=std::isfinite(audio.getSample(ch,i));}ok&=x.sampleAuditEligible()&&x.reclaimAuditedSampleForQA()==bBytes;ok&=x.retainedBytes+bBytes==bytesBefore&&x.retainedSamples.size()==1&&x.multi[1].sample[0].load()==a;}
   // Eight independent MIDI channels, all 32 layers and 160 oscillators, six-mode rotation.

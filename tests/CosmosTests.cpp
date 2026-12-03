@@ -269,6 +269,46 @@ inline float referencePitch36QA(HybridVoice& v,const OscParams& o,const SampleDa
 }
 int main(){
  {
+   cosmos::SampleData a,b;a.rate=b.rate=48000;
+   a.mono.assign(8192,.3f);a.right.assign(8192,-.2f);
+   b.mono.assign(8192,-.4f);b.right.assign(8192,.1f);
+   auto analog=[](int,double phase,double){return float(std::sin(2*cosmos::hpi*phase));};
+   int scenarios=0;
+   for(double sr:{44100.,48000.,96000.,192000.}){
+     for(auto sourceMode:{cosmos::OscMode::sample,cosmos::OscMode::granular}){
+       for(bool interrupt:{false,true}){
+         cosmos::HybridVoice v;cosmos::OscParams o;o.level=1;o.mode=sourceMode;
+         float r=0;const int fade=std::max(2,int(sr*.005));
+         auto tick=[&](const cosmos::SampleData* sample){
+           const float l=cosmos::renderHybrid(v,o,sample,261.625565/sr,sr,analog,120.,&r);
+           check(std::isfinite(l)&&std::isfinite(r),"sample reference transition finite");
+         };
+         for(int i=0;i<512;++i)tick(&a);
+         check((v.sampleReferenceMask(&a)&5u)==5u,"current sample retained");
+         tick(&b);
+         check((v.sampleReferenceMask(&a)&2u)!=0&&v.dualSource,"source fade protects previous sample");
+         for(int i=1;i<fade;++i)tick(&b);
+         check(v.sampleReferenceMask(&a)==0&&v.sampleReferenceMask(&b)!=0,"completed source fade clears previous sample");
+         // Start a source fade and move to FM while it is still active.
+         tick(&a);
+         o.mode=cosmos::OscMode::fm;tick(&b);
+         check(v.modeDual&&(v.sampleReferenceMask(&a)&24u)!=0&&(v.sampleReferenceMask(&b)&32u)!=0,"outgoing mode protects both sources");
+         if(interrupt){
+           o.mode=cosmos::OscMode::am;tick(&b);
+           check(!v.modeDual&&v.sampleReferenceMask(&a)==0&&v.sampleReferenceMask(&b)==0,"interrupted mode discards retired history");
+         }
+         for(int i=1;i<fade;++i)tick(&b);
+         check(v.modeRemaining==0&&v.sampleReferenceMask(&a)==0&&v.sampleReferenceMask(&b)==0,"finished mode fade releases all source history");
+         v=cosmos::HybridVoice{};
+         check(v.sampleReferenceMask(&a)==0&&v.sampleReferenceMask(&b)==0&&v.sampleReferenceMask(nullptr)==0,"reset clears sample references");
+         ++scenarios;
+       }
+     }
+   }
+   check(scenarios==16,"sample reference transition scenarios");
+ }
+
+ {
    auto analog=[](int,double phase,double){return float(std::sin(2*cosmos::hpi*phase));};
    int cases=0;
    for(double sr:{44100.,48000.,96000.,192000.}){
