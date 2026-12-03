@@ -360,6 +360,8 @@ inline float renderHybridCore(HybridCore& v,const OscParams& o,const SampleData*
     v.syncPhase+=noteDelta;
     bool reset=v.syncPhase>=1.;if(reset)v.syncPhase-=1.;
     float sum=0,sumR=0,oldSum=0,oldSumR=0;
+    // Only the sample branch has independent stereo lanes here; granular has its own path.
+    const bool independentStereo=o.mode==OscMode::sample;
     const float drive=1.f+o.drive*12.f;const float driveNorm=v.driveNormalization(o.drive);
     const bool needsModulator=o.ring||((o.mode==OscMode::fm||o.mode==OscMode::am)&&o.depth!=0.f);
     for(int u=0;u<un;++u){
@@ -384,18 +386,22 @@ inline float renderHybridCore(HybridCore& v,const OscParams& o,const SampleData*
             default:x=analog(o.wave,v.phase[u],dt);break;
         }
         float oldL=0,oldR=0;if(o.mode==OscMode::sample&&v.dualSource){sampleReadStereo(v.previousSource,v.previousPos[u],oldL,oldR);v.previousPos[u]+=dt*v.previousSource->rate/261.625565;}
-        if(o.mode!=OscMode::sample)y=x;
-        if(o.ring){x*=m;y*=m;oldL*=m;oldR*=m;}
-        if(o.drive>0){const bool same=x==y;x=std::tanh(drive*x)/driveNorm;y=same?x:std::tanh(drive*y)/driveNorm;if(v.dualSource){const bool oldSame=oldL==oldR;oldL=std::tanh(drive*oldL)/driveNorm;oldR=oldSame?oldL:std::tanh(drive*oldR)/driveNorm;}}
+        if(o.ring){x*=m;if(independentStereo)y*=m;if(v.dualSource){oldL*=m;oldR*=m;}}
+        if(o.drive>0){const bool same=independentStereo&&x==y;x=std::tanh(drive*x)/driveNorm;if(independentStereo)y=same?x:std::tanh(drive*y)/driveNorm;if(v.dualSource){const bool oldSame=oldL==oldR;oldL=std::tanh(drive*oldL)/driveNorm;oldR=oldSame?oldL:std::tanh(drive*oldR)/driveNorm;}}
         v.phase[u]=wrap(v.phase[u]+dt);
         v.mod[u]=wrap(v.mod[u]+std::min(.45,dt*double(o.ratio)));
-        sum+=x;sumR+=y;if(v.dualSource){oldSum+=oldL;oldSumR+=oldR;}
+        sum+=x;if(independentStereo)sumR+=y;if(v.dualSource){oldSum+=oldL;oldSumR+=oldR;}
     }
-    float l=sum*o.level/float(un),r=sumR*o.level/float(un);if(usesSource){float outR=0;l=v.finishSource(l,r,&outR,oldSum*o.level/float(un),oldSumR*o.level/float(un));r=outR;}if(right)*right=r;return l;
+    float l=sum*o.level/float(un),r=independentStereo?sumR*o.level/float(un):l;if(usesSource){float outR=0;l=v.finishSource(l,r,&outR,oldSum*o.level/float(un),oldSumR*o.level/float(un));r=outR;}if(right)*right=r;return l;
 }
 template<class Analog>
 inline float renderHybrid(HybridVoice& v,const OscParams& o,const SampleData* sample,double noteDelta,double sr,Analog analog,double bpm=120.,float* right=nullptr) noexcept {
     if(o.level<=0){if(right)*right=0;return 0;}
+    // No outgoing mode or blend work on a stable mode; still publish its last state.
+    if(v.modeStable(o.mode)){
+        float r=0;const float l=renderHybridCore(v,o,sample,noteDelta,sr,analog,bpm,&r);
+        v.observeMode(o,sample,l,r);if(right)*right=r;return l;
+    }
     v.beginMode(o,sample,sr);
     float r=0,oldL=0,oldR=0;
     float l=renderHybridCore(v,o,sample,noteDelta,sr,analog,bpm,&r);

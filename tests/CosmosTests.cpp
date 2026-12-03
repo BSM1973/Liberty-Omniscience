@@ -50,7 +50,97 @@ float referenceRenderGrainsQA(GrainVoice& v,const GrainParams& p,const Sample* s
     float normal=float(plan?plan->normal:std::max(1.,overlap*.55));const float left=out/normal;if(right)*right=stereo?outR/normal:left;return left;
 }
 }
+namespace cosmos {
+// Frozen v0.8.5.30 hybrid path. Shared primitive helpers are unchanged.
+template<class Analog>
+inline float referenceHybridCore31QA(HybridCore& v,const OscParams& o,const SampleData* sample,double noteDelta,double sr,Analog analog,double bpm=120.,float* right=nullptr) noexcept {
+    if(right)*right=0;
+    if(o.level<=0)return 0;
+    int un=std::clamp(o.unison,1,maxUnison);
+    const double base=cachedBase(v,o,noteDelta);
+    const bool usesSource=o.mode==OscMode::sample||o.mode==OscMode::granular;if(usesSource)v.beginSource(sample,o.mode,sr);else{v.sourceInitialized=false;v.fadeRemaining=0;v.dualSource=false;v.previousSource=nullptr;}
+    if(canGroupTable(o)){float x=renderGroupedTable(v,o,base,noteDelta);if(right)*right=x;return x;}
+    if(o.mode==OscMode::granular){
+        float y=0,oldL=0,oldR=0;float x=renderGrains(v.grain,o.grain,sample,base*sr/261.625565,sr,bpm,&y);if(v.dualSource)oldL=renderGrains(v.previousGrain,o.grain,v.previousSource,base*sr/261.625565,sr,bpm,&oldR);
+        if(o.ring){float m=float(std::sin(2*hpi*v.mod[0]));x*=m;y*=m;oldL*=m;oldR*=m;v.mod[0]=wrap(v.mod[0]+std::min(.45,base*double(o.ratio)));}
+        if(o.drive>0){float d=1+12*o.drive;const float norm=v.driveNormalization(o.drive);const bool same=x==y;x=std::tanh(d*x)/norm;y=same?x:std::tanh(d*y)/norm;if(v.dualSource){const bool sameOld=oldL==oldR;oldL=std::tanh(d*oldL)/norm;oldR=sameOld?oldL:std::tanh(d*oldR)/norm;}}
+        float outR=0;float outL=v.finishSource(x*o.level,y*o.level,&outR,oldL*o.level,oldR*o.level);if(right)*right=outR;return outL;
+    }
+    v.syncPhase+=noteDelta;
+    bool reset=v.syncPhase>=1.;if(reset)v.syncPhase-=1.;
+    float sum=0,sumR=0,oldSum=0,oldSumR=0;
+    const float drive=1.f+o.drive*12.f;const float driveNorm=v.driveNormalization(o.drive);
+    const bool needsModulator=o.ring||((o.mode==OscMode::fm||o.mode==OscMode::am)&&o.depth!=0.f);
+    for(int u=0;u<un;++u){
+        double spread=un==1?0.:2.*u/(un-1)-1.;
+        double drift=0;
+        if(o.drift>0){
+            drift=std::sin(2*hpi*v.driftPhase[u])*o.drift;
+            v.driftPhase[u]=wrap(v.driftPhase[u]+(.25+.037*u)/sr);
+        }
+        const double cents=spread*o.detune+drift;
+        const double dt=std::clamp(cents==0.?base:base*std::exp2(cents/1200.),0.,.45);
+        if(o.sync&&reset)v.phase[u]=0;
+        float m=needsModulator?float(std::sin(2*hpi*v.mod[u])):0.f,x=0,y=0;
+        switch(o.mode){
+            case OscMode::wavetable:x=readTable(o,v.phase[u],dt);break;
+            case OscMode::fm:x=float(std::sin(2*hpi*v.phase[u]+double(o.depth)*6.*m));break;
+            case OscMode::am:x=analog(o.wave,v.phase[u],dt)*(1.f-o.depth*.5f+o.depth*.5f*m);break;
+            case OscMode::sample:
+                sampleReadStereo(sample,v.samplePos[u],x,y);
+                if(sample)v.samplePos[u]+=dt*sr/261.625565*sample->rate/sr;
+                break;
+            default:x=analog(o.wave,v.phase[u],dt);break;
+        }
+        float oldL=0,oldR=0;if(o.mode==OscMode::sample&&v.dualSource){sampleReadStereo(v.previousSource,v.previousPos[u],oldL,oldR);v.previousPos[u]+=dt*v.previousSource->rate/261.625565;}
+        if(o.mode!=OscMode::sample)y=x;
+        if(o.ring){x*=m;y*=m;oldL*=m;oldR*=m;}
+        if(o.drive>0){const bool same=x==y;x=std::tanh(drive*x)/driveNorm;y=same?x:std::tanh(drive*y)/driveNorm;if(v.dualSource){const bool oldSame=oldL==oldR;oldL=std::tanh(drive*oldL)/driveNorm;oldR=oldSame?oldL:std::tanh(drive*oldR)/driveNorm;}}
+        v.phase[u]=wrap(v.phase[u]+dt);
+        v.mod[u]=wrap(v.mod[u]+std::min(.45,dt*double(o.ratio)));
+        sum+=x;sumR+=y;if(v.dualSource){oldSum+=oldL;oldSumR+=oldR;}
+    }
+    float l=sum*o.level/float(un),r=sumR*o.level/float(un);if(usesSource){float outR=0;l=v.finishSource(l,r,&outR,oldSum*o.level/float(un),oldSumR*o.level/float(un));r=outR;}if(right)*right=r;return l;
+}
+template<class Analog>
+inline float referenceHybrid31QA(HybridVoice& v,const OscParams& o,const SampleData* sample,double noteDelta,double sr,Analog analog,double bpm=120.,float* right=nullptr) noexcept {
+    if(o.level<=0){if(right)*right=0;return 0;}
+    v.beginMode(o,sample,sr);
+    float r=0,oldL=0,oldR=0;
+    float l=referenceHybridCore31QA(v,o,sample,noteDelta,sr,analog,bpm,&r);
+    if(v.modeDual){if(v.modeRemaining>1)oldL=referenceHybridCore31QA(v.outgoing,v.outgoingParams,v.outgoingSample,noteDelta,sr,analog,bpm,&oldR);}
+    return v.finishMode(l,r,oldL,oldR,right);
+}
+}
 int main(){
+ {
+   cosmos::SampleData a,b;a.rate=44100;b.rate=48000;
+   a.mono.resize(4096);a.right.resize(4096);b.mono.resize(4096);
+   for(int i=0;i<4096;++i){a.mono[i]=float(std::sin(i*.027));a.right[i]=float(std::cos(i*.039));b.mono[i]=float(std::cos(i*.017));}
+   auto analog=[](int,double phase,double){return float(std::sin(2*cosmos::hpi*phase));};
+   const std::array<cosmos::OscMode,6> modes={cosmos::OscMode::analog,cosmos::OscMode::wavetable,cosmos::OscMode::fm,cosmos::OscMode::am,cosmos::OscMode::sample,cosmos::OscMode::granular};
+   int scenarios=0;
+   for(double sr:{44100.,48000.,96000.,192000.}){
+     for(int cadence:{32,64,1024}){
+       for(int unison:{1,4}){
+         for(bool ring:{false,true}){
+           cosmos::HybridVoice actual,expected;cosmos::OscParams o;o.level=.73f;o.unison=unison;o.detune=13.f;o.ring=ring;o.grain.density=70.f;o.grain.size=20.f;
+           ++scenarios;
+           for(int i=0;i<12288;++i){
+             o.mode=modes[(i/cadence)%6];o.depth=(i/97)%2?.6f:0.f;o.drive=(i/193)%2?.3f:0.f;
+             const auto* source=(i/(cadence+7))%2?&a:&b;
+             float ar=0,br=0;const float al=cosmos::renderHybrid(actual,o,source,261.625565/sr,sr,analog,120.,&ar);
+             const float bl=cosmos::referenceHybrid31QA(expected,o,source,261.625565/sr,sr,analog,120.,&br);
+             check(std::isfinite(al)&&std::isfinite(ar)&&al==bl&&ar==br,"hybrid crossfade exact reference");
+             check(actual.modeRemaining==expected.modeRemaining&&actual.modeDual==expected.modeDual&&actual.activeMode==expected.activeMode&&actual.fadeRemaining==expected.fadeRemaining&&actual.dualSource==expected.dualSource&&actual.phase==expected.phase&&actual.mod==expected.mod&&actual.samplePos==expected.samplePos&&actual.grain.rng==expected.grain.rng&&actual.outgoingSample==expected.outgoingSample&&actual.previousSource==expected.previousSource,"hybrid crossfade state equivalence");
+           }
+         }
+       }
+     }
+   }
+   check(scenarios==48,"hybrid crossfade workload count");
+ }
+
  {cosmos::SampleData s;s.rate=44100;s.mono.resize(4096);s.right.resize(4096);for(int i=0;i<4096;++i){s.mono[i]=float(std::sin(i*.027));s.right[i]=float(std::cos(i*.039));}for(bool stereo:{true,false}){if(!stereo)s.right.clear();for(bool prepared:{false,true})for(bool reverse:{false,true})for(bool stereoOutput:{false,true})for(float jitter:{0.f,37.f}){cosmos::GrainVoice a,b;a.seed(123456);b.seed(123456);cosmos::GrainParams p;p.size=23;p.density=70;p.pitchJitter=jitter;p.blur=.3f;p.reverse=reverse;p.experimentalPrepared=prepared;p.loopStart=.11f;p.loopEnd=.87f;for(int i=0;i<4096;++i){if(i==2048)p.pitchJitter=jitter==0.f?37.f:0.f;float ar=0,br=0;float al=cosmos::renderGrains(a,p,&s,1.3,48000,120,stereoOutput?&ar:nullptr),bl=cosmos::referenceRenderGrainsQA(b,p,&s,1.3,48000,120,stereoOutput?&br:nullptr);check(al==bl&&ar==br&&a.rng==b.rng&&a.countdown==b.countdown,"granular exact reference and RNG progression");for(size_t k=0;k<a.grains.size();++k)check(a.grains[k].pos==b.grains[k].pos&&a.grains[k].step==b.grains[k].step&&a.grains[k].age==b.grains[k].age&&a.grains[k].length==b.grains[k].length,"granular state equivalence");}}}
  } // End granular reference qualification
 
