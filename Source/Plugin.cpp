@@ -15,6 +15,7 @@
 #include <condition_variable>
 #include <functional>
 #include <chrono>
+#include "SampleReclaimGate.h"
 #endif
 #if defined(COSMOS_PRESET_QA) && JUCE_MAC
 #include <mach/mach.h>
@@ -569,8 +570,9 @@ public:
 #if defined(COSMOS_PRESET_QA)
   // Offline-only injection point for a deterministic publication during the audit scan.
   std::function<void()> sampleAuditAfterScanForQA;
+  cosmos::SampleReclaimGate sampleReclaimGateForQA;
   // Experimental only: caller owns the offline QA render sequence; no concurrent callback or editor.
-  size_t reclaimAuditedSampleForQA(){std::lock_guard<std::mutex> lock(sampleMutex);if(!sampleAuditEligibleLocked())return 0;auto* ptr=sampleAuditRequest.load(std::memory_order_acquire);for(size_t i=0;i<retainedSamples.size();++i)if(retainedSamples[i].get()==ptr){auto bytes=(ptr->mono.size()+ptr->right.size())*sizeof(float);sampleAuditRequest.store(nullptr,std::memory_order_release);sampleAuditResult.store(0,std::memory_order_release);retainedSamples.erase(retainedSamples.begin()+i);retainedSamplePaths.erase(retainedSamplePaths.begin()+i);retainedSampleSizes.erase(retainedSampleSizes.begin()+i);retainedSampleTimes.erase(retainedSampleTimes.begin()+i);retainedBytes-=bytes;return bytes;}return 0;}
+  size_t reclaimAuditedSampleForQA(){auto lease=sampleReclaimGateForQA.tryReclaim();if(!lease.owns_lock())return 0;std::lock_guard<std::mutex> lock(sampleMutex);if(!sampleAuditEligibleLocked())return 0;auto* ptr=sampleAuditRequest.load(std::memory_order_acquire);for(size_t i=0;i<retainedSamples.size();++i)if(retainedSamples[i].get()==ptr){auto bytes=(ptr->mono.size()+ptr->right.size())*sizeof(float);sampleAuditRequest.store(nullptr,std::memory_order_release);sampleAuditResult.store(0,std::memory_order_release);retainedSamples.erase(retainedSamples.begin()+i);retainedSamplePaths.erase(retainedSamplePaths.begin()+i);retainedSampleSizes.erase(retainedSampleSizes.begin()+i);retainedSampleTimes.erase(retainedSampleTimes.begin()+i);retainedBytes-=bytes;return bytes;}return 0;}
 #endif
   bool samplePublished(const cosmos::SampleData* ptr)const noexcept{for(const auto& s:samples)if(s.load(std::memory_order_acquire)==ptr)return true;for(int j=1;j<8;++j)for(const auto& s:multi[j].sample)if(s.load(std::memory_order_acquire)==ptr)return true;return false;}
   void requestSampleAudit(){std::lock_guard<std::mutex> lock(sampleMutex);if(sampleAuditRequest.load(std::memory_order_acquire))return;for(const auto& s:retainedSamples)if(!samplePublished(s.get())){sampleAuditGeneration.store(samplePublicationGeneration.load(std::memory_order_acquire),std::memory_order_relaxed);sampleAuditResult.store(0,std::memory_order_relaxed);sampleAuditRequest.store(s.get(),std::memory_order_release);break;}}
@@ -703,6 +705,10 @@ public:
   }
   int consumeLearn(){int learned=learnResult.exchange(-1);if(learned>=64*128&&learned<66*128){if(auto* par=state.getParameter(nexusKeys[12+learned/128-64])){par->beginChangeGesture();par->setValueNotifyingHost(par->convertTo0to1(float(learned%128)));par->endChangeGesture();}return learned;}if(learned>=0)if(auto* par=state.getParameter(mid(learned/128,"source"))){par->beginChangeGesture();par->setValueNotifyingHost(par->convertTo0to1(float(27+learned%128)));par->endChangeGesture();if(auto* enabled=state.getParameter(mid(learned/128,"enabled"))){enabled->beginChangeGesture();enabled->setValueNotifyingHost(1.f);enabled->endChangeGesture();}}return learned;}
   void processBlock(juce::AudioBuffer<float>& b,juce::MidiBuffer& midi)override{
+#if defined(COSMOS_PRESET_QA)
+    // Offline lifetime experiment: guard the entire callback, including patch snapshots.
+    auto sampleLeaseForQA=sampleReclaimGateForQA.enterCallback();
+#endif
     juce::ScopedNoDenormals nd;b.clear();if(b.getNumChannels()<2)return;
     auto p=patch();bool hostPlaying=false;const bool multiMode=multiOn.load();const int mainChannel=multi[0].channel.load()-1;
     if(auto* ph=getPlayHead())if(auto position=ph->getPosition()){hostPlaying=position->getIsPlaying();if(auto bpm=position->getBpm())p.bpm=*bpm;if(auto ppq=position->getPpqPosition()){p.ppq=*ppq;p.transportValid=position->getIsPlaying()&&std::isfinite(*ppq);}}
@@ -1751,6 +1757,71 @@ bool cosmosTestMultiImports(juce::AudioProcessor& p,const juce::File& wav,const 
     x.releaseResources();
   }
   ok&=juce::File::getCurrentWorkingDirectory().getChildFile("cosmos-multi-concurrent-publication.csv").replaceWithText(concurrentCsv);
+  // Deferred reclamation experiment: two threads, actual sample deletion, but never inside
+  // an active callback. Lifecycle calls and preset replacement are forbidden until join.
+  juce::String reclaimCsv="frames,cycles,blocked_in_callback,reclaimed_after_callback,reimported,bytes_reclaimed,post_callbacks,finite,all_buses_energy,cache_stable\n";
+  constexpr int reclaimCycles=32,postBlocks=8;
+  for(int frames:{32,64}){
+    x.prepareToPlay(48000,frames);x.multiOn.store(true);
+    for(int j=0;j<8;++j)for(int k=0;k<4;++k){
+      ok=x.loadMultiSample(j,k,wav).isEmpty()&&ok;
+      for(int o=0;o<5;++o)x.writeMultiOsc(j,k,o,0,5);
+    }
+    ok=x.loadMultiSample(7,3,aiff).isEmpty()&&ok;
+    auto* candidate=x.multi[7].sample[3].load();
+    const auto sampleBytes=candidate?(candidate->mono.size()+candidate->right.size())*sizeof(float):0;
+    ok&=sampleBytes>0;
+    ok=x.loadMultiSample(7,3,wav).isEmpty()&&ok;
+    const auto warmBytes=x.retainedBytes,warmEntries=x.retainedSamples.size();
+    juce::AudioBuffer<float> audio(16,frames);juce::MidiBuffer midi;midi.ensureSize(4096);
+    std::array<double,8> energies{};bool finite=true,stable=true;int blocked=0,reclaimed=0,reimported=0;
+    size_t totalFreed=0;
+    for(int cycle=0;cycle<reclaimCycles;++cycle){
+      x.requestSampleAudit();
+      ok&=x.sampleAuditRequest.load()!=nullptr&&x.sampleAuditResult.load()==0;
+      std::mutex gateMutex;std::condition_variable cv;
+      bool scanReached=false,attempted=false,afterCallback=false,abort=false,hookOK=false;
+      size_t prematureBytes=0,freedBytes=0;
+      std::thread worker([&]{
+        std::unique_lock<std::mutex> lock(gateMutex);
+        if(!cv.wait_for(lock,std::chrono::seconds(5),[&]{return scanReached||abort;})||abort)return;
+        lock.unlock();prematureBytes=x.reclaimAuditedSampleForQA();
+        lock.lock();attempted=true;cv.notify_all();
+        if(!cv.wait_for(lock,std::chrono::seconds(5),[&]{return afterCallback||abort;})||abort)return;
+        lock.unlock();
+        const auto limit=std::chrono::steady_clock::now()+std::chrono::seconds(5);
+        do{freedBytes=x.reclaimAuditedSampleForQA();if(freedBytes)break;std::this_thread::yield();}while(std::chrono::steady_clock::now()<limit);
+      });
+      x.sampleAuditAfterScanForQA=[&]{
+        std::unique_lock<std::mutex> lock(gateMutex);scanReached=true;cv.notify_all();
+        hookOK=cv.wait_for(lock,std::chrono::seconds(5),[&]{return attempted;});
+      };
+      audio.clear();midi.clear();
+      if(cycle==0)for(int j=0;j<8;++j)midi.addEvent(juce::MidiMessage::noteOn(j+1,60+j,.65f),1);
+      x.processBlock(audio,midi);x.sampleAuditAfterScanForQA={};
+      const bool eligible=x.sampleAuditEligible();
+      {std::lock_guard<std::mutex> lock(gateMutex);afterCallback=true;abort=!hookOK||!eligible;cv.notify_all();}
+      // The worker races the next callbacks for the offline gate. It may delete only
+      // between callbacks; the next patch snapshot is built after the lease is obtained.
+      for(int block=0;block<postBlocks;++block){
+        audio.clear();midi.clear();x.processBlock(audio,midi);
+        for(int ch=0;ch<16;++ch)for(int i=0;i<frames;++i){const float f=audio.getSample(ch,i);finite&=std::isfinite(f);energies[ch/2]+=double(f)*f;}
+      }
+      worker.join();
+      blocked+=hookOK&&prematureBytes==0;reclaimed+=freedBytes==sampleBytes&&sampleBytes>0;totalFreed+=freedBytes;
+      stable&=x.retainedBytes+sampleBytes==warmBytes&&x.retainedSamples.size()+1==warmEntries;
+      ok&=eligible&&hookOK&&prematureBytes==0&&freedBytes==sampleBytes&&sampleBytes>0;
+      if(freedBytes!=sampleBytes||!sampleBytes)break;
+      // Reimport from disk, then unpublish without rendering this new object.
+      const bool loaded=x.loadMultiSample(7,3,aiff).isEmpty()&&x.loadMultiSample(7,3,wav).isEmpty();
+      reimported+=loaded;ok&=loaded;stable&=x.retainedBytes==warmBytes&&x.retainedSamples.size()==warmEntries;
+    }
+    const bool audible=std::all_of(energies.begin(),energies.end(),[](double e){return std::isfinite(e)&&e>1.e-8;});
+    ok&=blocked==reclaimCycles&&reclaimed==reclaimCycles&&reimported==reclaimCycles&&finite&&audible&&stable;
+    const auto row=juce::String(frames)+","+juce::String(reclaimCycles)+","+juce::String(blocked)+","+juce::String(reclaimed)+","+juce::String(reimported)+","+juce::String(juce::int64(totalFreed))+","+juce::String(reclaimCycles*postBlocks)+","+juce::String(int(finite))+","+juce::String(int(audible))+","+juce::String(int(stable));
+    reclaimCsv+=row+"\n";juce::Logger::writeToLog("MULTI DEFERRED RECLAIM QA,"+row);x.releaseResources();
+  }
+  ok&=juce::File::getCurrentWorkingDirectory().getChildFile("cosmos-multi-deferred-reclaim.csv").replaceWithText(reclaimCsv);
   return ok;
 }
 bool cosmosTestMemorySaturation(juce::AudioProcessor& p,const juce::File& dir){
