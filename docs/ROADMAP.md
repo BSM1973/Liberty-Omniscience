@@ -388,3 +388,6 @@ Retain the existing 4096 x 128-frame full-load baseline. Add five independent 51
 
 ## v0.8.5.30 MULTITIMBRAL REALTIME DEADLINE OPTIMIZATION
 Avoid unnecessary pitch-jitter exponentiation at zero depth while preserving RNG calls, and skip unused mono right-channel grain accumulation. Retain the exact previous renderer as a QA reference for 32 combinations (mono/stereo source, prepared/reference plan, reverse, stereo output and zero/nonzero initial jitter), 4096 samples each, with live jitter retarget and exact output/state comparisons. Extend the unchanged five-buffer matrix with 60 diagnostic rows grouped by target mode and edit callback (not actual crossfade duration); reconcile callback and miss counts. CSV exported in preset QA. v0.8.5.29 macOS 4096-block baseline: mean 31.622474%, peak 720.4125%, 13 misses, RSS stable; matrix misses 1/1/0/1/3 at 32/64/128/256/512 frames. Timing observations are runner dependent and not certification. Windows detailed logs unavailable. No production multicore activation, concurrent reclamation or v0.8.6. CI pending.
+
+### v0.8.5.30 build correction
+Run 47053515196 failed on both platforms during compilation of CosmosTests.cpp (Clang expected closing brace; MSVC C1075). Close the outer granular reference test scope; retain all 32 cases, exact assertions and production DSP. CI requalification pending.
