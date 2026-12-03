@@ -13,6 +13,8 @@
 #if defined(COSMOS_PRESET_QA)
 #include <thread>
 #include <condition_variable>
+#include <functional>
+#include <chrono>
 #endif
 #if defined(COSMOS_PRESET_QA) && JUCE_MAC
 #include <mach/mach.h>
@@ -565,6 +567,8 @@ public:
   bool sampleAuditEligibleLocked()const noexcept{auto* ptr=sampleAuditRequest.load(std::memory_order_acquire);auto generation=samplePublicationGeneration.load(std::memory_order_acquire);return ptr&&sampleAuditResult.load(std::memory_order_acquire)==2&&generation==sampleAuditGeneration.load(std::memory_order_acquire)&&!(generation&1u)&&!samplePublished(ptr);}
   bool sampleAuditEligible()const{std::lock_guard<std::mutex> lock(sampleMutex);return sampleAuditEligibleLocked();}
 #if defined(COSMOS_PRESET_QA)
+  // Offline-only injection point for a deterministic publication during the audit scan.
+  std::function<void()> sampleAuditAfterScanForQA;
   // Experimental only: caller owns the offline QA render sequence; no concurrent callback or editor.
   size_t reclaimAuditedSampleForQA(){std::lock_guard<std::mutex> lock(sampleMutex);if(!sampleAuditEligibleLocked())return 0;auto* ptr=sampleAuditRequest.load(std::memory_order_acquire);for(size_t i=0;i<retainedSamples.size();++i)if(retainedSamples[i].get()==ptr){auto bytes=(ptr->mono.size()+ptr->right.size())*sizeof(float);sampleAuditRequest.store(nullptr,std::memory_order_release);sampleAuditResult.store(0,std::memory_order_release);retainedSamples.erase(retainedSamples.begin()+i);retainedSamplePaths.erase(retainedSamplePaths.begin()+i);retainedSampleSizes.erase(retainedSampleSizes.begin()+i);retainedSampleTimes.erase(retainedSampleTimes.begin()+i);retainedBytes-=bytes;return bytes;}return 0;}
 #endif
@@ -579,6 +583,9 @@ public:
     bool used=engine.referencesSample(candidate);
     for(int j=1;j<8;++j)if(auto* v=multi[j].voice.get())used|=v->synth.referencesSample(candidate);
     const bool published=samplePublished(candidate);
+#if defined(COSMOS_PRESET_QA)
+    if(sampleAuditAfterScanForQA)sampleAuditAfterScanForQA();
+#endif
     const auto after=samplePublicationGeneration.load(std::memory_order_acquire);
     sampleAuditResult.store(after!=before||(after&1u)||published?3:used?1:2,std::memory_order_release);
   }
@@ -1658,6 +1665,92 @@ bool cosmosTestMultiImports(juce::AudioProcessor& p,const juce::File& wav,const 
     enduranceCsv+=row+"\n";juce::Logger::writeToLog("MULTI SHORT BUFFER ENDURANCE,"+row);x.releaseResources();
   }
   ok&=juce::File::getCurrentWorkingDirectory().getChildFile("cosmos-multi-short-buffer-endurance.csv").replaceWithText(enduranceCsv);
+  // Real processor with one audio owner and two cache-publishing threads.
+  // All sample objects remain retained until both publishers and rendering stop.
+  juce::String concurrentCsv="frames,callbacks,publishers,load_calls,overlap_observations,forced_conflicts,cache_bytes_before,cache_bytes_after,entries_before,entries_after,finite,all_buses_energy,cache_stable,deadline_misses\n";
+  constexpr int concurrentBlocks=512,conflictTrials=8;
+  for(int frames:{32,64}){
+    x.prepareToPlay(48000,frames);x.multiOn.store(true);
+    for(int j=0;j<8;++j)for(int k=0;k<4;++k){
+      ok=x.loadMultiSample(j,k,aiff).isEmpty()&&ok;
+      ok=x.loadMultiSample(j,k,wav).isEmpty()&&ok;
+      for(int o=0;o<5;++o)x.writeMultiOsc(j,k,o,0,5);
+    }
+    const auto cacheBefore=x.retainedBytes,entriesBefore=x.retainedSamples.size();
+    std::atomic<int> epoch{0},done{0},loadCalls{0},overlap{0};
+    std::atomic<bool> rendering{false},loadOK{true};
+    auto publish=[&](int worker){
+      for(int round=1;round<=concurrentBlocks;++round){
+        while(epoch.load(std::memory_order_acquire)<round)std::this_thread::yield();
+        const auto& file=round%2?aiff:wav;
+        for(int j=worker*4;j<(worker+1)*4;++j)for(int k=0;k<4;++k){
+          if(!x.loadMultiSample(j,k,file).isEmpty())loadOK.store(false);
+          loadCalls.fetch_add(1,std::memory_order_relaxed);
+          if(rendering.load(std::memory_order_acquire))overlap.fetch_add(1,std::memory_order_relaxed);
+        }
+        done.fetch_add(1,std::memory_order_release);
+      }
+    };
+    juce::AudioBuffer<float> concurrentAudio(16,frames);juce::MidiBuffer concurrentMidi;concurrentMidi.ensureSize(4096);
+    std::array<double,8> energies{};bool finite=true;int misses=0;
+    std::thread first(publish,0),second(publish,1);
+    for(int round=1;round<=concurrentBlocks;++round){
+      concurrentAudio.clear();concurrentMidi.clear();
+      if((round-1)%64==0)for(int j=0;j<8;++j){
+        concurrentMidi.addEvent(juce::MidiMessage::allSoundOff(j+1),0);
+        concurrentMidi.addEvent(juce::MidiMessage::noteOn(j+1,60+j,.65f),1);
+      }
+      if(round%8==0)for(int j=0;j<8;++j)for(int k=0;k<4;++k)for(int o=0;o<5;++o)
+        x.writeMultiOsc(j,k,o,0,float((round/8)%2?4:5));
+      epoch.store(round,std::memory_order_release);
+      rendering.store(true,std::memory_order_release);
+      const auto begin=juce::Time::getMillisecondCounterHiRes();
+      x.processBlock(concurrentAudio,concurrentMidi);
+      const auto budget=(juce::Time::getMillisecondCounterHiRes()-begin)*48000./(10.*frames);
+      rendering.store(false,std::memory_order_release);
+      misses+=budget>100.;finite&=std::isfinite(budget)&&budget>=0.;
+      while(done.load(std::memory_order_acquire)<round*2)std::this_thread::yield();
+      for(int ch=0;ch<16;++ch)for(int i=0;i<frames;++i){const float f=concurrentAudio.getSample(ch,i);finite&=std::isfinite(f);energies[ch/2]+=double(f)*f;}
+    }
+    first.join();second.join();
+    // Force publication from another thread strictly after the scan and before its final generation check.
+    // The test hook and waits are QA-only, never compiled into the distributed plugin.
+    int conflicts=0;
+    for(int trial=0;trial<conflictTrials;++trial){
+      for(int j=0;j<8;++j)for(int k=0;k<4;++k)ok=x.loadMultiSample(j,k,wav).isEmpty()&&ok;
+      x.requestSampleAudit();
+      ok&=x.sampleAuditRequest.load()!=nullptr&&x.sampleAuditResult.load()==0;
+      std::mutex gateMutex;std::condition_variable gate;
+      bool scanReached=false,writerDone=false,abort=false,writerOK=false,hookOK=false;
+      std::thread writer([&]{
+        std::unique_lock<std::mutex> lock(gateMutex);
+        if(!gate.wait_for(lock,std::chrono::seconds(5),[&]{return scanReached||abort;})||abort)return;
+        lock.unlock();
+        const bool loaded=x.loadMultiSample(7,3,aiff).isEmpty();
+        lock.lock();writerOK=loaded;writerDone=true;gate.notify_all();
+      });
+      x.sampleAuditAfterScanForQA=[&]{
+        std::unique_lock<std::mutex> lock(gateMutex);scanReached=true;gate.notify_all();
+        hookOK=gate.wait_for(lock,std::chrono::seconds(5),[&]{return writerDone;});
+      };
+      concurrentMidi.clear();concurrentAudio.clear();x.processBlock(concurrentAudio,concurrentMidi);
+      x.sampleAuditAfterScanForQA={};
+      {std::lock_guard<std::mutex> lock(gateMutex);abort=true;gate.notify_all();}
+      writer.join();
+      const bool rejected=hookOK&&writerOK&&x.sampleAuditResult.load()==3&&!x.sampleAuditEligible();
+      conflicts+=rejected;ok&=rejected;
+      // No reclamation here. Reset the single-flight request only after the writer and callback stopped.
+      {std::lock_guard<std::mutex> lock(x.sampleMutex);x.sampleAuditRequest.store(nullptr,std::memory_order_release);x.sampleAuditResult.store(0,std::memory_order_release);}
+      for(int ch=0;ch<16;++ch)for(int i=0;i<frames;++i)finite&=std::isfinite(concurrentAudio.getSample(ch,i));
+    }
+    const bool audible=std::all_of(energies.begin(),energies.end(),[](double e){return std::isfinite(e)&&e>1.e-8;});
+    const bool cacheStable=x.retainedBytes==cacheBefore&&x.retainedSamples.size()==entriesBefore;
+    ok&=loadOK.load()&&loadCalls.load()==concurrentBlocks*32&&conflicts==conflictTrials&&finite&&audible&&cacheStable;
+    const auto row=juce::String(frames)+","+juce::String(concurrentBlocks)+",2,"+juce::String(loadCalls.load())+","+juce::String(overlap.load())+","+juce::String(conflicts)+","+juce::String(juce::int64(cacheBefore))+","+juce::String(juce::int64(x.retainedBytes))+","+juce::String(juce::int64(entriesBefore))+","+juce::String(juce::int64(x.retainedSamples.size()))+","+juce::String(int(finite))+","+juce::String(int(audible))+","+juce::String(int(cacheStable))+","+juce::String(misses);
+    concurrentCsv+=row+"\n";juce::Logger::writeToLog("MULTI CONCURRENT PUBLICATION,"+row);
+    x.releaseResources();
+  }
+  ok&=juce::File::getCurrentWorkingDirectory().getChildFile("cosmos-multi-concurrent-publication.csv").replaceWithText(concurrentCsv);
   return ok;
 }
 bool cosmosTestMemorySaturation(juce::AudioProcessor& p,const juce::File& dir){
