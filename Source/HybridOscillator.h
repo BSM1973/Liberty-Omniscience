@@ -389,6 +389,8 @@ inline float renderHybridCore(HybridCore& v,const OscParams& o,const SampleData*
     const bool needsModulator=o.ring||((o.mode==OscMode::fm||o.mode==OscMode::am)&&o.depth!=0.f);
     const bool plainPitch=o.drift==0.f&&o.detune==0.f;
     const double plainMod=plainPitch?std::min(.45,base*double(o.ratio)):0.;
+    const double plainSampleStep=plainPitch&&independentStereo&&sample?base*sr/261.625565*sample->rate/sr:0.;
+    const double plainPreviousStep=plainPitch&&independentStereo&&v.dualSource?base*v.previousSource->rate/261.625565:0.;
     const bool staticPitch=o.drift==0.f&&un>1&&o.detune!=0.f;
     if(staticPitch){prepareStaticPitch(v,o,base,un);prepareStaticModulation(v,o,un);}
     const double fmDepth=double(o.depth)*6.;
@@ -415,11 +417,11 @@ inline float renderHybridCore(HybridCore& v,const OscParams& o,const SampleData*
             case OscMode::am:x=analog(o.wave,v.phase[u],dt)*(amBase+amHalfDepth*m);break;
             case OscMode::sample:
                 sampleReadStereo(sample,v.samplePos[u],x,y);
-                if(sample)v.samplePos[u]+=dt*sr/261.625565*sample->rate/sr;
+                if(sample)v.samplePos[u]+=plainPitch?plainSampleStep:dt*sr/261.625565*sample->rate/sr;
                 break;
             default:x=analog(o.wave,v.phase[u],dt);break;
         }
-        float oldL=0,oldR=0;if(o.mode==OscMode::sample&&v.dualSource){sampleReadStereo(v.previousSource,v.previousPos[u],oldL,oldR);v.previousPos[u]+=dt*v.previousSource->rate/261.625565;}
+        float oldL=0,oldR=0;if(o.mode==OscMode::sample&&v.dualSource){sampleReadStereo(v.previousSource,v.previousPos[u],oldL,oldR);v.previousPos[u]+=plainPitch?plainPreviousStep:dt*v.previousSource->rate/261.625565;}
         if(o.ring){x*=m;if(independentStereo)y*=m;if(v.dualSource){oldL*=m;oldR*=m;}}
         if(o.drive>0){const bool same=independentStereo&&x==y;x=std::tanh(drive*x)/driveNorm;if(independentStereo)y=same?x:std::tanh(drive*y)/driveNorm;if(v.dualSource){const bool oldSame=oldL==oldR;oldL=std::tanh(drive*oldL)/driveNorm;oldR=oldSame?oldL:std::tanh(drive*oldR)/driveNorm;}}
         v.phase[u]=wrap(v.phase[u]+dt);

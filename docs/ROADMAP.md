@@ -439,3 +439,6 @@ Previous .39 dual green: 64/64 actual processor reclamations and reimports per p
 
 ## v0.8.5.46 MULTITIMBRAL FINAL CONSOLIDATION H
 .45 and all three independent QA branches dual green. Integrate numeric loop bounds cache and zero-detune scalar pitch/modulation path. Preserve 96 fixed-parameter crossfade scenarios plus 48 dynamic pitch/drift scenarios, and prepared-plan toggles. Windows granular AB was favorable, macOS mixed; not a controlled comparison against .45, no incremental speed claim. No production concurrent reclamation or multicore, no v0.8.6. Combined CI pending.
+
+## v0.8.5.47 MULTITIMBRAL FINAL CONSOLIDATION I
+.46 and three independent H QA branches dual green. Integrate exact constant sample/source phase increments, 30 rate/buffer configurations (six rates, 768 callbacks each), 96 individual alternating AB timing samples. Windows median optimized time lower in 6/6 granular cases; macOS 4/6, no incremental speed claim against .46. 192 kHz still misses real-time deadlines under full configured load. Preserve historical tests and artifacts. No production concurrent reclamation or multicore, no v0.8.6. Combined CI pending.

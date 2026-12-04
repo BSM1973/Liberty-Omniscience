@@ -531,6 +531,7 @@ int main(){
  {
    std::ofstream report("cosmos-granular-cache-ab.csv");check(bool(report),"granular cache report open");
    report<<"configuration,frames,reference_ms,optimized_ms\n";
+   std::ofstream trials("cosmos-granular-cache-trials.csv");check(bool(trials),"granular trial report open");trials<<"configuration,trial,order,renderer,ms\n";
    cosmos::SampleData s;s.rate=48000;s.mono.resize(8192);s.right.resize(8192);
    for(int i=0;i<8192;++i){s.mono[i]=float(std::sin(i*.027));s.right[i]=float(std::cos(i*.039));}
    auto mono=s;mono.right.clear();
@@ -562,12 +563,14 @@ int main(){
        if(config%3==1){p.loopStart=.125f;p.loopEnd=.875f;}if(config%3==2){p.loopStart=.113f;p.loopEnd=.873f;}
        const auto begin=Clock::now();
        for(int i=0;i<65536;++i){float r=0;const float l=which?cosmos::renderGrains(v,p,&s,1.3,48000.,300.,&r):cosmos::referenceBlockEQA(v,p,&s,1.3,48000.,300.,&r);sum[which]+=double(l)*l+double(r)*r;}
-       ms[which]+=std::chrono::duration<double,std::milli>(Clock::now()-begin).count();
+       const double elapsed=std::chrono::duration<double,std::milli>(Clock::now()-begin).count();
+       check(std::isfinite(elapsed)&&elapsed>0,"positive per-trial elapsed");ms[which]+=elapsed;
+       trials<<config<<","<<trial<<","<<turn<<","<<which<<","<<elapsed<<"\n";
      }
      check(sum[0]==sum[1]&&sum[0]>0&&std::isfinite(ms[0])&&std::isfinite(ms[1])&&ms[0]>0&&ms[1]>0,"block F AB checksum and finite timings");
      report<<config<<",524288,"<<ms[0]<<","<<ms[1]<<"\n";
    }
-   report.flush();check(bool(report),"block E report written");
+   report.flush();trials.flush();check(bool(report)&&bool(trials),"block H reports written");
  }
 
  {
