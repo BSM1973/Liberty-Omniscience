@@ -33,6 +33,7 @@ struct GrainVoice {
     // Numeric controls only: no retained sample references or allocation.
     float controlDensity=-1.f,controlSize=-1.f;bool controlSync=false;
     double controlBpm=-1.,controlRate=1.,controlNormal=1.;
+    double scanSampleRate=-1.,scanHostRate=-1.,cachedScanStep=0.;float scanStretch=-1.f;bool scanReverse=false;
     std::array<int,16> windowLengths{};
     std::array<const float*,16> windowTables{};
     double lastRate=-1,lastSR=-1,lastBpm=-1,lastRatio=-1,lastSize=-1;
@@ -94,6 +95,8 @@ inline float fastGrainWindow(int type,float x)noexcept{
     int i=std::min(int(p),4095);return std::lerp(table[i],table[i+1],p-i);
 }
 inline double grainWrapSpan(double x,double lo,double n) noexcept {
+    // In a zero-origin loop, the common in-range path needs no subtraction or addition.
+    if(lo==0.&&x>0.&&x<n)return x;
     double y=x-lo;
     // Keep the identical offset arithmetic, avoid fmod inside one cycle.
     if(y>=0&&y<n)return lo+y;
@@ -156,8 +159,13 @@ float renderGrains(GrainVoice& v,const GrainParams& p,const Sample* s,double not
     const double lo=cached.lo,hi=cached.hi,span=cached.span;
     const auto wrapPosition=[&](double x)noexcept{return grainWrapSpan(x,lo,span);};
     if(v.priorPosition!=p.position){v.scan=lo+(hi-lo)*p.position;v.priorPosition=p.position;}
-    double speed=std::max(.125,double(p.stretch));
-    if(!p.freeze)v.scan=wrapPosition(v.scan+(plan?plan->scanStep:(p.reverse?-1.:1.)*s->rate/sr/speed));
+    if(!p.freeze){
+        if(!plan&&(v.scanSampleRate!=s->rate||v.scanHostRate!=sr||v.scanStretch!=p.stretch||v.scanReverse!=p.reverse)){
+            v.scanSampleRate=s->rate;v.scanHostRate=sr;v.scanStretch=p.stretch;v.scanReverse=p.reverse;
+            v.cachedScanStep=(p.reverse?-1.:1.)*s->rate/sr/std::max(.125,double(p.stretch));
+        }
+        v.scan=wrapPosition(v.scan+(plan?plan->scanStep:v.cachedScanStep));
+    }
     if(!plan&&(v.controlDensity!=p.density||v.controlSize!=p.size||v.controlSync!=p.sync||(p.sync&&v.controlBpm!=bpm))){
         v.controlDensity=p.density;v.controlSize=p.size;v.controlSync=p.sync;v.controlBpm=bpm;
         v.controlRate=std::clamp(double(p.density),1.,80.);
@@ -178,7 +186,10 @@ float renderGrains(GrainVoice& v,const GrainParams& p,const Sample* s,double not
             const double pitchFactor=p.pitchJitter==0.f?1.:std::exp2(pitchRandom*p.pitchJitter/1200.);
             target->step=(plan?plan->pitchScale:noteRatio*s->rate/sr)*pitchFactor*(p.reverse?-1.:1.);
             target->length=plan?plan->length:std::max(2,int(sr*std::clamp(double(p.size),5.,500.)*.001));
-            target->age=0;v.activeMask|=std::uint32_t(1)<<slot;
+            target->age=0;
+            // Resolve immutable Hann table once on grain birth, also when a different window is selected.
+            if(v.windowLengths[slot]!=target->length){v.windowLengths[slot]=target->length;v.windowTables[slot]=exactHannForLength(target->length);}
+            v.activeMask|=std::uint32_t(1)<<slot;
         }
         v.countdown=std::max(1.,(plan?plan->interval:sr/rate)*(1.+p.blur*.45*v.random()));
     }
@@ -198,10 +209,8 @@ float renderGrains(GrainVoice& v,const GrainParams& p,const Sample* s,double not
         const float fraction=float(g.pos-double(i));float x=std::lerp(mono[i],mono[j],fraction);
         float window;
         if(!p.experimentalWindow&&p.window==0){
-            if(v.windowLengths[slot]!=g.length){
-                v.windowLengths[slot]=g.length;
-                v.windowTables[slot]=exactHannForLength(g.length);
-            }
+            // Keep a fallback for copied or manually initialized test voices.
+            if(v.windowLengths[slot]!=g.length){v.windowLengths[slot]=g.length;v.windowTables[slot]=exactHannForLength(g.length);}
             const auto* table=v.windowTables[slot];
             window=table?table[g.age]:grainWindow(0,float(g.age)/float(g.length-1));
         }else window=p.experimentalWindow?fastGrainWindow(p.window,float(g.age)/float(g.length-1)):grainWindow(p.window,float(g.age)/float(g.length-1));
