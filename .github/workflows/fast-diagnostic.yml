@@ -1,7 +1,7 @@
 name: Omniscience - fast diagnostic
 on:
   push:
-    branches: [main]
+    branches: [qa/block-i-hann-rates]
   workflow_dispatch:
     inputs:
       nexus_long:

@@ -44,7 +44,7 @@ inline float grainWindow(int type,float x) noexcept {
 }
 // Exact discrete Hann coefficients, not an interpolated approximation.
 // Immutable tables are explicitly warmed at engine preparation, never rebuilt on edits.
-// Common 20 ms and 100 ms grains at 44.1/48/96/192 kHz; other lengths use the reference.
+// Common 20 ms and 100 ms grains at 44.1/48/88.2/96/176.4/192 kHz; other lengths use the reference.
 template<std::size_t N>
 inline const std::array<float,N>& exactHann(){
     static const auto values=[]{
@@ -57,6 +57,10 @@ inline const std::array<float,N>& exactHann(){
 inline const float* exactHannForLength(int length)noexcept{
     switch(length){
         case 882:return exactHann<882>().data();
+        case 1764:return exactHann<1764>().data();
+        case 3528:return exactHann<3528>().data();
+        case 8820:return exactHann<8820>().data();
+        case 17640:return exactHann<17640>().data();
         case 960:return exactHann<960>().data();
         case 1920:return exactHann<1920>().data();
         case 3840:return exactHann<3840>().data();
@@ -68,7 +72,7 @@ inline const float* exactHannForLength(int length)noexcept{
     }
 }
 inline void prepareExactGrainWindows()noexcept{
-    for(int n:{882,960,1920,3840,4410,4800,9600,19200})(void)exactHannForLength(n);
+    for(int n:{882,960,1764,1920,3528,3840,4410,4800,8820,9600,17640,19200})(void)exactHannForLength(n);
 }
 inline float exactGrainWindow(int type,int age,int length)noexcept{
     if(type==0){if(const auto* values=exactHannForLength(length))return values[age];}
