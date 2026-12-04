@@ -195,6 +195,8 @@ float renderGrains(GrainVoice& v,const GrainParams& p,const Sample* s,double not
         }
         v.countdown=std::max(1.,(plan?plan->interval:sr/rate)*(1.+p.blur*.45*v.random()));
     }
+    // No active grain means silence; countdown, RNG and scan have already advanced.
+    if(v.activeMask==0)return 0.f;
     bool stereo=false;if constexpr(requires{ s->stereo();s->right; })stereo=right&&s->stereo();
     const auto last=lastIndex;
     const bool fullLoop=cached.integral&&cached.first==0&&cached.end==last+1;
