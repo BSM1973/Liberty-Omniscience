@@ -445,3 +445,6 @@ Previous .39 dual green: 64/64 actual processor reclamations and reimports per p
 
 ## v0.8.5.48 MULTITIMBRAL FINAL CONSOLIDATION J
 .47 and all three I QA branches dual green. Integrate exact Hann tables at six rates, 236211 coefficient comparisons, 72 dynamic granular reference scenarios, numeric density/tempo/normalization cache and 186000 endurance callbacks (32 rendered seconds per buffer at 48 kHz, 8 at 192 kHz). Preserve sample increment optimization, 30 matrix configurations, 96 individual AB timings. 192 kHz stress still misses most deadlines; functional CI success is not a real-time certificate. No production concurrent reclamation or multicore, no v0.8.6. Combined CI pending.
+
+## v0.8.5.49 MULTITIMBRAL FINAL CONSOLIDATION K
+.48 and all three J QA branches dual green. Integrate exact cached scan increment, zero-origin wrapping fast path and 655365 wrap comparisons, 279000 callbacks with aligned control cadence (32 seconds per buffer at 48 kHz, 16 at 192 kHz). Retain previous tests, sample increment optimization, 30 rate/buffer configurations and individual AB timing exports. Functional CI success is not a real-time certificate. No production concurrent reclamation or multicore, no v0.8.6. Combined CI pending.

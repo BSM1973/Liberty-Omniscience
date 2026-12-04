@@ -33,6 +33,7 @@ struct GrainVoice {
     // Numeric controls only: no retained sample references or allocation.
     float controlDensity=-1.f,controlSize=-1.f;bool controlSync=false;
     double controlBpm=-1.,controlRate=1.,controlNormal=1.;
+    double scanSampleRate=-1.,scanHostRate=-1.,cachedScanStep=0.;float scanStretch=-1.f;bool scanReverse=false;
     std::array<int,16> windowLengths{};
     std::array<const float*,16> windowTables{};
     double lastRate=-1,lastSR=-1,lastBpm=-1,lastRatio=-1,lastSize=-1;
@@ -94,6 +95,8 @@ inline float fastGrainWindow(int type,float x)noexcept{
     int i=std::min(int(p),4095);return std::lerp(table[i],table[i+1],p-i);
 }
 inline double grainWrapSpan(double x,double lo,double n) noexcept {
+    // In a zero-origin loop, the common in-range path needs no subtraction or addition.
+    if(lo==0.&&x>0.&&x<n)return x;
     double y=x-lo;
     // Keep the identical offset arithmetic, avoid fmod inside one cycle.
     if(y>=0&&y<n)return lo+y;
@@ -156,8 +159,13 @@ float renderGrains(GrainVoice& v,const GrainParams& p,const Sample* s,double not
     const double lo=cached.lo,hi=cached.hi,span=cached.span;
     const auto wrapPosition=[&](double x)noexcept{return grainWrapSpan(x,lo,span);};
     if(v.priorPosition!=p.position){v.scan=lo+(hi-lo)*p.position;v.priorPosition=p.position;}
-    double speed=std::max(.125,double(p.stretch));
-    if(!p.freeze)v.scan=wrapPosition(v.scan+(plan?plan->scanStep:(p.reverse?-1.:1.)*s->rate/sr/speed));
+    if(!p.freeze){
+        if(!plan&&(v.scanSampleRate!=s->rate||v.scanHostRate!=sr||v.scanStretch!=p.stretch||v.scanReverse!=p.reverse)){
+            v.scanSampleRate=s->rate;v.scanHostRate=sr;v.scanStretch=p.stretch;v.scanReverse=p.reverse;
+            v.cachedScanStep=(p.reverse?-1.:1.)*s->rate/sr/std::max(.125,double(p.stretch));
+        }
+        v.scan=wrapPosition(v.scan+(plan?plan->scanStep:v.cachedScanStep));
+    }
     if(!plan&&(v.controlDensity!=p.density||v.controlSize!=p.size||v.controlSync!=p.sync||(p.sync&&v.controlBpm!=bpm))){
         v.controlDensity=p.density;v.controlSize=p.size;v.controlSync=p.sync;v.controlBpm=bpm;
         v.controlRate=std::clamp(double(p.density),1.,80.);
