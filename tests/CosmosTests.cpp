@@ -556,7 +556,7 @@ int main(){
    using Clock=std::chrono::steady_clock;
    for(int config=0;config<6;++config){
      double ms[2]{},sum[2]{};
-     for(int trial=0;trial<4;++trial)for(int turn=0;turn<2;++turn){
+     for(int trial=0;trial<8;++trial)for(int turn=0;turn<2;++turn){
        const int which=(trial+turn)%2;cosmos::GrainVoice v;v.seed(123456);
        cosmos::GrainParams p;p.density=80;p.sync=true;p.size=config>=3?23.f:100.f;
        if(config%3==1){p.loopStart=.125f;p.loopEnd=.875f;}if(config%3==2){p.loopStart=.113f;p.loopEnd=.873f;}
@@ -564,8 +564,8 @@ int main(){
        for(int i=0;i<65536;++i){float r=0;const float l=which?cosmos::renderGrains(v,p,&s,1.3,48000.,300.,&r):cosmos::referenceBlockEQA(v,p,&s,1.3,48000.,300.,&r);sum[which]+=double(l)*l+double(r)*r;}
        ms[which]+=std::chrono::duration<double,std::milli>(Clock::now()-begin).count();
      }
-     check(sum[0]==sum[1]&&sum[0]>0,"block E AB checksum");
-     report<<config<<",262144,"<<ms[0]<<","<<ms[1]<<"\n";
+     check(sum[0]==sum[1]&&sum[0]>0&&std::isfinite(ms[0])&&std::isfinite(ms[1])&&ms[0]>0&&ms[1]>0,"block F AB checksum and finite timings");
+     report<<config<<",524288,"<<ms[0]<<","<<ms[1]<<"\n";
    }
    report.flush();check(bool(report),"block E report written");
  }
