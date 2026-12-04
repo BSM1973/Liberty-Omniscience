@@ -59,6 +59,7 @@ jobs:
           cat build/cosmos-grain-interpolation-ab.csv
           cat build/cosmos-static-pitch-ab.csv
           cat build/cosmos-consolidated-dsp-ab.csv
+          cat build/cosmos-granular-cache-ab.csv
       - uses: actions/upload-artifact@v4
         with:
           name: Cosmos-granular-AB-${{ matrix.name }}
@@ -67,6 +68,7 @@ jobs:
             build/cosmos-grain-interpolation-ab.csv
             build/cosmos-static-pitch-ab.csv
             build/cosmos-consolidated-dsp-ab.csv
+            build/cosmos-granular-cache-ab.csv
           if-no-files-found: error
       - name: Render 370 presets and verify processor state
         shell: bash
@@ -245,12 +247,12 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: runner.os == 'macOS'
         with:
-          name: Omniscience-v0.8.5.42-macOS-ARM64
+          name: Omniscience-v0.8.5.43-macOS-ARM64
           path: Omniscience-macOS-ARM64.zip
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Windows'
         with:
-          name: Omniscience-v0.8.5.42-Windows-x64
+          name: Omniscience-v0.8.5.43-Windows-x64
           path: Omniscience-Windows-x64.zip
           if-no-files-found: error

@@ -1793,7 +1793,7 @@ bool cosmosTestMultiImports(juce::AudioProcessor& p,const juce::File& wav,const 
   // Epoch reclamation experiment: actual deletion in a later callback, after the
   // audited callback has exited. No lifecycle/preset replacement or untracked readers.
   juce::String reclaimCsv="frames,cycles,blocked_after_ack_before_exit,reclaimed_during_next_callback,reimported,bytes_reclaimed,post_callbacks,finite,all_buses_energy,cache_stable\n";
-  constexpr int reclaimCycles=96,postBlocks=8;
+  constexpr int reclaimCycles=128,postBlocks=8;
   for(int frames:{32,64}){
     x.prepareToPlay(48000,frames);x.multiOn.store(true);
     for(int j=0;j<8;++j)for(int k=0;k<4;++k){
