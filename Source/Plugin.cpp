@@ -1617,8 +1617,8 @@ bool cosmosTestMultiImports(juce::AudioProcessor& p,const juce::File& wav,const 
   // not equal rendered time. All timing samples are observations, not pass gates.
   juce::String bufferCsv="frames,sample_rate,blocks,rendered_seconds,mean_budget_pct,p95_budget_pct,p99_budget_pct,peak_budget_pct,deadline_misses,rss_before,rss_after,finite,all_buses_energy\n";
   juce::String detailCsv="frames,sample_rate,target_mode,edit_callback,blocks,mean_budget_pct,peak_budget_pct,deadline_misses\n";
-  constexpr int matrixBlocks=512;
-  for(int rate:{48000,96000,192000})for(int frames:{32,64,128,256,512}){
+  constexpr int matrixBlocks=768;
+  for(int rate:{44100,48000,88200,96000,176400,192000})for(int frames:{32,64,128,256,512}){
     x.prepareToPlay(rate,frames);x.multiOn.store(true);
     for(int j=0;j<8;++j)for(int k=0;k<4;++k){ok=x.loadMultiSample(j,k,wav).isEmpty()&&ok;for(int o=0;o<5;++o)x.writeMultiOsc(j,k,o,0,4);}
     juce::AudioBuffer<float> matrixAudio(16,frames);juce::MidiBuffer matrixMidi;matrixMidi.ensureSize(4096);
