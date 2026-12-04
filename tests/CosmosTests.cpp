@@ -890,7 +890,7 @@ int main(){
  {
    cosmos::prepareExactGrainWindows();
    int checked=0;
-   for(int length:{882,960,1764,1920,3528,3840,4410,4800,8820,9600,17640,19200,2,137,1234}){
+   for(int length:{882,960,1764,1920,3528,3840,4410,4800,8820,9600,17640,19200,2205,2400,2,137,1234}){
      for(int type:{0,1,2}){
        for(int age=0;age<length;++age){
          check(cosmos::exactGrainWindow(type,age,length)==cosmos::grainWindow(type,float(age)/float(length-1)),"exact discrete grain window");
@@ -898,7 +898,7 @@ int main(){
        }
      }
    }
-   check(checked==236211,"discrete grain window coefficient count");
+   check(checked==250026,"discrete grain window coefficient count");
  }
  {
    cosmos::SampleData s;s.rate=48000;s.mono.resize(8192);s.right.resize(8192);

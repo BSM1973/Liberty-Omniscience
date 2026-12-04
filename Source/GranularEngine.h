@@ -48,7 +48,7 @@ inline float grainWindow(int type,float x) noexcept {
 }
 // Exact discrete Hann coefficients, not an interpolated approximation.
 // Immutable tables are explicitly warmed at engine preparation, never rebuilt on edits.
-// Common 20 ms and 100 ms grains at 44.1/48/88.2/96/176.4/192 kHz; other lengths use the reference.
+// Common 20 ms, 50 ms and 100 ms grains at 44.1/48/88.2/96/176.4/192 kHz; other lengths use the reference.
 template<std::size_t N>
 inline const std::array<float,N>& exactHann(){
     static const auto values=[]{
@@ -61,6 +61,8 @@ inline const std::array<float,N>& exactHann(){
 inline const float* exactHannForLength(int length)noexcept{
     switch(length){
         case 882:return exactHann<882>().data();
+        case 2205:return exactHann<2205>().data();
+        case 2400:return exactHann<2400>().data();
         case 1764:return exactHann<1764>().data();
         case 3528:return exactHann<3528>().data();
         case 8820:return exactHann<8820>().data();
@@ -76,7 +78,7 @@ inline const float* exactHannForLength(int length)noexcept{
     }
 }
 inline void prepareExactGrainWindows()noexcept{
-    for(int n:{882,960,1764,1920,3528,3840,4410,4800,8820,9600,17640,19200})(void)exactHannForLength(n);
+    for(int n:{882,960,1764,1920,3528,3840,4410,4800,8820,9600,17640,19200,2205,2400})(void)exactHannForLength(n);
 }
 inline float exactGrainWindow(int type,int age,int length)noexcept{
     if(type==0){if(const auto* values=exactHannForLength(length))return values[age];}
@@ -186,7 +188,10 @@ float renderGrains(GrainVoice& v,const GrainParams& p,const Sample* s,double not
             const double pitchFactor=p.pitchJitter==0.f?1.:std::exp2(pitchRandom*p.pitchJitter/1200.);
             target->step=(plan?plan->pitchScale:noteRatio*s->rate/sr)*pitchFactor*(p.reverse?-1.:1.);
             target->length=plan?plan->length:std::max(2,int(sr*std::clamp(double(p.size),5.,500.)*.001));
-            target->age=0;v.activeMask|=std::uint32_t(1)<<slot;
+            target->age=0;
+            // Resolve immutable Hann table once on grain birth, also when a different window is selected.
+            if(v.windowLengths[slot]!=target->length){v.windowLengths[slot]=target->length;v.windowTables[slot]=exactHannForLength(target->length);}
+            v.activeMask|=std::uint32_t(1)<<slot;
         }
         v.countdown=std::max(1.,(plan?plan->interval:sr/rate)*(1.+p.blur*.45*v.random()));
     }
@@ -206,10 +211,8 @@ float renderGrains(GrainVoice& v,const GrainParams& p,const Sample* s,double not
         const float fraction=float(g.pos-double(i));float x=std::lerp(mono[i],mono[j],fraction);
         float window;
         if(!p.experimentalWindow&&p.window==0){
-            if(v.windowLengths[slot]!=g.length){
-                v.windowLengths[slot]=g.length;
-                v.windowTables[slot]=exactHannForLength(g.length);
-            }
+            // Keep a fallback for copied or manually initialized test voices.
+            if(v.windowLengths[slot]!=g.length){v.windowLengths[slot]=g.length;v.windowTables[slot]=exactHannForLength(g.length);}
             const auto* table=v.windowTables[slot];
             window=table?table[g.age]:grainWindow(0,float(g.age)/float(g.length-1));
         }else window=p.experimentalWindow?fastGrainWindow(p.window,float(g.age)/float(g.length-1)):grainWindow(p.window,float(g.age)/float(g.length-1));
