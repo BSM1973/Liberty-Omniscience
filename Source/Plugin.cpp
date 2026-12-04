@@ -1651,9 +1651,9 @@ bool cosmosTestMultiImports(juce::AudioProcessor& p,const juce::File& wav,const 
   // Cache is warmed before measuring. No concurrent deletion is attempted.
   juce::String enduranceCsv="frames,sample_rate,blocks,rendered_seconds,edits,mean_budget_pct,p95_budget_pct,p99_budget_pct,peak_budget_pct,deadline_misses,rss_start,rss_peak_sampled,rss_end,cache_bytes_start,cache_bytes_end,cache_entries_start,cache_entries_end,finite,all_buses_energy,cache_stable\n";
   constexpr int enduranceSamples=48000*32,editPeriod=1024,notePeriod=8192;
-  juce::String enduranceModesCsv="frames,target_mode,callbacks,mean_budget_pct,peak_budget_pct,deadline_misses\n";
-  for(int frames:{32,64,128,256,512}){
-    x.prepareToPlay(48000,frames);x.multiOn.store(true);
+  juce::String enduranceModesCsv="frames,sample_rate,target_mode,callbacks,mean_budget_pct,peak_budget_pct,deadline_misses\n";
+  for(int rate:{48000,192000})for(int frames:{32,64,128,256,512}){
+    x.prepareToPlay(rate,frames);x.multiOn.store(true);
     for(int j=0;j<8;++j)for(int k=0;k<4;++k){
       ok=x.loadMultiSample(j,k,aiff).isEmpty()&&ok;
       ok=x.loadMultiSample(j,k,wav).isEmpty()&&ok;
@@ -1682,7 +1682,7 @@ bool cosmosTestMultiImports(juce::AudioProcessor& p,const juce::File& wav,const 
       }
       ++modeVisits[mode];
       const auto begin=juce::Time::getMillisecondCounterHiRes();x.processBlock(b,m);
-      double budget=(juce::Time::getMillisecondCounterHiRes()-begin)*48000./(10.*frames);
+      double budget=(juce::Time::getMillisecondCounterHiRes()-begin)*double(rate)/(10.*frames);
       if(!std::isfinite(budget)||budget<0){finite=false;budget=0;}
       timings[static_cast<std::size_t>(block)]=budget;total+=budget;peak=std::max(peak,budget);misses+=budget>100.;
       modeTotal[mode]+=budget;modePeak[mode]=std::max(modePeak[mode],budget);modeMiss[mode]+=budget>100.;
@@ -1694,11 +1694,11 @@ bool cosmosTestMultiImports(juce::AudioProcessor& p,const juce::File& wav,const 
     std::sort(timings.begin(),timings.end());
     const bool audible=std::all_of(energies.begin(),energies.end(),[](double e){return std::isfinite(e)&&e>1.e-8;});
     ok&=finite&&audible&&cacheStable&&edits==(enduranceSamples+editPeriod-1)/editPeriod&&std::all_of(modeVisits.begin(),modeVisits.end(),[](int count){return count>0;});
-    const auto row=juce::String(frames)+",48000,"+juce::String(blocks)+","+juce::String(enduranceSamples/48000)+","+juce::String(edits)+","+juce::String(total/blocks,6)+","+juce::String(timings[(95*blocks+99)/100-1],6)+","+juce::String(timings[(99*blocks+99)/100-1],6)+","+juce::String(peak,6)+","+juce::String(misses)+","+juce::String(juce::int64(rssStart))+","+juce::String(juce::int64(rssPeak))+","+juce::String(juce::int64(rssEnd))+","+juce::String(juce::int64(cacheStart))+","+juce::String(juce::int64(x.retainedBytes))+","+juce::String(juce::int64(entriesStart))+","+juce::String(juce::int64(x.retainedSamples.size()))+","+juce::String(int(finite))+","+juce::String(int(audible))+","+juce::String(int(cacheStable));
+    const auto row=juce::String(frames)+","+juce::String(rate)+","+juce::String(blocks)+","+juce::String(enduranceSamples/rate)+","+juce::String(edits)+","+juce::String(total/blocks,6)+","+juce::String(timings[(95*blocks+99)/100-1],6)+","+juce::String(timings[(99*blocks+99)/100-1],6)+","+juce::String(peak,6)+","+juce::String(misses)+","+juce::String(juce::int64(rssStart))+","+juce::String(juce::int64(rssPeak))+","+juce::String(juce::int64(rssEnd))+","+juce::String(juce::int64(cacheStart))+","+juce::String(juce::int64(x.retainedBytes))+","+juce::String(juce::int64(entriesStart))+","+juce::String(juce::int64(x.retainedSamples.size()))+","+juce::String(int(finite))+","+juce::String(int(audible))+","+juce::String(int(cacheStable));
     enduranceCsv+=row+"\n";juce::Logger::writeToLog("MULTI SHORT BUFFER ENDURANCE,"+row);
     int counted=0,countedMisses=0;
     for(int m=0;m<6;++m){const int n=modeVisits[m];counted+=n;countedMisses+=modeMiss[m];ok&=n>0;
-      enduranceModesCsv+=juce::String(frames)+","+juce::String(m)+","+juce::String(n)+","+juce::String(modeTotal[m]/std::max(1,n),6)+","+juce::String(modePeak[m],6)+","+juce::String(modeMiss[m])+"\n";
+      enduranceModesCsv+=juce::String(frames)+","+juce::String(rate)+","+juce::String(m)+","+juce::String(n)+","+juce::String(modeTotal[m]/std::max(1,n),6)+","+juce::String(modePeak[m],6)+","+juce::String(modeMiss[m])+"\n";
     }
     ok&=counted==blocks&&countedMisses==misses;x.releaseResources();
   }
