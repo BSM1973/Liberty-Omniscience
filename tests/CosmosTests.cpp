@@ -529,6 +529,45 @@ float referenceBlockEQA(GrainVoice& v,const GrainParams& p,const Sample* s,doubl
 }
 int main(){
  {
+   using Clock=std::chrono::steady_clock;
+   std::ofstream out("cosmos-phase-wrap-ab.csv");check(bool(out),"phase wrap AB open");out<<"workload,trial,renderer,ms\n";
+   std::array<double,8192> input{};
+   for(int workload=0;workload<3;++workload){
+     for(int i=0;i<int(input.size());++i){double x=double((i*7919)%8192)/8192.;input[i]=workload==0?x:(workload==1?x+.45:x*16.-8.);}
+     for(int trial=0;trial<8;++trial){double sum[2]{};for(int turn=0;turn<2;++turn){const int which=(trial+turn)%2;
+       const auto run=[&](auto optimized){for(int pass=0;pass<128;++pass)for(double x:input){if constexpr(decltype(optimized)::value)sum[which]+=cosmos::wrap(x);else sum[which]+=x-std::floor(x);}};
+       const auto begin=Clock::now();if(which)run(std::true_type{});else run(std::false_type{});const auto ms=std::chrono::duration<double,std::milli>(Clock::now()-begin).count();check(std::isfinite(ms)&&ms>0,"phase wrap finite AB time");out<<workload<<","<<trial<<","<<which<<","<<ms<<"\n";
+     }check(sum[0]==sum[1]&&sum[0]>0,"phase wrap AB checksum");}
+   }out.flush();check(bool(out),"phase wrap AB report written");
+ }
+ {
+   int checks=0;
+   for(int i=-524288;i<=524288;++i){const double x=double(i)/65536.;check(cosmos::wrap(x)==x-std::floor(x),"phase wrap exact reference");++checks;}
+   for(double x:{-0.,0.,std::nextafter(1.,0.),1.,std::nextafter(1.,2.),std::nextafter(2.,1.),2.,1.e20,-1.e20})check(cosmos::wrap(x)==x-std::floor(x)&&std::signbit(cosmos::wrap(x))==std::signbit(x-std::floor(x)),"phase wrap boundary sign");
+   check(checks==1048577,"phase wrap coverage");
+ }
+ {
+   using Clock=std::chrono::steady_clock;
+   auto analog=[](int,double phase,double){return float(std::sin(2*cosmos::hpi*phase));};
+   std::ofstream out("cosmos-fmam-static-ab.csv");check(bool(out),"FM AM AB open");out<<"sample_rate,mode,unison,detune,trial,renderer,ms\n";
+   int cases=0;
+   for(double sr:{48000.,192000.})for(auto mode:{cosmos::OscMode::fm,cosmos::OscMode::am})for(int un:{1,4,16})for(float detune:{0.f,13.f}){
+     double sum[2]{};cosmos::OscParams o;o.mode=mode;o.level=.73f;o.unison=un;o.detune=detune;o.depth=.6f;o.ratio=2.f;
+     for(int trial=0;trial<4;++trial)for(int turn=0;turn<2;++turn){int which=(trial+turn)%2;cosmos::HybridVoice v;const auto begin=Clock::now();for(int i=0;i<16384;++i){float r=0;float l=which?cosmos::renderHybrid(v,o,nullptr,261.625565/sr,sr,analog,120.,&r):cosmos::referenceHybrid31QA(v,o,nullptr,261.625565/sr,sr,analog,120.,&r);sum[which]+=double(l)*l+double(r)*r;}const double ms=std::chrono::duration<double,std::milli>(Clock::now()-begin).count();check(std::isfinite(ms)&&ms>0,"FM AM AB finite timing");out<<sr<<","<<int(mode)<<","<<un<<","<<detune<<","<<trial<<","<<which<<","<<ms<<"\n";}
+     check(sum[0]==sum[1]&&sum[0]>0,"FM AM AB exact checksum");++cases;
+   }check(cases==24,"FM AM AB configurations");out.flush();check(bool(out),"FM AM AB report written");
+ }
+ {
+   int cases=0;
+   auto analog=[](int,double phase,double){return float(std::sin(2*cosmos::hpi*phase));};
+   for(double sr:{44100.,48000.,88200.,96000.,176400.,192000.})for(auto mode:{cosmos::OscMode::fm,cosmos::OscMode::am})for(int un:{1,4,16})for(bool ring:{false,true}){
+     cosmos::HybridVoice a,b;cosmos::OscParams o;o.mode=mode;o.level=.73f;o.unison=un;o.ring=ring;
+     for(int i=0;i<8192;++i){o.depth=(i/97)%2?.6f:0.f;o.detune=(i/113)%2?13.f:0.f;o.ratio=(i/151)%2?2.f:.5f;o.sync=(i/521)%2!=0;o.drive=(i/193)%2?.3f:0.f;o.drift=(i/257)%2?0.f:3.f;
+       float ar=0,br=0;const float al=cosmos::renderHybrid(a,o,nullptr,261.625565/sr,sr,analog,120.,&ar);const float bl=cosmos::referenceHybrid31QA(b,o,nullptr,261.625565/sr,sr,analog,120.,&br);check(al==bl&&ar==br&&a.phase==b.phase&&a.mod==b.mod&&a.driftPhase==b.driftPhase&&a.syncPhase==b.syncPhase,"FM AM specialization exact");
+     }++cases;
+   }check(cases==72,"FM AM specialization coverage");
+ }
+ {
    int cases=0;
    for(double sr:{44100.,48000.,88200.,96000.,176400.,192000.})for(bool freeze:{false,true})for(bool prepared:{false,true}){
      cosmos::SampleData s;s.rate=48000;s.mono.resize(127,.5f);s.right.resize(127,-.25f);
