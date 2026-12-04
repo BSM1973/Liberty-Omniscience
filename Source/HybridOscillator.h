@@ -1,4 +1,5 @@
 #pragma once
+#include <type_traits>
 #include <array>
 #include <algorithm>
 #include <cmath>
@@ -49,7 +50,12 @@ struct OscParams {
     int experimentalInterpolation=0;
     const HDTable* userTable=nullptr;
 };
-inline double wrap(double x) noexcept {return x-std::floor(x);}
+inline double wrap(double x) noexcept {
+    // Normal phase advances are already in [0,2); preserve the general fallback.
+    if(x>0.&&x<1.)return x;
+    if(x>=1.&&x<2.)return x-1.;
+    return x-std::floor(x);
+}
 inline float wavetableHarmonic(int frame,int n) noexcept {
     float t=float(frame)/float(tableFrames-1);
     const float sine=n==1?1.f:0.f;
@@ -397,6 +403,24 @@ inline float renderHybridCore(HybridCore& v,const OscParams& o,const SampleData*
     const double fmDepth=double(o.depth)*6.;
     const float amHalfDepth=o.depth*.5f;
     const float amBase=1.f-amHalfDepth;
+    // Specialize the common static FM/AM path, keeping identical accumulation and phase state.
+    if((plainPitch||staticPitch)&&!o.ring&&o.drive<=0.f&&!o.sync&&(o.mode==OscMode::fm||o.mode==OscMode::am)){
+        const auto lane=[&](auto isFM,auto isStatic){
+            for(int u=0;u<un;++u){
+                const double dt=decltype(isStatic)::value?v.cachedDelta[u]:base;
+                const float m=needsModulator?float(std::sin(2*hpi*v.mod[u])):0.f;
+                float x;
+                if constexpr(decltype(isFM)::value)x=float(std::sin(2*hpi*v.phase[u]+fmDepth*m));
+                else x=analog(o.wave,v.phase[u],dt)*(amBase+amHalfDepth*m);
+                v.phase[u]=wrap(v.phase[u]+dt);
+                v.mod[u]=wrap(v.mod[u]+(decltype(isStatic)::value?v.cachedModDelta[u]:plainMod));
+                sum+=x;
+            }
+        };
+        if(o.mode==OscMode::fm){if(staticPitch)lane(std::true_type{},std::true_type{});else lane(std::true_type{},std::false_type{});}
+        else{if(staticPitch)lane(std::false_type{},std::true_type{});else lane(std::false_type{},std::false_type{});}
+        const float l=sum*o.level/float(un);if(right)*right=l;return l;
+    }
     for(int u=0;u<un;++u){
         double dt=base;
         if(staticPitch)dt=v.cachedDelta[u];

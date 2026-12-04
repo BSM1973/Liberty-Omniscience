@@ -1,7 +1,7 @@
 name: Omniscience - fast diagnostic
 on:
   push:
-    branches: [main]
+    branches: [qa/block-o-fmam-lanes]
   workflow_dispatch:
     inputs:
       nexus_long:
@@ -60,6 +60,7 @@ jobs:
           cat build/cosmos-static-pitch-ab.csv
           cat build/cosmos-consolidated-dsp-ab.csv
           cat build/cosmos-granular-cache-ab.csv
+          cat build/cosmos-fmam-static-ab.csv
           cat build/cosmos-granular-cache-trials.csv
       - uses: actions/upload-artifact@v4
         with:
@@ -70,6 +71,7 @@ jobs:
             build/cosmos-static-pitch-ab.csv
             build/cosmos-consolidated-dsp-ab.csv
             build/cosmos-granular-cache-ab.csv
+            build/cosmos-fmam-static-ab.csv
             build/cosmos-granular-cache-trials.csv
           if-no-files-found: error
       - name: Render 370 presets and verify processor state
