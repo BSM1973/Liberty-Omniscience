@@ -921,8 +921,8 @@ int main(){
    const std::array<cosmos::OscMode,6> modes={cosmos::OscMode::analog,cosmos::OscMode::wavetable,cosmos::OscMode::fm,cosmos::OscMode::am,cosmos::OscMode::sample,cosmos::OscMode::granular};
    int scenarios=0;
    for(double sr:{44100.,48000.,96000.,192000.}){
-     for(int cadence:{32,64,1024}){
-       for(int unison:{1,4}){
+     for(int cadence:{8,32,64,1024}){
+       for(int unison:{1,4,16}){
          for(bool ring:{false,true}){
            cosmos::HybridVoice actual,expected;cosmos::OscParams o;o.level=.73f;o.unison=unison;o.detune=13.f;o.ring=ring;o.grain.density=70.f;o.grain.size=20.f;
            ++scenarios;
@@ -938,7 +938,7 @@ int main(){
        }
      }
    }
-   check(scenarios==48,"hybrid crossfade workload count");
+   check(scenarios==96,"hybrid crossfade workload count");
  }
 
  {cosmos::SampleData s;s.rate=44100;s.mono.resize(4096);s.right.resize(4096);for(int i=0;i<4096;++i){s.mono[i]=float(std::sin(i*.027));s.right[i]=float(std::cos(i*.039));}for(bool stereo:{true,false}){if(!stereo)s.right.clear();for(bool prepared:{false,true})for(bool reverse:{false,true})for(bool stereoOutput:{false,true})for(float jitter:{0.f,37.f}){cosmos::GrainVoice a,b;a.seed(123456);b.seed(123456);cosmos::GrainParams p;p.size=23;p.density=70;p.pitchJitter=jitter;p.blur=.3f;p.reverse=reverse;p.experimentalPrepared=prepared;p.loopStart=.11f;p.loopEnd=.87f;for(int i=0;i<4096;++i){if(i==2048)p.pitchJitter=jitter==0.f?37.f:0.f;float ar=0,br=0;float al=cosmos::renderGrains(a,p,&s,1.3,48000,120,stereoOutput?&ar:nullptr),bl=cosmos::referenceRenderGrainsQA(b,p,&s,1.3,48000,120,stereoOutput?&br:nullptr);check(al==bl&&ar==br&&a.rng==b.rng&&a.countdown==b.countdown,"granular exact reference and RNG progression");for(size_t k=0;k<a.grains.size();++k)check(a.grains[k].pos==b.grains[k].pos&&a.grains[k].step==b.grains[k].step&&a.grains[k].age==b.grains[k].age&&a.grains[k].length==b.grains[k].length,"granular state equivalence");}}}
