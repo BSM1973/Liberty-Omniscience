@@ -542,7 +542,7 @@ int main(){
      for(int i=0;i<16384;++i){
        if(i==2048)p.window=1;if(i==4096)p.window=2;if(i==6144){p.window=0;p.size=20;}
        if(i==8192){p.reverse=true;p.experimentalWindow=true;}if(i==10240){p.experimentalWindow=false;p.size=23;}
-       if(i==12288){p.loopStart=.23f;p.loopEnd=.71f;p.freeze=true;}if(i==14336){p.freeze=false;p.position=.7f;}
+       if(i==12288){p.loopStart=.23f;p.loopEnd=.71f;p.freeze=true;}if(i==14336){p.freeze=false;p.position=.7f;p.experimentalPrepared=!p.experimentalPrepared;}
        const auto* source=stereo?&s:&mono;float ar=0,br=0;
        const float al=cosmos::renderGrains(a,p,source,1.3,sr,300.,&ar);
        const float bl=cosmos::referenceBlockEQA(b,p,source,1.3,sr,300.,&br);
