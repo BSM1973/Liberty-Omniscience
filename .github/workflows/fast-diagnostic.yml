@@ -1,7 +1,7 @@
 name: Omniscience - fast diagnostic
 on:
   push:
-    branches: [main]
+    branches: [qa/block-l-transition-profile]
   workflow_dispatch:
     inputs:
       nexus_long:
@@ -85,7 +85,7 @@ jobs:
         run: |
           cat cosmos-multi-buffer-matrix.csv
           cat cosmos-multi-short-buffer-endurance.csv
-          cat cosmos-multi-endurance-modes.csv
+          cat cosmos-multi-endurance-modes.csv cosmos-multi-transition-budget.csv
           cat cosmos-multi-concurrent-publication.csv
           cat cosmos-multi-deferred-reclaim.csv
       - uses: actions/upload-artifact@v4
@@ -101,6 +101,7 @@ jobs:
             cosmos-multi-buffer-detail.csv
             cosmos-multi-short-buffer-endurance.csv
             cosmos-multi-endurance-modes.csv
+            cosmos-multi-transition-budget.csv
             cosmos-multi-concurrent-publication.csv
             cosmos-multi-deferred-reclaim.csv
             cosmos-preset-audio/
