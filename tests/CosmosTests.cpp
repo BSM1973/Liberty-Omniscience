@@ -536,7 +536,7 @@ int main(){
    for(int i=0;i<8192;++i){s.mono[i]=float(std::sin(i*.027));s.right[i]=float(std::cos(i*.039));}
    auto mono=s;mono.right.clear();
    int cases=0;
-   for(double sr:{44100.,48000.,96000.,192000.})for(bool prepared:{false,true})for(bool stereo:{false,true})for(int shape=0;shape<3;++shape){
+   for(double sr:{44100.,48000.,88200.,96000.,176400.,192000.})for(bool prepared:{false,true})for(bool stereo:{false,true})for(int shape=0;shape<3;++shape){
      cosmos::GrainVoice a,b;a.seed(123456);b.seed(123456);
      cosmos::GrainParams p;p.experimentalPrepared=prepared;p.density=80;p.sync=true;p.size=100;
      if(shape==1){p.loopStart=.125f;p.loopEnd=.875f;}if(shape==2){p.loopStart=.113f;p.loopEnd=.873f;}
@@ -544,16 +544,17 @@ int main(){
        if(i==2048)p.window=1;if(i==4096)p.window=2;if(i==6144){p.window=0;p.size=20;}
        if(i==8192){p.reverse=true;p.experimentalWindow=true;}if(i==10240){p.experimentalWindow=false;p.size=23;}
        if(i==12288){p.loopStart=.23f;p.loopEnd=.71f;p.freeze=true;}if(i==14336){p.freeze=false;p.position=.7f;p.experimentalPrepared=!p.experimentalPrepared;}
+       p.density=(i/257)%2?31.f:80.f;p.sync=(i/389)%2==0;const double bpm=(i/577)%2?127.:300.;
        const auto* source=stereo?&s:&mono;float ar=0,br=0;
-       const float al=cosmos::renderGrains(a,p,source,1.3,sr,300.,&ar);
-       const float bl=cosmos::referenceBlockEQA(b,p,source,1.3,sr,300.,&br);
+       const float al=cosmos::renderGrains(a,p,source,1.3,sr,bpm,&ar);
+       const float bl=cosmos::referenceBlockEQA(b,p,source,1.3,sr,bpm,&br);
        check(al==bl&&ar==br&&a.activeMask==b.activeMask&&a.rng==b.rng&&a.scan==b.scan&&a.countdown==b.countdown,"block E exact granular cache");
        for(std::size_t k=0;k<a.grains.size();++k)check(a.grains[k].age==b.grains[k].age&&a.grains[k].pos==b.grains[k].pos&&a.grains[k].step==b.grains[k].step&&a.grains[k].length==b.grains[k].length,"block E grain state");
        if(i==8191){auto copy=a;a=copy;}
      }
      ++cases;
    }
-   check(cases==48,"block E case count");
+   check(cases==72,"block E case count");
    using Clock=std::chrono::steady_clock;
    for(int config=0;config<6;++config){
      double ms[2]{},sum[2]{};
@@ -879,7 +880,7 @@ int main(){
  {
    cosmos::prepareExactGrainWindows();
    int checked=0;
-   for(int length:{882,960,1920,3840,4410,4800,9600,19200,2,137,1234}){
+   for(int length:{882,960,1764,1920,3528,3840,4410,4800,8820,9600,17640,19200,2,137,1234}){
      for(int type:{0,1,2}){
        for(int age=0;age<length;++age){
          check(cosmos::exactGrainWindow(type,age,length)==cosmos::grainWindow(type,float(age)/float(length-1)),"exact discrete grain window");
@@ -887,7 +888,7 @@ int main(){
        }
      }
    }
-   check(checked==140955,"discrete grain window coefficient count");
+   check(checked==236211,"discrete grain window coefficient count");
  }
  {
    cosmos::SampleData s;s.rate=48000;s.mono.resize(8192);s.right.resize(8192);
