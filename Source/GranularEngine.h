@@ -186,12 +186,16 @@ float renderGrains(GrainVoice& v,const GrainParams& p,const Sample* s,double not
             const double pitchFactor=p.pitchJitter==0.f?1.:std::exp2(pitchRandom*p.pitchJitter/1200.);
             target->step=(plan?plan->pitchScale:noteRatio*s->rate/sr)*pitchFactor*(p.reverse?-1.:1.);
             target->length=plan?plan->length:std::max(2,int(sr*std::clamp(double(p.size),5.,500.)*.001));
-            target->age=0;v.activeMask|=std::uint32_t(1)<<slot;
+            target->age=0;
+            // Resolve immutable Hann table once on grain birth, also when a different window is selected.
+            if(v.windowLengths[slot]!=target->length){v.windowLengths[slot]=target->length;v.windowTables[slot]=exactHannForLength(target->length);}
+            v.activeMask|=std::uint32_t(1)<<slot;
         }
         v.countdown=std::max(1.,(plan?plan->interval:sr/rate)*(1.+p.blur*.45*v.random()));
     }
     bool stereo=false;if constexpr(requires{ s->stereo();s->right; })stereo=right&&s->stereo();
     const auto last=lastIndex;
+    const bool fullLoop=cached.integral&&cached.first==0&&cached.end==last+1;
     const auto* mono=s->mono.data();
     const float* stereoData=nullptr;
     if constexpr(requires{ s->stereo();s->right; }){if(stereo)stereoData=s->right.data();}
@@ -200,16 +204,15 @@ float renderGrains(GrainVoice& v,const GrainParams& p,const Sample* s,double not
     for(std::uint32_t pending=v.activeMask;pending;pending&=pending-1){
         const unsigned slot=std::countr_zero(pending);auto& g=v.grains[slot];
         g.pos=wrapPosition(g.pos);size_t i=std::min(size_t(g.pos),last);
-        const size_t j=cached.integral&&i>=cached.first&&i<cached.end
+        const size_t j=fullLoop?(i==last?0:i+1):
+            (cached.integral&&i>=cached.first&&i<cached.end
             ?std::min(i+1==cached.end?cached.first:i+1,last)
-            :std::min(std::size_t(wrapPosition(double(i)+1)),last);
+            :std::min(std::size_t(wrapPosition(double(i)+1)),last));
         const float fraction=float(g.pos-double(i));float x=std::lerp(mono[i],mono[j],fraction);
         float window;
         if(!p.experimentalWindow&&p.window==0){
-            if(v.windowLengths[slot]!=g.length){
-                v.windowLengths[slot]=g.length;
-                v.windowTables[slot]=exactHannForLength(g.length);
-            }
+            // Keep a fallback for copied or manually initialized test voices.
+            if(v.windowLengths[slot]!=g.length){v.windowLengths[slot]=g.length;v.windowTables[slot]=exactHannForLength(g.length);}
             const auto* table=v.windowTables[slot];
             window=table?table[g.age]:grainWindow(0,float(g.age)/float(g.length-1));
         }else window=p.experimentalWindow?fastGrainWindow(p.window,float(g.age)/float(g.length-1)):grainWindow(p.window,float(g.age)/float(g.length-1));
