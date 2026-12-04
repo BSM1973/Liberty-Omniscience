@@ -927,7 +927,7 @@ int main(){
            cosmos::HybridVoice actual,expected;cosmos::OscParams o;o.level=.73f;o.unison=unison;o.detune=13.f;o.ring=ring;o.grain.density=70.f;o.grain.size=20.f;
            ++scenarios;
            for(int i=0;i<12288;++i){
-             o.mode=modes[(i/cadence)%6];o.depth=(i/97)%2?.6f:0.f;o.drive=(i/193)%2?.3f:0.f;
+             o.mode=modes[(i/cadence)%6];o.depth=(i/97)%2?.6f:0.f;o.drive=(i/193)%2?.3f:0.f;o.detune=(i/113)%2?13.f:0.f;o.drift=(i/257)%2?0.f:3.f;
              const auto* source=(i/(cadence+7))%2?&a:&b;
              float ar=0,br=0;const float al=cosmos::renderHybrid(actual,o,source,261.625565/sr,sr,analog,120.,&ar);
              const float bl=cosmos::referenceHybrid31QA(expected,o,source,261.625565/sr,sr,analog,120.,&br);
