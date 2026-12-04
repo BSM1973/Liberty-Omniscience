@@ -529,6 +529,26 @@ float referenceBlockEQA(GrainVoice& v,const GrainParams& p,const Sample* s,doubl
 }
 int main(){
  {
+   int cases=0;
+   for(double sr:{44100.,48000.,88200.,96000.,176400.,192000.})for(bool freeze:{false,true})for(bool prepared:{false,true}){
+     cosmos::SampleData s;s.rate=48000;s.mono.resize(127,.5f);s.right.resize(127,-.25f);
+     cosmos::GrainVoice a,b;a.seed(123456);b.seed(123456);cosmos::GrainParams p;p.density=1;p.size=5;p.freeze=freeze;p.experimentalPrepared=prepared;
+     int silent=0;for(int i=0;i<65536;++i){float ar=1,br=1;const float al=cosmos::renderGrains(a,p,&s,1.3,sr,120.,&ar);const float bl=cosmos::referenceBlockEQA(b,p,&s,1.3,sr,120.,&br);check(al==bl&&ar==br&&a.rng==b.rng&&a.scan==b.scan&&a.countdown==b.countdown&&a.activeMask==b.activeMask,"sparse grain exact reference");if(a.activeMask==0&&al==0.f&&ar==0.f)++silent;}check(silent>0,"sparse grain silence coverage");++cases;
+   }check(cases==24,"sparse grain scenarios");
+ }
+ {
+   int cases=0;
+   for(int size:{2,3,7,127,8192})for(double sr:{44100.,48000.,96000.,192000.})for(bool reverse:{false,true}){
+     cosmos::SampleData s;s.rate=48000;s.mono.resize(size);s.right.resize(size);
+     for(int i=0;i<size;++i){s.mono[i]=float(std::sin(i*.1));s.right[i]=float(std::cos(i*.1));}
+     cosmos::GrainVoice a,b;a.seed(123456);b.seed(123456);cosmos::GrainParams p;p.reverse=reverse;p.size=20;p.density=80;p.sync=true;
+     for(int i=0;i<8192;++i){if(i==2048){p.loopStart=.17f;p.loopEnd=.87f;}if(i==4096){p.loopStart=0.f;p.loopEnd=1.f;}if(i==6144)p.reverse=!p.reverse;
+       float ar=0,br=0;const float al=cosmos::renderGrains(a,p,&s,1.3,sr,300.,&ar);const float bl=cosmos::referenceBlockEQA(b,p,&s,1.3,sr,300.,&br);
+       check(al==bl&&ar==br&&a.scan==b.scan&&a.rng==b.rng&&a.activeMask==b.activeMask,"full-loop exact stereo reference");
+     }++cases;
+   }check(cases==40,"full-loop scenario coverage");
+ }
+ {
    int checks=0;
    for(double n:{1.,2.,127.,8192.,16384.})for(int i=-65536;i<=65536;++i){
      const double x=double(i)*.25;
@@ -890,7 +910,7 @@ int main(){
  {
    cosmos::prepareExactGrainWindows();
    int checked=0;
-   for(int length:{882,960,1764,1920,3528,3840,4410,4800,8820,9600,17640,19200,2,137,1234}){
+   for(int length:{882,960,1764,1920,3528,3840,4410,4800,8820,9600,17640,19200,2205,2400,2,137,1234}){
      for(int type:{0,1,2}){
        for(int age=0;age<length;++age){
          check(cosmos::exactGrainWindow(type,age,length)==cosmos::grainWindow(type,float(age)/float(length-1)),"exact discrete grain window");
@@ -898,7 +918,7 @@ int main(){
        }
      }
    }
-   check(checked==236211,"discrete grain window coefficient count");
+   check(checked==250026,"discrete grain window coefficient count");
  }
  {
    cosmos::SampleData s;s.rate=48000;s.mono.resize(8192);s.right.resize(8192);
