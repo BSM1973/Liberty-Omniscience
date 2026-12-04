@@ -49,7 +49,12 @@ struct OscParams {
     int experimentalInterpolation=0;
     const HDTable* userTable=nullptr;
 };
-inline double wrap(double x) noexcept {return x-std::floor(x);}
+inline double wrap(double x) noexcept {
+    // Normal phase advances are already in [0,2); preserve the general fallback.
+    if(x>0.&&x<1.)return x;
+    if(x>=1.&&x<2.)return x-1.;
+    return x-std::floor(x);
+}
 inline float wavetableHarmonic(int frame,int n) noexcept {
     float t=float(frame)/float(tableFrames-1);
     const float sine=n==1?1.f:0.f;
@@ -211,7 +216,7 @@ struct HybridCore {
     GrainVoice grain;
     const SampleData* sourceSeen=nullptr;const SampleData* previousSource=nullptr;std::array<double,maxUnison> previousPos{};GrainVoice previousGrain;bool dualSource=false;OscMode previousMode=OscMode::analog;bool sourceInitialized=false;float lastL=0,lastR=0,fadeL=0,fadeR=0;int fadeRemaining=0,fadeLength=0;
     void beginSource(const SampleData* source,OscMode mode,double sr)noexcept{if(sourceInitialized&&(source!=sourceSeen||mode!=previousMode)){dualSource=fadeRemaining==0&&sourceSeen&&mode==previousMode;previousSource=dualSource?sourceSeen:nullptr;previousPos=samplePos;if(dualSource&&mode==OscMode::granular)previousGrain=grain;fadeL=lastL;fadeR=lastR;fadeLength=std::max(2,int(sr*.005));fadeRemaining=fadeLength;samplePos={};grain=GrainVoice{};}sourceSeen=source;previousMode=mode;sourceInitialized=true;}
-    float finishSource(float l,float r,float* right,float oldL=0,float oldR=0)noexcept{if(fadeRemaining>0){float t=1.f-float(fadeRemaining-1)/float(fadeLength-1);l=std::lerp(dualSource?oldL:fadeL,l,t);r=std::lerp(dualSource?oldR:fadeR,r,t);if(--fadeRemaining==0){dualSource=false;previousSource=nullptr;}}lastL=l;lastR=r;if(right)*right=r;return l;}
+    float finishSource(float l,float r,float* right,float oldL=0,float oldR=0)noexcept{if(fadeRemaining>0){float t=1.f-float(fadeRemaining-1)/float(fadeLength-1);const float fromL=dualSource?oldL:fadeL,fromR=dualSource?oldR:fadeR;const bool same=fromL==fromR&&l==r;l=std::lerp(fromL,l,t);r=same?l:std::lerp(fromR,r,t);if(--fadeRemaining==0){dualSource=false;previousSource=nullptr;}}lastL=l;lastR=r;if(right)*right=r;return l;}
     void seed(int osc,int layer,int note,std::uint64_t age) noexcept {
         grain.seed(std::uint32_t(age*131u+note*17u+layer*41u+osc*71u+1u));
         for(int u=0;u<maxUnison;++u){
@@ -255,8 +260,9 @@ struct HybridVoice:HybridCore {
     float finishMode(float l,float r,float oldL,float oldR,float* right)noexcept{
         if(modeRemaining>0){float t=1.f-float(modeRemaining-1)/float(modeLength-1);
             // The first sample remains exactly continuous, then the live outgoing engine takes over.
-            if(modeDual&&modeRemaining!=modeLength){l=std::lerp(oldL,l,t);r=std::lerp(oldR,r,t);}
-            else{l=std::lerp(modeStartL,l,t);r=std::lerp(modeStartR,r,t);}
+            const bool live=modeDual&&modeRemaining!=modeLength;
+            const float fromL=live?oldL:modeStartL,fromR=live?oldR:modeStartR;
+            const bool same=fromL==fromR&&l==r;l=std::lerp(fromL,l,t);r=same?l:std::lerp(fromR,r,t);
             if(--modeRemaining==0){modeDual=false;discardOutgoingSourceHistory();}
         }
         modeLastL=l;modeLastR=r;if(right)*right=r;return l;
