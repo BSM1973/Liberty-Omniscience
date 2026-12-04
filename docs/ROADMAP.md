@@ -457,3 +457,6 @@ Previous .39 dual green: 64/64 actual processor reclamations and reimports per p
 
 ## v0.8.5.52 MULTITIMBRAL FINAL CONSOLIDATION N
 .51 and all three M QA branches dual green. Integrate mono source/mode fade interpolation reuse, sparse grain empty-mask bypass, 24 sparse scenarios (1572864 frames) and 168 exact hybrid crossfade scenarios including 4096-frame edit cadence. Preserve previous tests and transition budget exports. Combined CI pending. No production concurrent reclamation or multicore, no v0.8.6. Functional equivalence is not a real-time certificate or a signed-zero bitwise guarantee.
+
+## v0.8.5.53 MULTITIMBRAL FINAL CONSOLIDATION O
+.52 and all three N QA branches dual green. Integrate exact phase wrap fast path, static FM/AM lane specialization and 72 reference scenarios plus 24 benchmark configurations (192 timings per platform). Compared with historical reference31, Windows median faster 24/24, macOS 12/24; these are not isolated comparisons against .52. Retain previous diagnostics and exact tests. Direct incremental comparison is a separate QA task. No production concurrent reclamation or multicore, no v0.8.6. Combined CI pending.
