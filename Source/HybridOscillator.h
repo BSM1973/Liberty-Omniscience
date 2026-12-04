@@ -387,6 +387,10 @@ inline float renderHybridCore(HybridCore& v,const OscParams& o,const SampleData*
     const bool independentStereo=o.mode==OscMode::sample;
     const float drive=1.f+o.drive*12.f;const float driveNorm=v.driveNormalization(o.drive);
     const bool needsModulator=o.ring||((o.mode==OscMode::fm||o.mode==OscMode::am)&&o.depth!=0.f);
+    const bool plainPitch=o.drift==0.f&&o.detune==0.f;
+    const double plainMod=plainPitch?std::min(.45,base*double(o.ratio)):0.;
+    const double plainSampleStep=plainPitch&&independentStereo&&sample?base*sr/261.625565*sample->rate/sr:0.;
+    const double plainPreviousStep=plainPitch&&independentStereo&&v.dualSource?base*v.previousSource->rate/261.625565:0.;
     const bool staticPitch=o.drift==0.f&&un>1&&o.detune!=0.f;
     if(staticPitch){prepareStaticPitch(v,o,base,un);prepareStaticModulation(v,o,un);}
     const double fmDepth=double(o.depth)*6.;
@@ -395,7 +399,7 @@ inline float renderHybridCore(HybridCore& v,const OscParams& o,const SampleData*
     for(int u=0;u<un;++u){
         double dt=base;
         if(staticPitch)dt=v.cachedDelta[u];
-        else{
+        else if(!plainPitch){
             double spread=un==1?0.:2.*u/(un-1)-1.;
             double drift=0;
             if(o.drift>0){
@@ -413,15 +417,15 @@ inline float renderHybridCore(HybridCore& v,const OscParams& o,const SampleData*
             case OscMode::am:x=analog(o.wave,v.phase[u],dt)*(amBase+amHalfDepth*m);break;
             case OscMode::sample:
                 sampleReadStereo(sample,v.samplePos[u],x,y);
-                if(sample)v.samplePos[u]+=dt*sr/261.625565*sample->rate/sr;
+                if(sample)v.samplePos[u]+=plainPitch?plainSampleStep:dt*sr/261.625565*sample->rate/sr;
                 break;
             default:x=analog(o.wave,v.phase[u],dt);break;
         }
-        float oldL=0,oldR=0;if(o.mode==OscMode::sample&&v.dualSource){sampleReadStereo(v.previousSource,v.previousPos[u],oldL,oldR);v.previousPos[u]+=dt*v.previousSource->rate/261.625565;}
+        float oldL=0,oldR=0;if(o.mode==OscMode::sample&&v.dualSource){sampleReadStereo(v.previousSource,v.previousPos[u],oldL,oldR);v.previousPos[u]+=plainPitch?plainPreviousStep:dt*v.previousSource->rate/261.625565;}
         if(o.ring){x*=m;if(independentStereo)y*=m;if(v.dualSource){oldL*=m;oldR*=m;}}
         if(o.drive>0){const bool same=independentStereo&&x==y;x=std::tanh(drive*x)/driveNorm;if(independentStereo)y=same?x:std::tanh(drive*y)/driveNorm;if(v.dualSource){const bool oldSame=oldL==oldR;oldL=std::tanh(drive*oldL)/driveNorm;oldR=oldSame?oldL:std::tanh(drive*oldR)/driveNorm;}}
         v.phase[u]=wrap(v.phase[u]+dt);
-        v.mod[u]=wrap(v.mod[u]+(staticPitch?v.cachedModDelta[u]:std::min(.45,dt*double(o.ratio))));
+        v.mod[u]=wrap(v.mod[u]+(staticPitch?v.cachedModDelta[u]:(plainPitch?plainMod:std::min(.45,dt*double(o.ratio)))));
         sum+=x;if(independentStereo)sumR+=y;if(v.dualSource){oldSum+=oldL;oldSumR+=oldR;}
     }
     float l=sum*o.level/float(un),r=independentStereo?sumR*o.level/float(un):l;if(usesSource){float outR=0;l=v.finishSource(l,r,&outR,oldSum*o.level/float(un),oldSumR*o.level/float(un));r=outR;}if(right)*right=r;return l;

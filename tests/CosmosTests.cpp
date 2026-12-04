@@ -542,7 +542,7 @@ int main(){
      for(int i=0;i<16384;++i){
        if(i==2048)p.window=1;if(i==4096)p.window=2;if(i==6144){p.window=0;p.size=20;}
        if(i==8192){p.reverse=true;p.experimentalWindow=true;}if(i==10240){p.experimentalWindow=false;p.size=23;}
-       if(i==12288){p.loopStart=.23f;p.loopEnd=.71f;p.freeze=true;}if(i==14336){p.freeze=false;p.position=.7f;}
+       if(i==12288){p.loopStart=.23f;p.loopEnd=.71f;p.freeze=true;}if(i==14336){p.freeze=false;p.position=.7f;p.experimentalPrepared=!p.experimentalPrepared;}
        const auto* source=stereo?&s:&mono;float ar=0,br=0;
        const float al=cosmos::renderGrains(a,p,source,1.3,sr,300.,&ar);
        const float bl=cosmos::referenceBlockEQA(b,p,source,1.3,sr,300.,&br);
@@ -921,13 +921,41 @@ int main(){
    const std::array<cosmos::OscMode,6> modes={cosmos::OscMode::analog,cosmos::OscMode::wavetable,cosmos::OscMode::fm,cosmos::OscMode::am,cosmos::OscMode::sample,cosmos::OscMode::granular};
    int scenarios=0;
    for(double sr:{44100.,48000.,96000.,192000.}){
+     for(int cadence:{8,32,64,1024}){
+       for(int unison:{1,4,16}){
+         for(bool ring:{false,true}){
+           cosmos::HybridVoice actual,expected;cosmos::OscParams o;o.level=.73f;o.unison=unison;o.detune=13.f;o.ring=ring;o.grain.density=70.f;o.grain.size=20.f;
+           ++scenarios;
+           for(int i=0;i<12288;++i){
+             o.mode=modes[(i/cadence)%6];o.depth=(i/97)%2?.6f:0.f;o.drive=(i/193)%2?.3f:0.f;
+             const auto* source=(i/(cadence+7))%2?&a:&b;
+             float ar=0,br=0;const float al=cosmos::renderHybrid(actual,o,source,261.625565/sr,sr,analog,120.,&ar);
+             const float bl=cosmos::referenceHybrid31QA(expected,o,source,261.625565/sr,sr,analog,120.,&br);
+             check(std::isfinite(al)&&std::isfinite(ar)&&al==bl&&ar==br,"hybrid crossfade exact reference");
+             check(actual.modeRemaining==expected.modeRemaining&&actual.modeDual==expected.modeDual&&actual.activeMode==expected.activeMode&&actual.fadeRemaining==expected.fadeRemaining&&actual.dualSource==expected.dualSource&&actual.phase==expected.phase&&actual.mod==expected.mod&&actual.samplePos==expected.samplePos&&actual.grain.rng==expected.grain.rng&&actual.outgoingSample==expected.outgoingSample&&actual.previousSource==expected.previousSource,"hybrid crossfade state equivalence");
+           }
+         }
+       }
+     }
+   }
+   check(scenarios==96,"hybrid crossfade workload count");
+ }
+
+ {
+   cosmos::SampleData a,b;a.rate=44100;b.rate=48000;
+   a.mono.resize(4096);a.right.resize(4096);b.mono.resize(4096);
+   for(int i=0;i<4096;++i){a.mono[i]=float(std::sin(i*.027));a.right[i]=float(std::cos(i*.039));b.mono[i]=float(std::cos(i*.017));}
+   auto analog=[](int,double phase,double){return float(std::sin(2*cosmos::hpi*phase));};
+   const std::array<cosmos::OscMode,6> modes={cosmos::OscMode::analog,cosmos::OscMode::wavetable,cosmos::OscMode::fm,cosmos::OscMode::am,cosmos::OscMode::sample,cosmos::OscMode::granular};
+   int scenarios=0;
+   for(double sr:{44100.,48000.,96000.,192000.}){
      for(int cadence:{32,64,1024}){
        for(int unison:{1,4}){
          for(bool ring:{false,true}){
            cosmos::HybridVoice actual,expected;cosmos::OscParams o;o.level=.73f;o.unison=unison;o.detune=13.f;o.ring=ring;o.grain.density=70.f;o.grain.size=20.f;
            ++scenarios;
            for(int i=0;i<12288;++i){
-             o.mode=modes[(i/cadence)%6];o.depth=(i/97)%2?.6f:0.f;o.drive=(i/193)%2?.3f:0.f;
+             o.mode=modes[(i/cadence)%6];o.depth=(i/97)%2?.6f:0.f;o.drive=(i/193)%2?.3f:0.f;o.detune=(i/113)%2?13.f:0.f;o.drift=(i/257)%2?0.f:3.f;
              const auto* source=(i/(cadence+7))%2?&a:&b;
              float ar=0,br=0;const float al=cosmos::renderHybrid(actual,o,source,261.625565/sr,sr,analog,120.,&ar);
              const float bl=cosmos::referenceHybrid31QA(expected,o,source,261.625565/sr,sr,analog,120.,&br);
