@@ -454,3 +454,6 @@ Previous .39 dual green: 64/64 actual processor reclamations and reimports per p
 
 ## v0.8.5.51 MULTITIMBRAL FINAL CONSOLIDATION M
 .50 and three L QA branches dual green. Integrate exact full-range loop interpolation (40 scenarios), 50ms Hann table coverage (250026 coefficient checks), transition-window budget reports (scheduled edit age, not actual fade instrumentation). Preserve 465000 endurance callbacks and all previous tests. Combined CI pending. No production concurrent reclamation or multicore, no v0.8.6; real-time certification open.
+
+## v0.8.5.52 MULTITIMBRAL FINAL CONSOLIDATION N
+.51 and all three M QA branches dual green. Integrate mono source/mode fade interpolation reuse, sparse grain empty-mask bypass, 24 sparse scenarios (1572864 frames) and 168 exact hybrid crossfade scenarios including 4096-frame edit cadence. Preserve previous tests and transition budget exports. Combined CI pending. No production concurrent reclamation or multicore, no v0.8.6. Functional equivalence is not a real-time certificate or a signed-zero bitwise guarantee.

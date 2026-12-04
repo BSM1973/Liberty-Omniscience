@@ -530,6 +530,14 @@ float referenceBlockEQA(GrainVoice& v,const GrainParams& p,const Sample* s,doubl
 int main(){
  {
    int cases=0;
+   for(double sr:{44100.,48000.,88200.,96000.,176400.,192000.})for(bool freeze:{false,true})for(bool prepared:{false,true}){
+     cosmos::SampleData s;s.rate=48000;s.mono.resize(127,.5f);s.right.resize(127,-.25f);
+     cosmos::GrainVoice a,b;a.seed(123456);b.seed(123456);cosmos::GrainParams p;p.density=1;p.size=5;p.freeze=freeze;p.experimentalPrepared=prepared;
+     int silent=0;for(int i=0;i<65536;++i){float ar=1,br=1;const float al=cosmos::renderGrains(a,p,&s,1.3,sr,120.,&ar);const float bl=cosmos::referenceBlockEQA(b,p,&s,1.3,sr,120.,&br);check(al==bl&&ar==br&&a.rng==b.rng&&a.scan==b.scan&&a.countdown==b.countdown&&a.activeMask==b.activeMask,"sparse grain exact reference");if(a.activeMask==0&&al==0.f&&ar==0.f)++silent;}check(silent>0,"sparse grain silence coverage");++cases;
+   }check(cases==24,"sparse grain scenarios");
+ }
+ {
+   int cases=0;
    for(int size:{2,3,7,127,8192})for(double sr:{44100.,48000.,96000.,192000.})for(bool reverse:{false,true}){
      cosmos::SampleData s;s.rate=48000;s.mono.resize(size);s.right.resize(size);
      for(int i=0;i<size;++i){s.mono[i]=float(std::sin(i*.1));s.right[i]=float(std::cos(i*.1));}
@@ -947,7 +955,7 @@ int main(){
    const std::array<cosmos::OscMode,6> modes={cosmos::OscMode::analog,cosmos::OscMode::wavetable,cosmos::OscMode::fm,cosmos::OscMode::am,cosmos::OscMode::sample,cosmos::OscMode::granular};
    int scenarios=0;
    for(double sr:{44100.,48000.,96000.,192000.}){
-     for(int cadence:{8,32,64,1024}){
+     for(int cadence:{8,32,64,1024,4096}){
        for(int unison:{1,4,16}){
          for(bool ring:{false,true}){
            cosmos::HybridVoice actual,expected;cosmos::OscParams o;o.level=.73f;o.unison=unison;o.detune=13.f;o.ring=ring;o.grain.density=70.f;o.grain.size=20.f;
@@ -964,7 +972,7 @@ int main(){
        }
      }
    }
-   check(scenarios==96,"hybrid crossfade workload count");
+   check(scenarios==120,"hybrid crossfade workload count");
  }
 
  {
