@@ -30,6 +30,9 @@ struct GrainVoice {
     std::uint32_t rng=1;
     GrainPlan plan{};
     GrainLoopCache loopCache{};
+    // Numeric controls only: no retained sample references or allocation.
+    float controlDensity=-1.f,controlSize=-1.f;bool controlSync=false;
+    double controlBpm=-1.,controlRate=1.,controlNormal=1.;
     std::array<int,16> windowLengths{};
     std::array<const float*,16> windowTables{};
     double lastRate=-1,lastSR=-1,lastBpm=-1,lastRatio=-1,lastSize=-1;
@@ -151,8 +154,14 @@ float renderGrains(GrainVoice& v,const GrainParams& p,const Sample* s,double not
     if(v.priorPosition!=p.position){v.scan=lo+(hi-lo)*p.position;v.priorPosition=p.position;}
     double speed=std::max(.125,double(p.stretch));
     if(!p.freeze)v.scan=wrapPosition(v.scan+(plan?plan->scanStep:(p.reverse?-1.:1.)*s->rate/sr/speed));
-    double rate=plan?plan->rate:std::clamp(double(p.density),1.,80.);
-    if(!plan&&p.sync)rate*=std::clamp(bpm,20.,300.)/60.;
+    if(!plan&&(v.controlDensity!=p.density||v.controlSize!=p.size||v.controlSync!=p.sync||(p.sync&&v.controlBpm!=bpm))){
+        v.controlDensity=p.density;v.controlSize=p.size;v.controlSync=p.sync;v.controlBpm=bpm;
+        v.controlRate=std::clamp(double(p.density),1.,80.);
+        if(p.sync)v.controlRate*=std::clamp(bpm,20.,300.)/60.;
+        const double overlap=v.controlRate*double(p.size)*.001;
+        v.controlNormal=std::max(1.,overlap*.55);
+    }
+    const double rate=plan?plan->rate:v.controlRate;
     if(--v.countdown<=0){
         const std::uint32_t freeMask=GrainVoice::allGrains&~v.activeMask;
         if(freeMask){
@@ -194,7 +203,6 @@ float renderGrains(GrainVoice& v,const GrainParams& p,const Sample* s,double not
         }else window=p.experimentalWindow?fastGrainWindow(p.window,float(g.age)/float(g.length-1)):grainWindow(p.window,float(g.age)/float(g.length-1));
         out+=x*window;if(stereoData)outR+=std::lerp(stereoData[i],stereoData[j],fraction)*window;++g.age;g.pos+=g.step;if(g.age>=g.length)v.activeMask&=~(std::uint32_t(1)<<slot);
     }
-    double overlap=rate*double(p.size)*.001;
-    float normal=float(plan?plan->normal:std::max(1.,overlap*.55));const float left=out/normal;if(right)*right=stereo?outR/normal:left;return left;
+    float normal=float(plan?plan->normal:v.controlNormal);const float left=out/normal;if(right)*right=stereo?outR/normal:left;return left;
 }
 }
