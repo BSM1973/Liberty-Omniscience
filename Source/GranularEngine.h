@@ -48,7 +48,7 @@ inline float grainWindow(int type,float x) noexcept {
 }
 // Exact discrete Hann coefficients, not an interpolated approximation.
 // Immutable tables are explicitly warmed at engine preparation, never rebuilt on edits.
-// Common 20 ms and 100 ms grains at 44.1/48/88.2/96/176.4/192 kHz; other lengths use the reference.
+// Common 20 ms, 50 ms and 100 ms grains at 44.1/48/88.2/96/176.4/192 kHz; other lengths use the reference.
 template<std::size_t N>
 inline const std::array<float,N>& exactHann(){
     static const auto values=[]{
@@ -61,6 +61,8 @@ inline const std::array<float,N>& exactHann(){
 inline const float* exactHannForLength(int length)noexcept{
     switch(length){
         case 882:return exactHann<882>().data();
+        case 2205:return exactHann<2205>().data();
+        case 2400:return exactHann<2400>().data();
         case 1764:return exactHann<1764>().data();
         case 3528:return exactHann<3528>().data();
         case 8820:return exactHann<8820>().data();
@@ -76,7 +78,7 @@ inline const float* exactHannForLength(int length)noexcept{
     }
 }
 inline void prepareExactGrainWindows()noexcept{
-    for(int n:{882,960,1764,1920,3528,3840,4410,4800,8820,9600,17640,19200})(void)exactHannForLength(n);
+    for(int n:{882,960,1764,1920,3528,3840,4410,4800,8820,9600,17640,19200,2205,2400})(void)exactHannForLength(n);
 }
 inline float exactGrainWindow(int type,int age,int length)noexcept{
     if(type==0){if(const auto* values=exactHannForLength(length))return values[age];}
@@ -195,6 +197,7 @@ float renderGrains(GrainVoice& v,const GrainParams& p,const Sample* s,double not
     }
     bool stereo=false;if constexpr(requires{ s->stereo();s->right; })stereo=right&&s->stereo();
     const auto last=lastIndex;
+    const bool fullLoop=cached.integral&&cached.first==0&&cached.end==last+1;
     const auto* mono=s->mono.data();
     const float* stereoData=nullptr;
     if constexpr(requires{ s->stereo();s->right; }){if(stereo)stereoData=s->right.data();}
@@ -203,9 +206,10 @@ float renderGrains(GrainVoice& v,const GrainParams& p,const Sample* s,double not
     for(std::uint32_t pending=v.activeMask;pending;pending&=pending-1){
         const unsigned slot=std::countr_zero(pending);auto& g=v.grains[slot];
         g.pos=wrapPosition(g.pos);size_t i=std::min(size_t(g.pos),last);
-        const size_t j=cached.integral&&i>=cached.first&&i<cached.end
+        const size_t j=fullLoop?(i==last?0:i+1):
+            (cached.integral&&i>=cached.first&&i<cached.end
             ?std::min(i+1==cached.end?cached.first:i+1,last)
-            :std::min(std::size_t(wrapPosition(double(i)+1)),last);
+            :std::min(std::size_t(wrapPosition(double(i)+1)),last));
         const float fraction=float(g.pos-double(i));float x=std::lerp(mono[i],mono[j],fraction);
         float window;
         if(!p.experimentalWindow&&p.window==0){
