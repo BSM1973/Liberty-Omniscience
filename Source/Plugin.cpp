@@ -1653,7 +1653,7 @@ bool cosmosTestMultiImports(juce::AudioProcessor& p,const juce::File& wav,const 
   constexpr int baseEditPeriod=1024,baseNotePeriod=8192;
   juce::String enduranceModesCsv="frames,sample_rate,target_mode,callbacks,mean_budget_pct,peak_budget_pct,deadline_misses\n";
   for(int rate:{48000,192000})for(int frames:{32,64,128,256,512}){
-    const int enduranceSamples=rate*(rate==48000?32:16),editPeriod=baseEditPeriod*(rate/48000),notePeriod=baseNotePeriod*(rate/48000);
+    const int enduranceSamples=rate*32,editPeriod=baseEditPeriod*(rate/48000),notePeriod=baseNotePeriod*(rate/48000);
     x.prepareToPlay(rate,frames);x.multiOn.store(true);
     for(int j=0;j<8;++j)for(int k=0;k<4;++k){
       ok=x.loadMultiSample(j,k,aiff).isEmpty()&&ok;

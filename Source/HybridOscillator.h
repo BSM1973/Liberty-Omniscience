@@ -387,7 +387,7 @@ inline float renderHybridCore(HybridCore& v,const OscParams& o,const SampleData*
     const bool independentStereo=o.mode==OscMode::sample;
     const float drive=1.f+o.drive*12.f;const float driveNorm=v.driveNormalization(o.drive);
     const bool needsModulator=o.ring||((o.mode==OscMode::fm||o.mode==OscMode::am)&&o.depth!=0.f);
-    const bool plainPitch=o.drift==0.f&&o.detune==0.f;
+    const bool plainPitch=o.drift==0.f&&(o.detune==0.f||un==1);
     const double plainMod=plainPitch?std::min(.45,base*double(o.ratio)):0.;
     const double plainSampleStep=plainPitch&&independentStereo&&sample?base*sr/261.625565*sample->rate/sr:0.;
     const double plainPreviousStep=plainPitch&&independentStereo&&v.dualSource?base*v.previousSource->rate/261.625565:0.;
