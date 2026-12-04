@@ -529,6 +529,25 @@ float referenceBlockEQA(GrainVoice& v,const GrainParams& p,const Sample* s,doubl
 }
 int main(){
  {
+   using Clock=std::chrono::steady_clock;
+   auto analog=[](int,double phase,double){return float(std::sin(2*cosmos::hpi*phase));};
+   std::ofstream out("cosmos-fmam-static-ab.csv");check(bool(out),"FM AM AB open");out<<"sample_rate,mode,unison,detune,trial,renderer,ms\n";
+   int cases=0;
+   for(double sr:{48000.,192000.})for(auto mode:{cosmos::OscMode::fm,cosmos::OscMode::am})for(int un:{1,4,16})for(float detune:{0.f,13.f}){
+     double sum[2]{};cosmos::OscParams o;o.mode=mode;o.level=.73f;o.unison=un;o.detune=detune;o.depth=.6f;o.ratio=2.f;
+     for(int trial=0;trial<4;++trial)for(int turn=0;turn<2;++turn){int which=(trial+turn)%2;cosmos::HybridVoice v;const auto begin=Clock::now();for(int i=0;i<16384;++i){float r=0;float l=which?cosmos::renderHybrid(v,o,nullptr,261.625565/sr,sr,analog,120.,&r):cosmos::referenceHybrid31QA(v,o,nullptr,261.625565/sr,sr,analog,120.,&r);sum[which]+=double(l)*l+double(r)*r;}const double ms=std::chrono::duration<double,std::milli>(Clock::now()-begin).count();check(std::isfinite(ms)&&ms>0,"FM AM AB finite timing");out<<sr<<","<<int(mode)<<","<<un<<","<<detune<<","<<trial<<","<<which<<","<<ms<<"\n";}
+     check(sum[0]==sum[1]&&sum[0]>0,"FM AM AB exact checksum");++cases;
+   }check(cases==24,"FM AM AB configurations");out.flush();check(bool(out),"FM AM AB report written");
+ }
+ {
+   int cases=0;
+   for(double sr:{44100.,48000.,88200.,96000.,176400.,192000.})for(bool freeze:{false,true})for(bool prepared:{false,true}){
+     cosmos::SampleData s;s.rate=48000;s.mono.resize(127,.5f);s.right.resize(127,-.25f);
+     cosmos::GrainVoice a,b;a.seed(123456);b.seed(123456);cosmos::GrainParams p;p.density=1;p.size=5;p.freeze=freeze;p.experimentalPrepared=prepared;
+     int silent=0;for(int i=0;i<65536;++i){float ar=1,br=1;const float al=cosmos::renderGrains(a,p,&s,1.3,sr,120.,&ar);const float bl=cosmos::referenceBlockEQA(b,p,&s,1.3,sr,120.,&br);check(al==bl&&ar==br&&a.rng==b.rng&&a.scan==b.scan&&a.countdown==b.countdown&&a.activeMask==b.activeMask,"sparse grain exact reference");if(a.activeMask==0&&al==0.f&&ar==0.f)++silent;}check(silent>0,"sparse grain silence coverage");++cases;
+   }check(cases==24,"sparse grain scenarios");
+ }
+ {
    int cases=0;
    for(int size:{2,3,7,127,8192})for(double sr:{44100.,48000.,96000.,192000.})for(bool reverse:{false,true}){
      cosmos::SampleData s;s.rate=48000;s.mono.resize(size);s.right.resize(size);
@@ -947,7 +966,7 @@ int main(){
    const std::array<cosmos::OscMode,6> modes={cosmos::OscMode::analog,cosmos::OscMode::wavetable,cosmos::OscMode::fm,cosmos::OscMode::am,cosmos::OscMode::sample,cosmos::OscMode::granular};
    int scenarios=0;
    for(double sr:{44100.,48000.,96000.,192000.}){
-     for(int cadence:{8,32,64,1024}){
+     for(int cadence:{8,32,64,1024,4096}){
        for(int unison:{1,4,16}){
          for(bool ring:{false,true}){
            cosmos::HybridVoice actual,expected;cosmos::OscParams o;o.level=.73f;o.unison=unison;o.detune=13.f;o.ring=ring;o.grain.density=70.f;o.grain.size=20.f;
@@ -964,7 +983,7 @@ int main(){
        }
      }
    }
-   check(scenarios==96,"hybrid crossfade workload count");
+   check(scenarios==120,"hybrid crossfade workload count");
  }
 
  {

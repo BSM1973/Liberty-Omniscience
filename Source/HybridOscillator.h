@@ -1,4 +1,5 @@
 #pragma once
+#include <type_traits>
 #include <array>
 #include <algorithm>
 #include <cmath>
@@ -211,7 +212,7 @@ struct HybridCore {
     GrainVoice grain;
     const SampleData* sourceSeen=nullptr;const SampleData* previousSource=nullptr;std::array<double,maxUnison> previousPos{};GrainVoice previousGrain;bool dualSource=false;OscMode previousMode=OscMode::analog;bool sourceInitialized=false;float lastL=0,lastR=0,fadeL=0,fadeR=0;int fadeRemaining=0,fadeLength=0;
     void beginSource(const SampleData* source,OscMode mode,double sr)noexcept{if(sourceInitialized&&(source!=sourceSeen||mode!=previousMode)){dualSource=fadeRemaining==0&&sourceSeen&&mode==previousMode;previousSource=dualSource?sourceSeen:nullptr;previousPos=samplePos;if(dualSource&&mode==OscMode::granular)previousGrain=grain;fadeL=lastL;fadeR=lastR;fadeLength=std::max(2,int(sr*.005));fadeRemaining=fadeLength;samplePos={};grain=GrainVoice{};}sourceSeen=source;previousMode=mode;sourceInitialized=true;}
-    float finishSource(float l,float r,float* right,float oldL=0,float oldR=0)noexcept{if(fadeRemaining>0){float t=1.f-float(fadeRemaining-1)/float(fadeLength-1);l=std::lerp(dualSource?oldL:fadeL,l,t);r=std::lerp(dualSource?oldR:fadeR,r,t);if(--fadeRemaining==0){dualSource=false;previousSource=nullptr;}}lastL=l;lastR=r;if(right)*right=r;return l;}
+    float finishSource(float l,float r,float* right,float oldL=0,float oldR=0)noexcept{if(fadeRemaining>0){float t=1.f-float(fadeRemaining-1)/float(fadeLength-1);const float fromL=dualSource?oldL:fadeL,fromR=dualSource?oldR:fadeR;const bool same=fromL==fromR&&l==r;l=std::lerp(fromL,l,t);r=same?l:std::lerp(fromR,r,t);if(--fadeRemaining==0){dualSource=false;previousSource=nullptr;}}lastL=l;lastR=r;if(right)*right=r;return l;}
     void seed(int osc,int layer,int note,std::uint64_t age) noexcept {
         grain.seed(std::uint32_t(age*131u+note*17u+layer*41u+osc*71u+1u));
         for(int u=0;u<maxUnison;++u){
@@ -255,8 +256,9 @@ struct HybridVoice:HybridCore {
     float finishMode(float l,float r,float oldL,float oldR,float* right)noexcept{
         if(modeRemaining>0){float t=1.f-float(modeRemaining-1)/float(modeLength-1);
             // The first sample remains exactly continuous, then the live outgoing engine takes over.
-            if(modeDual&&modeRemaining!=modeLength){l=std::lerp(oldL,l,t);r=std::lerp(oldR,r,t);}
-            else{l=std::lerp(modeStartL,l,t);r=std::lerp(modeStartR,r,t);}
+            const bool live=modeDual&&modeRemaining!=modeLength;
+            const float fromL=live?oldL:modeStartL,fromR=live?oldR:modeStartR;
+            const bool same=fromL==fromR&&l==r;l=std::lerp(fromL,l,t);r=same?l:std::lerp(fromR,r,t);
             if(--modeRemaining==0){modeDual=false;discardOutgoingSourceHistory();}
         }
         modeLastL=l;modeLastR=r;if(right)*right=r;return l;
@@ -396,6 +398,23 @@ inline float renderHybridCore(HybridCore& v,const OscParams& o,const SampleData*
     const double fmDepth=double(o.depth)*6.;
     const float amHalfDepth=o.depth*.5f;
     const float amBase=1.f-amHalfDepth;
+    // Specialize the common static FM/AM path, keeping identical accumulation and phase state.
+    if((plainPitch||staticPitch)&&!o.ring&&o.drive<=0.f&&!o.sync&&(o.mode==OscMode::fm||o.mode==OscMode::am)){
+        const auto lane=[&](auto isFM){
+            for(int u=0;u<un;++u){
+                const double dt=staticPitch?v.cachedDelta[u]:base;
+                const float m=needsModulator?float(std::sin(2*hpi*v.mod[u])):0.f;
+                float x;
+                if constexpr(decltype(isFM)::value)x=float(std::sin(2*hpi*v.phase[u]+fmDepth*m));
+                else x=analog(o.wave,v.phase[u],dt)*(amBase+amHalfDepth*m);
+                v.phase[u]=wrap(v.phase[u]+dt);
+                v.mod[u]=wrap(v.mod[u]+(staticPitch?v.cachedModDelta[u]:plainMod));
+                sum+=x;
+            }
+        };
+        if(o.mode==OscMode::fm)lane(std::true_type{});else lane(std::false_type{});
+        const float l=sum*o.level/float(un);if(right)*right=l;return l;
+    }
     for(int u=0;u<un;++u){
         double dt=base;
         if(staticPitch)dt=v.cachedDelta[u];
