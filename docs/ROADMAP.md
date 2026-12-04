@@ -436,3 +436,6 @@ Previous .39 dual green: 64/64 actual processor reclamations and reimports per p
 
 ## v0.8.5.45 MULTITIMBRAL FINAL CONSOLIDATION G
 .44 dual green. Independent high-rate and lifetime QA dual green; integrate 15 rate/buffer configurations (48/96/192 kHz), 384 sequential reclaim cycles and 256 concurrent cycles per short buffer with 16 post callbacks. Preserve 93000 equal-time endurance callbacks. Crossfade QA Windows green, macOS artifact transfer timeout; retry separately, not merged. Two separate candidate DSP branches for numeric loop bounds and zero-detune pitch. No production concurrent reclamation or multicore, no v0.8.6. CI pending.
+
+## v0.8.5.46 MULTITIMBRAL FINAL CONSOLIDATION H
+.45 and all three independent QA branches dual green. Integrate numeric loop bounds cache and zero-detune scalar pitch/modulation path. Preserve 96 fixed-parameter crossfade scenarios plus 48 dynamic pitch/drift scenarios, and prepared-plan toggles. Windows granular AB was favorable, macOS mixed; not a controlled comparison against .45, no incremental speed claim. No production concurrent reclamation or multicore, no v0.8.6. Combined CI pending.

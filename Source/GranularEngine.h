@@ -16,7 +16,7 @@ struct GrainParams {
 };
 struct Grain {double pos=0,step=0;int age=0,length=0;};
 // Only immutable window coefficients and numeric loop metadata are cached; never sample pointers.
-struct GrainLoopCache {double lo=-1,hi=-1;std::size_t last=0,first=0,end=0;bool integral=false;};
+struct GrainLoopCache {double lo=-1,hi=-1;std::size_t last=0,first=0,end=0;bool integral=false;float rawStart=-1.f,rawEnd=-1.f;double span=1.;};
 struct GrainPlan {
     double lo=0,hi=0,scanStep=0,rate=0,interval=0,normal=1,pitchScale=0;
     int length=2;
@@ -136,16 +136,17 @@ template<class Sample>
 float renderGrains(GrainVoice& v,const GrainParams& p,const Sample* s,double noteRatio,double sr,double bpm,float* right=nullptr) noexcept {
     if(right)*right=0;if(!s||s->mono.size()<2)return 0;
     const GrainPlan* plan=p.experimentalPrepared?&prepareGrainPlan(v,p,*s,noteRatio,sr,bpm):nullptr;
-    double end=double(s->mono.size()),lo=plan?plan->lo:std::clamp(double(p.loopStart),0.,.999)*end;
-    double hi=plan?plan->hi:std::clamp(double(p.loopEnd),0.,1.)*end;
-    lo=std::min(lo,end-1.);hi=std::clamp(hi,lo+1.,end);
     const auto lastIndex=s->mono.size()-1;
     auto& cached=v.loopCache;
-    if(cached.lo!=lo||cached.hi!=hi||cached.last!=lastIndex){
+    if(cached.lo<0.||cached.last!=lastIndex||cached.rawStart!=p.loopStart||cached.rawEnd!=p.loopEnd){
+        const double end=double(s->mono.size());
+        double lo=plan?plan->lo:std::clamp(double(p.loopStart),0.,.999)*end;
+        double hi=plan?plan->hi:std::clamp(double(p.loopEnd),0.,1.)*end;
+        lo=std::min(lo,end-1.);hi=std::clamp(hi,lo+1.,end);
         const GrainLoopRead fresh(lo,hi,lastIndex);
-        cached={lo,hi,lastIndex,fresh.first,fresh.end,fresh.integral};
+        cached={lo,hi,lastIndex,fresh.first,fresh.end,fresh.integral,p.loopStart,p.loopEnd,fresh.span};
     }
-    const double span=std::max(1.,hi-lo);
+    const double lo=cached.lo,hi=cached.hi,span=cached.span;
     const auto wrapPosition=[&](double x)noexcept{return grainWrapSpan(x,lo,span);};
     if(v.priorPosition!=p.position){v.scan=lo+(hi-lo)*p.position;v.priorPosition=p.position;}
     double speed=std::max(.125,double(p.stretch));
