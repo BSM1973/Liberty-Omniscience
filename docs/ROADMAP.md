@@ -433,3 +433,6 @@ Previous .39 dual green: 64/64 actual processor reclamations and reimports per p
 
 ## v0.8.5.44 MULTITIMBRAL FINAL CONSOLIDATION F — qualification
 .43 dual green. Windows six granular AB timings improved in that run; macOS mixed. Deadline misses remain. Double alternating AB repeats, assert positive finite timings and equal audio checksum; extend equal-duration 32-second processor endurance to all five buffers (93000 callbacks). Separate QA branches qualify crossfade, lifetime and high-rate workloads. No production DSP change or speed claim in this commit, no multicore, no v0.8.6. CI pending.
+
+## v0.8.5.45 MULTITIMBRAL FINAL CONSOLIDATION G
+.44 dual green. Independent high-rate and lifetime QA dual green; integrate 15 rate/buffer configurations (48/96/192 kHz), 384 sequential reclaim cycles and 256 concurrent cycles per short buffer with 16 post callbacks. Preserve 93000 equal-time endurance callbacks. Crossfade QA Windows green, macOS artifact transfer timeout; retry separately, not merged. Two separate candidate DSP branches for numeric loop bounds and zero-detune pitch. No production concurrent reclamation or multicore, no v0.8.6. CI pending.
