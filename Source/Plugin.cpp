@@ -1652,6 +1652,7 @@ bool cosmosTestMultiImports(juce::AudioProcessor& p,const juce::File& wav,const 
   juce::String enduranceCsv="frames,sample_rate,blocks,rendered_seconds,edits,mean_budget_pct,p95_budget_pct,p99_budget_pct,peak_budget_pct,deadline_misses,rss_start,rss_peak_sampled,rss_end,cache_bytes_start,cache_bytes_end,cache_entries_start,cache_entries_end,finite,all_buses_energy,cache_stable\n";
   constexpr int baseEditPeriod=1024,baseNotePeriod=8192;
   juce::String enduranceModesCsv="frames,sample_rate,target_mode,callbacks,mean_budget_pct,peak_budget_pct,deadline_misses\n";
+  juce::String transitionCsv="frames,sample_rate,target_mode,edit_window,callbacks,mean_budget_pct,peak_budget_pct,deadline_misses\n";
   for(int rate:{48000,192000})for(int frames:{32,64,128,256,512}){
     const int enduranceSamples=rate*32,editPeriod=baseEditPeriod*(rate/48000),notePeriod=baseNotePeriod*(rate/48000);
     x.prepareToPlay(rate,frames);x.multiOn.store(true);
@@ -1667,6 +1668,7 @@ bool cosmosTestMultiImports(juce::AudioProcessor& p,const juce::File& wav,const 
     juce::AudioBuffer<float> b(16,frames);juce::MidiBuffer m;m.ensureSize(4096);
     std::array<double,8> energies{};std::array<int,6> modeVisits{};
     std::array<double,6> modeTotal{},modePeak{};std::array<int,6> modeMiss{};
+    std::array<std::array<double,2>,6> transitionTotal{},transitionPeak{};std::array<std::array<int,2>,6> transitionCount{},transitionMiss{};
     bool finite=true,cacheStable=true;int mode=5,edits=0,misses=0;double total=0,peak=0;
     for(int block=0;block<blocks;++block){
       const int offset=block*frames;b.clear();m.clear();
@@ -1687,6 +1689,9 @@ bool cosmosTestMultiImports(juce::AudioProcessor& p,const juce::File& wav,const 
       if(!std::isfinite(budget)||budget<0){finite=false;budget=0;}
       timings[static_cast<std::size_t>(block)]=budget;total+=budget;peak=std::max(peak,budget);misses+=budget>100.;
       modeTotal[mode]+=budget;modePeak[mode]=std::max(modePeak[mode],budget);modeMiss[mode]+=budget>100.;
+      // Classify by scheduled edit age; this is not direct instrumentation of active fades.
+      const int nearEdit=(offset%editPeriod)<std::max(2,int(rate*.005))?1:0;
+      ++transitionCount[mode][nearEdit];transitionTotal[mode][nearEdit]+=budget;transitionPeak[mode][nearEdit]=std::max(transitionPeak[mode][nearEdit],budget);transitionMiss[mode][nearEdit]+=budget>100.;
       for(int ch=0;ch<16;++ch)for(int i=0;i<frames;++i){const float f=b.getSample(ch,i);finite&=std::isfinite(f);energies[ch/2]+=double(f)*f;}
       cacheStable&=x.retainedBytes==cacheStart&&x.retainedSamples.size()==entriesStart;
       if(offset%notePeriod==0)rssPeak=std::max(rssPeak,x.multiResidentBytes());
@@ -1701,10 +1706,15 @@ bool cosmosTestMultiImports(juce::AudioProcessor& p,const juce::File& wav,const 
     for(int m=0;m<6;++m){const int n=modeVisits[m];counted+=n;countedMisses+=modeMiss[m];ok&=n>0;
       enduranceModesCsv+=juce::String(frames)+","+juce::String(rate)+","+juce::String(m)+","+juce::String(n)+","+juce::String(modeTotal[m]/std::max(1,n),6)+","+juce::String(modePeak[m],6)+","+juce::String(modeMiss[m])+"\n";
     }
-    ok&=counted==blocks&&countedMisses==misses;x.releaseResources();
+    int transitionBlocks=0,transitionMisses=0;
+    for(int m=0;m<6;++m)for(int e=0;e<2;++e){const int n=transitionCount[m][e];transitionBlocks+=n;transitionMisses+=transitionMiss[m][e];ok&=n>0;
+      transitionCsv+=juce::String(frames)+","+juce::String(rate)+","+juce::String(m)+","+juce::String(e)+","+juce::String(n)+","+juce::String(transitionTotal[m][e]/std::max(1,n),6)+","+juce::String(transitionPeak[m][e],6)+","+juce::String(transitionMiss[m][e])+"\n";
+    }
+    ok&=counted==blocks&&countedMisses==misses&&transitionBlocks==blocks&&transitionMisses==misses;x.releaseResources();
   }
   ok&=juce::File::getCurrentWorkingDirectory().getChildFile("cosmos-multi-short-buffer-endurance.csv").replaceWithText(enduranceCsv);
   ok&=juce::File::getCurrentWorkingDirectory().getChildFile("cosmos-multi-endurance-modes.csv").replaceWithText(enduranceModesCsv);
+  ok&=juce::File::getCurrentWorkingDirectory().getChildFile("cosmos-multi-transition-budget.csv").replaceWithText(transitionCsv);
   // Real processor with one audio owner and two cache-publishing threads.
   // All sample objects remain retained until both publishers and rendering stop.
   juce::String concurrentCsv="frames,callbacks,publishers,load_calls,overlap_observations,forced_conflicts,cache_bytes_before,cache_bytes_after,entries_before,entries_after,finite,all_buses_energy,cache_stable,deadline_misses\n";

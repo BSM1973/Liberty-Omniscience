@@ -451,3 +451,6 @@ Previous .39 dual green: 64/64 actual processor reclamations and reimports per p
 
 ## v0.8.5.50 MULTITIMBRAL FINAL CONSOLIDATION L
 .49 and all three K QA branches dual green. Integrate exact immutable Hann selection at grain birth (fallback for manually initialized states), single-unison zero-spread pitch optimization, and equal 32-second processor endurance per buffer at 48 and 192 kHz (465000 callbacks total per platform). Preserve prior tests and diagnostic exports. No production concurrent reclamation or multicore, no v0.8.6. Combined CI pending; deadline misses are observations, not a real-time certificate.
+
+## v0.8.5.51 MULTITIMBRAL FINAL CONSOLIDATION M
+.50 and three L QA branches dual green. Integrate exact full-range loop interpolation (40 scenarios), 50ms Hann table coverage (250026 coefficient checks), transition-window budget reports (scheduled edit age, not actual fade instrumentation). Preserve 465000 endurance callbacks and all previous tests. Combined CI pending. No production concurrent reclamation or multicore, no v0.8.6; real-time certification open.

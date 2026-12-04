@@ -85,7 +85,7 @@ jobs:
         run: |
           cat cosmos-multi-buffer-matrix.csv
           cat cosmos-multi-short-buffer-endurance.csv
-          cat cosmos-multi-endurance-modes.csv
+          cat cosmos-multi-endurance-modes.csv cosmos-multi-transition-budget.csv
           cat cosmos-multi-concurrent-publication.csv
           cat cosmos-multi-deferred-reclaim.csv
       - uses: actions/upload-artifact@v4
@@ -101,6 +101,7 @@ jobs:
             cosmos-multi-buffer-detail.csv
             cosmos-multi-short-buffer-endurance.csv
             cosmos-multi-endurance-modes.csv
+            cosmos-multi-transition-budget.csv
             cosmos-multi-concurrent-publication.csv
             cosmos-multi-deferred-reclaim.csv
             cosmos-preset-audio/
@@ -249,12 +250,12 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: runner.os == 'macOS'
         with:
-          name: Omniscience-v0.8.5.50-macOS-ARM64
+          name: Omniscience-v0.8.5.51-macOS-ARM64
           path: Omniscience-macOS-ARM64.zip
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Windows'
         with:
-          name: Omniscience-v0.8.5.50-Windows-x64
+          name: Omniscience-v0.8.5.51-Windows-x64
           path: Omniscience-Windows-x64.zip
           if-no-files-found: error
