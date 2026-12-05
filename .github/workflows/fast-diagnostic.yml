@@ -1,7 +1,7 @@
 name: Omniscience - fast diagnostic
 on:
   push:
-    branches: [qa/block-t-reference]
+    branches: [qa/block-u-reference-repeat]
   workflow_dispatch:
     inputs:
       nexus_long:
@@ -264,12 +264,12 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: runner.os == 'macOS'
         with:
-          name: Omniscience-QA-T-reference-macOS-ARM64
+          name: Omniscience-QA-U-reference-macOS-ARM64
           path: Omniscience-macOS-ARM64.zip
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Windows'
         with:
-          name: Omniscience-QA-T-reference-Windows-x64
+          name: Omniscience-QA-U-reference-Windows-x64
           path: Omniscience-Windows-x64.zip
           if-no-files-found: error
