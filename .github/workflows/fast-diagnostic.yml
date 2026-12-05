@@ -1,7 +1,7 @@
 name: Omniscience - fast diagnostic
 on:
   push:
-    branches: [main]
+    branches: [qa/block-p-wrap-core-ab]
   workflow_dispatch:
     inputs:
       nexus_long:
@@ -60,6 +60,9 @@ jobs:
           cat build/cosmos-static-pitch-ab.csv
           cat build/cosmos-consolidated-dsp-ab.csv
           cat build/cosmos-granular-cache-ab.csv
+          cat build/cosmos-fmam-wrap-core-ab.csv
+          cat build/cosmos-phase-wrap-ab.csv
+          cat build/cosmos-fmam-incremental-ab.csv
           cat build/cosmos-fmam-static-ab.csv
           cat build/cosmos-granular-cache-trials.csv
       - uses: actions/upload-artifact@v4
@@ -71,6 +74,9 @@ jobs:
             build/cosmos-static-pitch-ab.csv
             build/cosmos-consolidated-dsp-ab.csv
             build/cosmos-granular-cache-ab.csv
+            build/cosmos-fmam-wrap-core-ab.csv
+            build/cosmos-phase-wrap-ab.csv
+            build/cosmos-fmam-incremental-ab.csv
             build/cosmos-fmam-static-ab.csv
             build/cosmos-granular-cache-trials.csv
           if-no-files-found: error
@@ -252,12 +258,12 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: runner.os == 'macOS'
         with:
-          name: Omniscience-v0.8.5.53-macOS-ARM64
+          name: Omniscience-v0.8.5.54-macOS-ARM64
           path: Omniscience-macOS-ARM64.zip
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Windows'
         with:
-          name: Omniscience-v0.8.5.53-Windows-x64
+          name: Omniscience-v0.8.5.54-Windows-x64
           path: Omniscience-Windows-x64.zip
           if-no-files-found: error

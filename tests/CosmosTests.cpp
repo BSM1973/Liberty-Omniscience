@@ -529,6 +529,50 @@ float referenceBlockEQA(GrainVoice& v,const GrainParams& p,const Sample* s,doubl
 }
 int main(){
  {
+   using Clock=std::chrono::steady_clock;
+   auto analog=[](int,double phase,double){return float(std::sin(2*cosmos::hpi*phase));};
+   std::ofstream out("cosmos-fmam-wrap-core-ab.csv");check(bool(out),"core wrap FM AM AB open");out<<"sample_rate,mode,unison,detune,trial,fast_wrap,ms\n";
+   int cases=0;
+   for(double sr:{48000.,192000.})for(auto mode:{cosmos::OscMode::fm,cosmos::OscMode::am})for(int un:{1,4,16})for(float detune:{0.f,13.f}){
+     cosmos::OscParams o;o.mode=mode;o.level=.73f;o.unison=un;o.detune=detune;o.depth=.6f;o.ratio=2.f;
+     for(int trial=0;trial<8;++trial){double sum[2]{};cosmos::HybridCore v[2];
+       for(int turn=0;turn<2;++turn){int which=(trial+turn)%2;
+         auto run=[&](auto specialized){for(int i=0;i<65536;++i){float rr=0;float l=cosmos::renderHybridCore<decltype(analog),true,1,decltype(specialized)::value>(v[which],o,nullptr,261.625565/sr,sr,analog,120.,&rr);sum[which]+=double(l)*l+double(rr)*rr;}};
+         const auto begin=Clock::now();if(which)run(std::true_type{});else run(std::false_type{});const double ms=std::chrono::duration<double,std::milli>(Clock::now()-begin).count();check(std::isfinite(ms)&&ms>0,"core wrap FM AM finite timing");out<<sr<<","<<int(mode)<<","<<un<<","<<detune<<","<<trial<<","<<which<<","<<ms<<"\n";
+       }
+       check(sum[0]==sum[1]&&sum[0]>0&&v[0].phase==v[1].phase&&v[0].mod==v[1].mod&&v[0].syncPhase==v[1].syncPhase,"core wrap FM AM checksum and state");
+     }++cases;
+   }check(cases==24,"core wrap FM AM configurations");out.flush();check(bool(out),"core wrap FM AM report written");
+ }
+ {
+   using Clock=std::chrono::steady_clock;
+   std::ofstream out("cosmos-phase-wrap-ab.csv");check(bool(out),"phase wrap AB open");out<<"workload,trial,renderer,ms\n";
+   std::array<double,8192> input{};
+   for(int workload=0;workload<3;++workload){
+     for(int i=0;i<int(input.size());++i){double x=double((i*7919)%8192)/8192.;input[i]=workload==0?x:(workload==1?x+.45:x*16.-8.);}
+     for(int trial=0;trial<8;++trial){double sum[2]{};for(int turn=0;turn<2;++turn){const int which=(trial+turn)%2;
+       const auto run=[&](auto optimized){for(int pass=0;pass<128;++pass)for(double x:input){if constexpr(decltype(optimized)::value)sum[which]+=cosmos::wrap(x);else sum[which]+=x-std::floor(x);}};
+       const auto begin=Clock::now();if(which)run(std::true_type{});else run(std::false_type{});const auto ms=std::chrono::duration<double,std::milli>(Clock::now()-begin).count();check(std::isfinite(ms)&&ms>0,"phase wrap finite AB time");out<<workload<<","<<trial<<","<<which<<","<<ms<<"\n";
+     }check(sum[0]==sum[1]&&sum[0]>0,"phase wrap AB checksum");}
+   }out.flush();check(bool(out),"phase wrap AB report written");
+ }
+ {
+   using Clock=std::chrono::steady_clock;
+   auto analog=[](int,double phase,double){return float(std::sin(2*cosmos::hpi*phase));};
+   std::ofstream out("cosmos-fmam-incremental-ab.csv");check(bool(out),"incremental FM AM AB open");out<<"sample_rate,mode,unison,detune,trial,specialized,ms\n";
+   int cases=0;
+   for(double sr:{48000.,192000.})for(auto mode:{cosmos::OscMode::fm,cosmos::OscMode::am})for(int un:{1,4,16})for(float detune:{0.f,13.f}){
+     cosmos::OscParams o;o.mode=mode;o.level=.73f;o.unison=un;o.detune=detune;o.depth=.6f;o.ratio=2.f;
+     for(int trial=0;trial<8;++trial){double sum[2]{};cosmos::HybridCore v[2];
+       for(int turn=0;turn<2;++turn){int which=(trial+turn)%2;
+         auto run=[&](auto specialized){for(int i=0;i<65536;++i){float rr=0;float l=cosmos::renderHybridCore<decltype(analog),decltype(specialized)::value>(v[which],o,nullptr,261.625565/sr,sr,analog,120.,&rr);sum[which]+=double(l)*l+double(rr)*rr;}};
+         const auto begin=Clock::now();if(which)run(std::true_type{});else run(std::false_type{});const double ms=std::chrono::duration<double,std::milli>(Clock::now()-begin).count();check(std::isfinite(ms)&&ms>0,"incremental FM AM finite timing");out<<sr<<","<<int(mode)<<","<<un<<","<<detune<<","<<trial<<","<<which<<","<<ms<<"\n";
+       }
+       check(sum[0]==sum[1]&&sum[0]>0&&v[0].phase==v[1].phase&&v[0].mod==v[1].mod&&v[0].syncPhase==v[1].syncPhase,"incremental FM AM checksum and state");
+     }++cases;
+   }check(cases==24,"incremental FM AM configurations");out.flush();check(bool(out),"incremental FM AM report written");
+ }
+ {
    int checks=0;
    for(int i=-524288;i<=524288;++i){const double x=double(i)/65536.;check(cosmos::wrap(x)==x-std::floor(x),"phase wrap exact reference");++checks;}
    for(double x:{-0.,0.,std::nextafter(1.,0.),1.,std::nextafter(1.,2.),std::nextafter(2.,1.),2.,1.e20,-1.e20})check(cosmos::wrap(x)==x-std::floor(x)&&std::signbit(cosmos::wrap(x))==std::signbit(x-std::floor(x)),"phase wrap boundary sign");
