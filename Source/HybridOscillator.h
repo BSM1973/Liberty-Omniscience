@@ -376,11 +376,14 @@ inline void renderTableTile(HybridCore& v,const OscParams& o,double noteDelta,fl
 // Explicit QA template instantiations still compare both paths independently.
 #ifdef _WIN32
 inline constexpr int defaultStaticMinimumUnison=2;
+inline constexpr bool defaultSplitLanes=true;
 #else
 inline constexpr int defaultStaticMinimumUnison=1;
+inline constexpr bool defaultSplitLanes=false;
 #endif
-template<class Analog,bool Specialize=true,int MinimumUnison=1>
+template<class Analog,bool Specialize=true,int MinimumUnison=1,bool SplitLanes=false,bool DirectSingle=false,bool FastWrap=true>
 inline float renderHybridCore(HybridCore& v,const OscParams& o,const SampleData* sample,double noteDelta,double sr,Analog analog,double bpm=120.,float* right=nullptr) noexcept {
+    const auto advanceWrap=[](double x)noexcept{if constexpr(FastWrap)return wrap(x);else return x-std::floor(x);};
     if(right)*right=0;
     if(o.level<=0)return 0;
     int un=std::clamp(o.unison,1,maxUnison);
@@ -390,7 +393,7 @@ inline float renderHybridCore(HybridCore& v,const OscParams& o,const SampleData*
     if(o.mode==OscMode::granular){
         const double grainRatio=base*sr/261.625565;
         float y=0,oldL=0,oldR=0;float x=renderGrains(v.grain,o.grain,sample,grainRatio,sr,bpm,&y);if(v.dualSource)oldL=renderGrains(v.previousGrain,o.grain,v.previousSource,grainRatio,sr,bpm,&oldR);
-        if(o.ring){float m=float(std::sin(2*hpi*v.mod[0]));x*=m;y*=m;oldL*=m;oldR*=m;v.mod[0]=wrap(v.mod[0]+std::min(.45,base*double(o.ratio)));}
+        if(o.ring){float m=float(std::sin(2*hpi*v.mod[0]));x*=m;y*=m;oldL*=m;oldR*=m;v.mod[0]=advanceWrap(v.mod[0]+std::min(.45,base*double(o.ratio)));}
         if(o.drive>0){float d=1+12*o.drive;const float norm=v.driveNormalization(o.drive);const bool same=x==y;x=std::tanh(d*x)/norm;y=same?x:std::tanh(d*y)/norm;if(v.dualSource){const bool sameOld=oldL==oldR;oldL=std::tanh(d*oldL)/norm;oldR=sameOld?oldL:std::tanh(d*oldR)/norm;}}
         float outR=0;float outL=v.finishSource(x*o.level,y*o.level,&outR,oldL*o.level,oldR*o.level);if(right)*right=outR;return outL;
     }
@@ -410,21 +413,31 @@ inline float renderHybridCore(HybridCore& v,const OscParams& o,const SampleData*
     const double fmDepth=double(o.depth)*6.;
     const float amHalfDepth=o.depth*.5f;
     const float amBase=1.f-amHalfDepth;
+    if constexpr(DirectSingle){if(un==1&&plainPitch&&!o.ring&&o.drive<=0.f&&!o.sync&&(o.mode==OscMode::fm||o.mode==OscMode::am)){
+        const float m=needsModulator?float(std::sin(2*hpi*v.mod[0])):0.f;
+        const float x=o.mode==OscMode::fm?float(std::sin(2*hpi*v.phase[0]+fmDepth*m)):analog(o.wave,v.phase[0],base)*(amBase+amHalfDepth*m);
+        v.phase[0]=advanceWrap(v.phase[0]+base);v.mod[0]=advanceWrap(v.mod[0]+plainMod);
+        sum+=x;const float l=sum*o.level/float(un);if(right)*right=l;return l;
+    }}
     // Specialize the common static FM/AM path, keeping identical accumulation and phase state.
     if(Specialize&&un>=MinimumUnison&&(plainPitch||staticPitch)&&!o.ring&&o.drive<=0.f&&!o.sync&&(o.mode==OscMode::fm||o.mode==OscMode::am)){
-        const auto lane=[&](auto isFM){
+        const auto lane=[&](auto isFM,auto isStatic){
             for(int u=0;u<un;++u){
-                const double dt=staticPitch?v.cachedDelta[u]:base;
+                const bool cached=SplitLanes?decltype(isStatic)::value:staticPitch;
+                const double dt=cached?v.cachedDelta[u]:base;
                 const float m=needsModulator?float(std::sin(2*hpi*v.mod[u])):0.f;
                 float x;
                 if constexpr(decltype(isFM)::value)x=float(std::sin(2*hpi*v.phase[u]+fmDepth*m));
                 else x=analog(o.wave,v.phase[u],dt)*(amBase+amHalfDepth*m);
-                v.phase[u]=wrap(v.phase[u]+dt);
-                v.mod[u]=wrap(v.mod[u]+(staticPitch?v.cachedModDelta[u]:plainMod));
+                v.phase[u]=advanceWrap(v.phase[u]+dt);
+                v.mod[u]=advanceWrap(v.mod[u]+(cached?v.cachedModDelta[u]:plainMod));
                 sum+=x;
             }
         };
-        if(o.mode==OscMode::fm)lane(std::true_type{});else lane(std::false_type{});
+        if constexpr(SplitLanes){
+            if(o.mode==OscMode::fm){if(staticPitch)lane(std::true_type{},std::true_type{});else lane(std::true_type{},std::false_type{});}
+            else{if(staticPitch)lane(std::false_type{},std::true_type{});else lane(std::false_type{},std::false_type{});}
+        }else{if(o.mode==OscMode::fm)lane(std::true_type{},std::false_type{});else lane(std::false_type{},std::false_type{});}
         const float l=sum*o.level/float(un);if(right)*right=l;return l;
     }
     for(int u=0;u<un;++u){
@@ -435,7 +448,7 @@ inline float renderHybridCore(HybridCore& v,const OscParams& o,const SampleData*
             double drift=0;
             if(o.drift>0){
                 drift=std::sin(2*hpi*v.driftPhase[u])*o.drift;
-                v.driftPhase[u]=wrap(v.driftPhase[u]+(.25+.037*u)/sr);
+                v.driftPhase[u]=advanceWrap(v.driftPhase[u]+(.25+.037*u)/sr);
             }
             const double cents=spread*o.detune+drift;
             dt=std::clamp(cents==0.?base:base*std::exp2(cents/1200.),0.,.45);
@@ -455,8 +468,8 @@ inline float renderHybridCore(HybridCore& v,const OscParams& o,const SampleData*
         float oldL=0,oldR=0;if(o.mode==OscMode::sample&&v.dualSource){sampleReadStereo(v.previousSource,v.previousPos[u],oldL,oldR);v.previousPos[u]+=plainPitch?plainPreviousStep:dt*v.previousSource->rate/261.625565;}
         if(o.ring){x*=m;if(independentStereo)y*=m;if(v.dualSource){oldL*=m;oldR*=m;}}
         if(o.drive>0){const bool same=independentStereo&&x==y;x=std::tanh(drive*x)/driveNorm;if(independentStereo)y=same?x:std::tanh(drive*y)/driveNorm;if(v.dualSource){const bool oldSame=oldL==oldR;oldL=std::tanh(drive*oldL)/driveNorm;oldR=oldSame?oldL:std::tanh(drive*oldR)/driveNorm;}}
-        v.phase[u]=wrap(v.phase[u]+dt);
-        v.mod[u]=wrap(v.mod[u]+(staticPitch?v.cachedModDelta[u]:(plainPitch?plainMod:std::min(.45,dt*double(o.ratio)))));
+        v.phase[u]=advanceWrap(v.phase[u]+dt);
+        v.mod[u]=advanceWrap(v.mod[u]+(staticPitch?v.cachedModDelta[u]:(plainPitch?plainMod:std::min(.45,dt*double(o.ratio)))));
         sum+=x;if(independentStereo)sumR+=y;if(v.dualSource){oldSum+=oldL;oldSumR+=oldR;}
     }
     float l=sum*o.level/float(un),r=independentStereo?sumR*o.level/float(un):l;if(usesSource){float outR=0;l=v.finishSource(l,r,&outR,oldSum*o.level/float(un),oldSumR*o.level/float(un));r=outR;}if(right)*right=r;return l;
@@ -466,13 +479,13 @@ inline float renderHybrid(HybridVoice& v,const OscParams& o,const SampleData* sa
     if(o.level<=0){if(right)*right=0;return 0;}
     // No outgoing mode or blend work on a stable mode; still publish its last state.
     if(v.modeStable(o.mode)){
-        float r=0;const float l=renderHybridCore<Analog,true,defaultStaticMinimumUnison>(v,o,sample,noteDelta,sr,analog,bpm,&r);
+        float r=0;const float l=renderHybridCore<Analog,true,defaultStaticMinimumUnison,defaultSplitLanes,true>(v,o,sample,noteDelta,sr,analog,bpm,&r);
         v.observeMode(o,sample,l,r);if(right)*right=r;return l;
     }
     v.beginMode(o,sample,sr);
     float r=0,oldL=0,oldR=0;
-    float l=renderHybridCore<Analog,true,defaultStaticMinimumUnison>(v,o,sample,noteDelta,sr,analog,bpm,&r);
-    if(v.modeDual){if(v.modeRemaining>1)oldL=renderHybridCore<Analog,true,defaultStaticMinimumUnison>(v.outgoing,v.outgoingParams,v.outgoingSample,noteDelta,sr,analog,bpm,&oldR);}
+    float l=renderHybridCore<Analog,true,defaultStaticMinimumUnison,defaultSplitLanes,true>(v,o,sample,noteDelta,sr,analog,bpm,&r);
+    if(v.modeDual){if(v.modeRemaining>1)oldL=renderHybridCore<Analog,true,defaultStaticMinimumUnison,defaultSplitLanes,true>(v.outgoing,v.outgoingParams,v.outgoingSample,noteDelta,sr,analog,bpm,&oldR);}
     return v.finishMode(l,r,oldL,oldR,right);
 }
 
