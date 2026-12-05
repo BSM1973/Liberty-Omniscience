@@ -128,8 +128,9 @@ bool qualifyImports(){
     std::cout<<"Personal WAV/AIFF/table import and repeated restore: "<<(ok?"passed":"FAILED")<<'\n';
     return ok;
 }
-int main(){
+int main(int argc,char** argv){
     juce::ScopedJuceInitialiser_GUI gui;
+    if(argc==2&&std::string(argv[1])=="--load-only")return qualifyImports()?0:1;
     auto a=std::unique_ptr<juce::AudioProcessor>(createPluginFilter()),b=std::unique_ptr<juce::AudioProcessor>(createPluginFilter());
     auto master=[](juce::AudioProcessor& p)->juce::AudioProcessorParameter*{
         for(auto* x:p.getParameters())if(auto* id=dynamic_cast<juce::AudioProcessorParameterWithID*>(x))if(id->paramID=="master")return x;

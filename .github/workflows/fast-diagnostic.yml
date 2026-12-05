@@ -1,7 +1,7 @@
 name: Omniscience - fast diagnostic
 on:
   push:
-    branches: [qa/block-u-combined]
+    branches: [qa/block-v-combined-paired]
   workflow_dispatch:
     inputs:
       nexus_long:
@@ -83,6 +83,15 @@ jobs:
             build/cosmos-fmam-incremental-ab.csv
             build/cosmos-fmam-static-ab.csv
             build/cosmos-granular-cache-trials.csv
+          if-no-files-found: error
+      - name: Same-run paired full processor comparison (ABBA)
+        shell: bash
+        run: python3 tests/compare_paired_processor.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Cosmos-paired-${{ matrix.name }}
+          path: cosmos-paired/
           if-no-files-found: error
       - name: Render 370 presets and verify processor state
         shell: bash
@@ -264,12 +273,12 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: runner.os == 'macOS'
         with:
-          name: Omniscience-QA-U-combined-macOS-ARM64
+          name: Omniscience-QA-V-combined-macOS-ARM64
           path: Omniscience-macOS-ARM64.zip
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Windows'
         with:
-          name: Omniscience-QA-U-combined-Windows-x64
+          name: Omniscience-QA-V-combined-Windows-x64
           path: Omniscience-Windows-x64.zip
           if-no-files-found: error
