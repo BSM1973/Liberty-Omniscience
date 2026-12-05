@@ -478,13 +478,13 @@ inline float renderHybrid(HybridVoice& v,const OscParams& o,const SampleData* sa
     if(o.level<=0){if(right)*right=0;return 0;}
     // No outgoing mode or blend work on a stable mode; still publish its last state.
     if(v.modeStable(o.mode)){
-        float r=0;const float l=renderHybridCore<Analog,true,defaultStaticMinimumUnison,defaultSplitLanes,true>(v,o,sample,noteDelta,sr,analog,bpm,&r);
+        float r=0;const float l=renderHybridCore<Analog,true,defaultStaticMinimumUnison,defaultSplitLanes,true,true>(v,o,sample,noteDelta,sr,analog,bpm,&r);
         v.observeMode(o,sample,l,r);if(right)*right=r;return l;
     }
     v.beginMode(o,sample,sr);
     float r=0,oldL=0,oldR=0;
-    float l=renderHybridCore<Analog,true,defaultStaticMinimumUnison,defaultSplitLanes,true>(v,o,sample,noteDelta,sr,analog,bpm,&r);
-    if(v.modeDual){if(v.modeRemaining>1)oldL=renderHybridCore<Analog,true,defaultStaticMinimumUnison,defaultSplitLanes,true>(v.outgoing,v.outgoingParams,v.outgoingSample,noteDelta,sr,analog,bpm,&oldR);}
+    float l=renderHybridCore<Analog,true,defaultStaticMinimumUnison,defaultSplitLanes,true,true>(v,o,sample,noteDelta,sr,analog,bpm,&r);
+    if(v.modeDual){if(v.modeRemaining>1)oldL=renderHybridCore<Analog,true,defaultStaticMinimumUnison,defaultSplitLanes,true,true>(v.outgoing,v.outgoingParams,v.outgoingSample,noteDelta,sr,analog,bpm,&oldR);}
     return v.finishMode(l,r,oldL,oldR,right);
 }
 

@@ -1,7 +1,7 @@
 name: Omniscience - fast diagnostic
 on:
   push:
-    branches: [qa/block-s-cache-guard]
+    branches: [qa/block-t-cache-active]
   workflow_dispatch:
     inputs:
       nexus_long:
@@ -95,6 +95,7 @@ jobs:
       - name: Export multitimbral timing reports
         shell: bash
         run: |
+          cat cosmos-fmam-load-matrix.csv
           cat cosmos-multi-buffer-matrix.csv
           cat cosmos-multi-short-buffer-endurance.csv
           cat cosmos-multi-endurance-modes.csv cosmos-multi-transition-budget.csv
@@ -109,6 +110,7 @@ jobs:
             cosmos-processor-qualification.csv
             cosmos-multi-performance.csv
             cosmos-multi-parallel.csv
+            cosmos-fmam-load-matrix.csv
             cosmos-multi-buffer-matrix.csv
             cosmos-multi-buffer-detail.csv
             cosmos-multi-short-buffer-endurance.csv
@@ -262,12 +264,12 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: runner.os == 'macOS'
         with:
-          name: Omniscience-v0.8.5.55-macOS-ARM64
+          name: Omniscience-QA-T-cache-active-macOS-ARM64
           path: Omniscience-macOS-ARM64.zip
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Windows'
         with:
-          name: Omniscience-v0.8.5.55-Windows-x64
+          name: Omniscience-QA-T-cache-active-Windows-x64
           path: Omniscience-Windows-x64.zip
           if-no-files-found: error
