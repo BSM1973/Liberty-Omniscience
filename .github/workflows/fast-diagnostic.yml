@@ -1,7 +1,7 @@
 name: Omniscience - fast diagnostic
 on:
   push:
-    branches: [qa/block-q-load-matrix]
+    branches: [qa/block-r-buffer32]
   workflow_dispatch:
     inputs:
       nexus_long:
