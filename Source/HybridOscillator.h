@@ -381,7 +381,7 @@ inline constexpr bool defaultSplitLanes=true;
 inline constexpr int defaultStaticMinimumUnison=1;
 inline constexpr bool defaultSplitLanes=false;
 #endif
-template<class Analog,bool Specialize=true,int MinimumUnison=1,bool SplitLanes=false,bool DirectSingle=false>
+template<class Analog,bool Specialize=true,int MinimumUnison=1,bool SplitLanes=false,bool DirectSingle=false,bool Candidate=false>
 inline float renderHybridCore(HybridCore& v,const OscParams& o,const SampleData* sample,double noteDelta,double sr,Analog analog,double bpm=120.,float* right=nullptr) noexcept {
     if(right)*right=0;
     if(o.level<=0)return 0;
@@ -428,10 +428,10 @@ inline float renderHybridCore(HybridCore& v,const OscParams& o,const SampleData*
                 float x;
                 if constexpr(decltype(isFM)::value)x=float(std::sin(2*hpi*v.phase[u]+fmDepth*m));
                 else x=analog(o.wave,v.phase[u],dt)*(amBase+amHalfDepth*m);
-                v.phase[u]=wrap(v.phase[u]+dt);
-                v.mod[u]=wrap(v.mod[u]+(cached?v.cachedModDelta[u]:plainMod));
+                if constexpr(!Candidate){v.phase[u]=wrap(v.phase[u]+dt);v.mod[u]=wrap(v.mod[u]+(cached?v.cachedModDelta[u]:plainMod));}
                 sum+=x;
             }
+            if constexpr(Candidate){for(int u=0;u<un;++u){const bool cached=SplitLanes?decltype(isStatic)::value:staticPitch;v.phase[u]=wrap(v.phase[u]+(cached?v.cachedDelta[u]:base));v.mod[u]=wrap(v.mod[u]+(cached?v.cachedModDelta[u]:plainMod));}}
         };
         if constexpr(SplitLanes){
             if(o.mode==OscMode::fm){if(staticPitch)lane(std::true_type{},std::true_type{});else lane(std::true_type{},std::false_type{});}
