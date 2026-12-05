@@ -1720,10 +1720,10 @@ bool cosmosTestMultiImports(juce::AudioProcessor& p,const juce::File& wav,const 
   // Preserve the previous fixture parameters for the following import and reclamation tests.
   float loadSavedDetune[8][4][5]{},loadSavedUnison[8][4][5]{};
   for(int j=0;j<8;++j)for(int k=0;k<4;++k)for(int o=0;o<5;++o){loadSavedDetune[j][k][o]=x.readMultiOsc(j,k,o,5);loadSavedUnison[j][k][o]=x.readMultiOsc(j,k,o,4);}
-  constexpr float loadDetune=13.f;
+  constexpr float loadDetune=50.f;
   juce::String loadCsv="frames,sample_rate,mode,unison,detune_cents,callbacks,mean_budget_pct,p95_budget_pct,p99_budget_pct,max_budget_pct,deadline_misses,finite,all_buses_energy\n";
   constexpr int loadBlocks=256;
-  for(int rate:{44100})for(int frames:{32,64,128,256,512})for(int mode:{2,3})for(int un:{1,4,16}){
+  for(int rate:{48000})for(int frames:{32,64,128,256,512})for(int mode:{2,3})for(int un:{1,4,16}){
     x.prepareToPlay(rate,frames);x.multiOn.store(true);
     for(int j=0;j<8;++j)for(int k=0;k<4;++k)for(int o=0;o<5;++o){x.writeMultiOsc(j,k,o,0,float(mode));x.writeMultiOsc(j,k,o,4,float(un));x.writeMultiOsc(j,k,o,5,loadDetune);}
     juce::AudioBuffer<float> lb(16,frames);juce::MidiBuffer lm;lm.ensureSize(4096);
