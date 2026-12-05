@@ -60,6 +60,8 @@ jobs:
           cat build/cosmos-static-pitch-ab.csv
           cat build/cosmos-consolidated-dsp-ab.csv
           cat build/cosmos-granular-cache-ab.csv
+          cat build/cosmos-fmam-single-ab.csv
+          cat build/cosmos-fmam-lanes-ab.csv
           cat build/cosmos-phase-wrap-ab.csv
           cat build/cosmos-fmam-incremental-ab.csv
           cat build/cosmos-fmam-static-ab.csv
@@ -73,6 +75,8 @@ jobs:
             build/cosmos-static-pitch-ab.csv
             build/cosmos-consolidated-dsp-ab.csv
             build/cosmos-granular-cache-ab.csv
+            build/cosmos-fmam-single-ab.csv
+            build/cosmos-fmam-lanes-ab.csv
             build/cosmos-phase-wrap-ab.csv
             build/cosmos-fmam-incremental-ab.csv
             build/cosmos-fmam-static-ab.csv
@@ -256,12 +260,12 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: runner.os == 'macOS'
         with:
-          name: Omniscience-v0.8.5.54-macOS-ARM64
+          name: Omniscience-v0.8.5.55-macOS-ARM64
           path: Omniscience-macOS-ARM64.zip
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Windows'
         with:
-          name: Omniscience-v0.8.5.54-Windows-x64
+          name: Omniscience-v0.8.5.55-Windows-x64
           path: Omniscience-Windows-x64.zip
           if-no-files-found: error
