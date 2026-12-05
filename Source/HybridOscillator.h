@@ -381,7 +381,7 @@ inline constexpr bool defaultSplitLanes=true;
 inline constexpr int defaultStaticMinimumUnison=1;
 inline constexpr bool defaultSplitLanes=false;
 #endif
-template<class Analog,bool Specialize=true,int MinimumUnison=1,bool SplitLanes=false,bool DirectSingle=false>
+template<class Analog,bool Specialize=true,int MinimumUnison=1,bool SplitLanes=false,bool DirectSingle=false,bool Candidate=false>
 inline float renderHybridCore(HybridCore& v,const OscParams& o,const SampleData* sample,double noteDelta,double sr,Analog analog,double bpm=120.,float* right=nullptr) noexcept {
     if(right)*right=0;
     if(o.level<=0)return 0;
@@ -421,10 +421,11 @@ inline float renderHybridCore(HybridCore& v,const OscParams& o,const SampleData*
     // Specialize the common static FM/AM path, keeping identical accumulation and phase state.
     if(Specialize&&un>=MinimumUnison&&(plainPitch||staticPitch)&&!o.ring&&o.drive<=0.f&&!o.sync&&(o.mode==OscMode::fm||o.mode==OscMode::am)){
         const auto lane=[&](auto isFM,auto isStatic){
+            const auto render=[&](auto hasMod){
             for(int u=0;u<un;++u){
                 const bool cached=SplitLanes?decltype(isStatic)::value:staticPitch;
                 const double dt=cached?v.cachedDelta[u]:base;
-                const float m=needsModulator?float(std::sin(2*hpi*v.mod[u])):0.f;
+                const float m=(Candidate?decltype(hasMod)::value:needsModulator)?float(std::sin(2*hpi*v.mod[u])):0.f;
                 float x;
                 if constexpr(decltype(isFM)::value)x=float(std::sin(2*hpi*v.phase[u]+fmDepth*m));
                 else x=analog(o.wave,v.phase[u],dt)*(amBase+amHalfDepth*m);
@@ -432,6 +433,8 @@ inline float renderHybridCore(HybridCore& v,const OscParams& o,const SampleData*
                 v.mod[u]=wrap(v.mod[u]+(cached?v.cachedModDelta[u]:plainMod));
                 sum+=x;
             }
+            };
+            if constexpr(Candidate){if(needsModulator)render(std::true_type{});else render(std::false_type{});}else render(std::false_type{});
         };
         if constexpr(SplitLanes){
             if(o.mode==OscMode::fm){if(staticPitch)lane(std::true_type{},std::true_type{});else lane(std::true_type{},std::false_type{});}

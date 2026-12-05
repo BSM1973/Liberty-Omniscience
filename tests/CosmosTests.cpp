@@ -531,6 +531,25 @@ int main(){
  {
    using Clock=std::chrono::steady_clock;
    auto analog=[](int,double phase,double){return float(std::sin(2*cosmos::hpi*phase));};
+   std::ofstream out("cosmos-fmam-s-ab.csv");check(bool(out),"S FM AM AB open");out<<"sample_rate,mode,unison,detune,depth,trial,candidate,ms\n";
+   int cases=0;
+   for(double sr:{48000.,192000.})for(auto mode:{cosmos::OscMode::fm,cosmos::OscMode::am})for(int un:{1,4,16})for(float detune:{0.f,13.f})for(float depth:{0.f,.6f}){
+     cosmos::OscParams o;o.mode=mode;o.level=.73f;o.unison=un;o.detune=detune;o.depth=depth;o.ratio=2.f;
+     for(int trial=0;trial<6;++trial){double sums[2]{};cosmos::HybridCore v[2];
+       for(int u=0;u<un;++u){v[0].phase[u]=v[1].phase[u]=double(u)/(un+1);v[0].mod[u]=v[1].mod[u]=double(u)/(un+2);}
+       std::array<std::array<float,256>,2> samples{};
+       for(int turn=0;turn<2;++turn){int which=(trial+turn)%2;
+         auto run=[&](auto candidate){for(int i=0;i<32768;++i){float rr=0;float l=cosmos::renderHybridCore<decltype(analog),true,cosmos::defaultStaticMinimumUnison,cosmos::defaultSplitLanes,true,decltype(candidate)::value>(v[which],o,nullptr,261.625565/sr,sr,analog,120.,&rr);if(i<256)samples[which][i]=l;sums[which]+=double(l)*l+double(rr)*rr;}};
+         const auto begin=Clock::now();if(which)run(std::true_type{});else run(std::false_type{});const double ms=std::chrono::duration<double,std::milli>(Clock::now()-begin).count();check(std::isfinite(ms)&&ms>0,"S FM AM finite timing");out<<sr<<","<<int(mode)<<","<<un<<","<<detune<<","<<depth<<","<<trial<<","<<which<<","<<ms<<"\n";
+       }
+       check(samples[0]==samples[1]&&sums[0]==sums[1]&&v[0].phase==v[1].phase&&v[0].mod==v[1].mod&&v[0].syncPhase==v[1].syncPhase,"S FM AM exact audio sample checksum and phase state");
+     }++cases;
+   }check(cases==48,"S FM AM configurations");out.flush();check(bool(out),"S FM AM report written");
+ }
+
+ {
+   using Clock=std::chrono::steady_clock;
+   auto analog=[](int,double phase,double){return float(std::sin(2*cosmos::hpi*phase));};
    std::ofstream out("cosmos-fmam-single-ab.csv");check(bool(out),"direct single FM AM AB open");out<<"sample_rate,mode,unison,detune,trial,direct_single,ms\n";
    int cases=0;
    for(double sr:{48000.,192000.})for(auto mode:{cosmos::OscMode::fm,cosmos::OscMode::am})for(int un:{1})for(float detune:{0.f,13.f}){
