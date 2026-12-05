@@ -460,3 +460,6 @@ Previous .39 dual green: 64/64 actual processor reclamations and reimports per p
 
 ## v0.8.5.53 MULTITIMBRAL FINAL CONSOLIDATION O
 .52 and all three N QA branches dual green. Integrate exact phase wrap fast path, static FM/AM lane specialization and 72 reference scenarios plus 24 benchmark configurations (192 timings per platform). Compared with historical reference31, Windows median faster 24/24, macOS 12/24; these are not isolated comparisons against .52. Retain previous diagnostics and exact tests. Direct incremental comparison is a separate QA task. No production concurrent reclamation or multicore, no v0.8.6. Combined CI pending.
+
+## v0.8.5.54 MULTITIMBRAL FINAL CONSOLIDATION P
+.53 and O QA dual green. Integrate 384 incremental FM/AM and 48 phase wrap measurements per platform. Windows static FM/AM improved 16/24 (all 16 multilanes, all 8 single-lane slower); select scalar path for Windows single-unison production, keep explicit QA A/B independent. macOS mixed 19/24 positive, retain existing policy pending repeated measurements. Phase wrap benchmark mixed; retain current exact path pending core-level comparison. Do not integrate unmeasured lane template split yet: direct A/B needed. Combined CI pending. No production concurrent reclamation or multicore, no v0.8.6.
