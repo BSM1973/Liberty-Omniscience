@@ -1,7 +1,7 @@
 name: Omniscience - fast diagnostic
 on:
   push:
-    branches: [main]
+    branches: [qa/block-s-cache-guard]
   workflow_dispatch:
     inputs:
       nexus_long:
@@ -60,6 +60,7 @@ jobs:
           cat build/cosmos-static-pitch-ab.csv
           cat build/cosmos-consolidated-dsp-ab.csv
           cat build/cosmos-granular-cache-ab.csv
+          cat build/cosmos-fmam-s-ab.csv
           cat build/cosmos-fmam-single-ab.csv
           cat build/cosmos-fmam-lanes-ab.csv
           cat build/cosmos-phase-wrap-ab.csv
@@ -75,6 +76,7 @@ jobs:
             build/cosmos-static-pitch-ab.csv
             build/cosmos-consolidated-dsp-ab.csv
             build/cosmos-granular-cache-ab.csv
+            build/cosmos-fmam-s-ab.csv
             build/cosmos-fmam-single-ab.csv
             build/cosmos-fmam-lanes-ab.csv
             build/cosmos-phase-wrap-ab.csv

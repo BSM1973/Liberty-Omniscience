@@ -381,13 +381,13 @@ inline constexpr bool defaultSplitLanes=true;
 inline constexpr int defaultStaticMinimumUnison=1;
 inline constexpr bool defaultSplitLanes=false;
 #endif
-template<class Analog,bool Specialize=true,int MinimumUnison=1,bool SplitLanes=false,bool DirectSingle=false>
+template<class Analog,bool Specialize=true,int MinimumUnison=1,bool SplitLanes=false,bool DirectSingle=false,bool Candidate=false>
 inline float renderHybridCore(HybridCore& v,const OscParams& o,const SampleData* sample,double noteDelta,double sr,Analog analog,double bpm=120.,float* right=nullptr) noexcept {
     if(right)*right=0;
     if(o.level<=0)return 0;
     int un=std::clamp(o.unison,1,maxUnison);
     const double base=cachedBase(v,o,noteDelta);
-    const bool usesSource=o.mode==OscMode::sample||o.mode==OscMode::granular;if(usesSource)v.beginSource(sample,o.mode,sr);else{v.sourceInitialized=false;v.fadeRemaining=0;v.dualSource=false;v.previousSource=nullptr;}
+    const bool usesSource=o.mode==OscMode::sample||o.mode==OscMode::granular;if(usesSource)v.beginSource(sample,o.mode,sr);else{if(!Candidate||v.sourceInitialized||v.fadeRemaining!=0||v.dualSource||v.previousSource){v.sourceInitialized=false;v.fadeRemaining=0;v.dualSource=false;v.previousSource=nullptr;}}
     if(canGroupTable(o)){float x=renderGroupedTable(v,o,base,noteDelta);if(right)*right=x;return x;}
     if(o.mode==OscMode::granular){
         const double grainRatio=base*sr/261.625565;
@@ -408,7 +408,7 @@ inline float renderHybridCore(HybridCore& v,const OscParams& o,const SampleData*
     const double plainSampleStep=plainPitch&&independentStereo&&sample?base*sr/261.625565*sample->rate/sr:0.;
     const double plainPreviousStep=plainPitch&&independentStereo&&v.dualSource?base*v.previousSource->rate/261.625565:0.;
     const bool staticPitch=o.drift==0.f&&un>1&&o.detune!=0.f;
-    if(staticPitch){prepareStaticPitch(v,o,base,un);prepareStaticModulation(v,o,un);}
+    if(staticPitch){if(!Candidate||v.cacheBase!=base||v.cacheDetune!=o.detune||v.cacheUnison!=un)prepareStaticPitch(v,o,base,un);if(!Candidate||v.modPlanDirty||v.cacheRatio!=o.ratio)prepareStaticModulation(v,o,un);}
     const double fmDepth=double(o.depth)*6.;
     const float amHalfDepth=o.depth*.5f;
     const float amBase=1.f-amHalfDepth;
