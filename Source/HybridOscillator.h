@@ -372,7 +372,14 @@ inline void renderTableTile(HybridCore& v,const OscParams& o,double noteDelta,fl
         out[i]=out[i]*o.level/float(un);
     }
 }
-template<class Analog>
+// On Windows the isolated static lane benchmark regressed all eight single-unison cases.
+// Explicit QA template instantiations still compare both paths independently.
+#ifdef _WIN32
+inline constexpr int defaultStaticMinimumUnison=2;
+#else
+inline constexpr int defaultStaticMinimumUnison=1;
+#endif
+template<class Analog,bool Specialize=true,int MinimumUnison=1,bool SplitLanes=false>
 inline float renderHybridCore(HybridCore& v,const OscParams& o,const SampleData* sample,double noteDelta,double sr,Analog analog,double bpm=120.,float* right=nullptr) noexcept {
     if(right)*right=0;
     if(o.level<=0)return 0;
@@ -404,20 +411,24 @@ inline float renderHybridCore(HybridCore& v,const OscParams& o,const SampleData*
     const float amHalfDepth=o.depth*.5f;
     const float amBase=1.f-amHalfDepth;
     // Specialize the common static FM/AM path, keeping identical accumulation and phase state.
-    if((plainPitch||staticPitch)&&!o.ring&&o.drive<=0.f&&!o.sync&&(o.mode==OscMode::fm||o.mode==OscMode::am)){
-        const auto lane=[&](auto isFM){
+    if(Specialize&&un>=MinimumUnison&&(plainPitch||staticPitch)&&!o.ring&&o.drive<=0.f&&!o.sync&&(o.mode==OscMode::fm||o.mode==OscMode::am)){
+        const auto lane=[&](auto isFM,auto isStatic){
             for(int u=0;u<un;++u){
-                const double dt=staticPitch?v.cachedDelta[u]:base;
+                const bool cached=SplitLanes?decltype(isStatic)::value:staticPitch;
+                const double dt=cached?v.cachedDelta[u]:base;
                 const float m=needsModulator?float(std::sin(2*hpi*v.mod[u])):0.f;
                 float x;
                 if constexpr(decltype(isFM)::value)x=float(std::sin(2*hpi*v.phase[u]+fmDepth*m));
                 else x=analog(o.wave,v.phase[u],dt)*(amBase+amHalfDepth*m);
                 v.phase[u]=wrap(v.phase[u]+dt);
-                v.mod[u]=wrap(v.mod[u]+(staticPitch?v.cachedModDelta[u]:plainMod));
+                v.mod[u]=wrap(v.mod[u]+(cached?v.cachedModDelta[u]:plainMod));
                 sum+=x;
             }
         };
-        if(o.mode==OscMode::fm)lane(std::true_type{});else lane(std::false_type{});
+        if constexpr(SplitLanes){
+            if(o.mode==OscMode::fm){if(staticPitch)lane(std::true_type{},std::true_type{});else lane(std::true_type{},std::false_type{});}
+            else{if(staticPitch)lane(std::false_type{},std::true_type{});else lane(std::false_type{},std::false_type{});}
+        }else{if(o.mode==OscMode::fm)lane(std::true_type{},std::false_type{});else lane(std::false_type{},std::false_type{});}
         const float l=sum*o.level/float(un);if(right)*right=l;return l;
     }
     for(int u=0;u<un;++u){
@@ -459,13 +470,13 @@ inline float renderHybrid(HybridVoice& v,const OscParams& o,const SampleData* sa
     if(o.level<=0){if(right)*right=0;return 0;}
     // No outgoing mode or blend work on a stable mode; still publish its last state.
     if(v.modeStable(o.mode)){
-        float r=0;const float l=renderHybridCore(v,o,sample,noteDelta,sr,analog,bpm,&r);
+        float r=0;const float l=renderHybridCore<Analog,true,defaultStaticMinimumUnison>(v,o,sample,noteDelta,sr,analog,bpm,&r);
         v.observeMode(o,sample,l,r);if(right)*right=r;return l;
     }
     v.beginMode(o,sample,sr);
     float r=0,oldL=0,oldR=0;
-    float l=renderHybridCore(v,o,sample,noteDelta,sr,analog,bpm,&r);
-    if(v.modeDual){if(v.modeRemaining>1)oldL=renderHybridCore(v.outgoing,v.outgoingParams,v.outgoingSample,noteDelta,sr,analog,bpm,&oldR);}
+    float l=renderHybridCore<Analog,true,defaultStaticMinimumUnison>(v,o,sample,noteDelta,sr,analog,bpm,&r);
+    if(v.modeDual){if(v.modeRemaining>1)oldL=renderHybridCore<Analog,true,defaultStaticMinimumUnison>(v.outgoing,v.outgoingParams,v.outgoingSample,noteDelta,sr,analog,bpm,&oldR);}
     return v.finishMode(l,r,oldL,oldR,right);
 }
 
