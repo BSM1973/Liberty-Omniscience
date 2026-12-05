@@ -1,7 +1,7 @@
 name: Omniscience - fast diagnostic
 on:
   push:
-    branches: [qa/block-v-combined-paired]
+    branches: [qa/block-v-cache-paired]
   workflow_dispatch:
     inputs:
       nexus_long:
@@ -273,12 +273,12 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: runner.os == 'macOS'
         with:
-          name: Omniscience-QA-V-combined-macOS-ARM64
+          name: Omniscience-QA-V-cache-macOS-ARM64
           path: Omniscience-macOS-ARM64.zip
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Windows'
         with:
-          name: Omniscience-QA-V-combined-Windows-x64
+          name: Omniscience-QA-V-cache-Windows-x64
           path: Omniscience-Windows-x64.zip
           if-no-files-found: error

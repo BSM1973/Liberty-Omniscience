@@ -428,10 +428,9 @@ inline float renderHybridCore(HybridCore& v,const OscParams& o,const SampleData*
                 float x;
                 if constexpr(decltype(isFM)::value)x=float(std::sin(2*hpi*v.phase[u]+fmDepth*m));
                 else x=analog(o.wave,v.phase[u],dt)*(amBase+amHalfDepth*m);
-                if constexpr(!Candidate){v.phase[u]=wrap(v.phase[u]+dt);v.mod[u]=wrap(v.mod[u]+(cached?v.cachedModDelta[u]:plainMod));}
+                v.phase[u]=wrap(v.phase[u]+dt);v.mod[u]=wrap(v.mod[u]+(cached?v.cachedModDelta[u]:plainMod));
                 sum+=x;
             }
-            if constexpr(Candidate){for(int u=0;u<un;++u){const bool cached=SplitLanes?decltype(isStatic)::value:staticPitch;v.phase[u]=wrap(v.phase[u]+(cached?v.cachedDelta[u]:base));v.mod[u]=wrap(v.mod[u]+(cached?v.cachedModDelta[u]:plainMod));}}
         };
         if constexpr(SplitLanes){
             if(o.mode==OscMode::fm){if(staticPitch)lane(std::true_type{},std::true_type{});else lane(std::true_type{},std::false_type{});}
