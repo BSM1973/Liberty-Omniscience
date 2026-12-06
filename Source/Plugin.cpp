@@ -1715,7 +1715,7 @@ bool cosmosTestMultiImports(juce::AudioProcessor& p,const juce::File& wav,const 
   ok&=juce::File::getCurrentWorkingDirectory().getChildFile("cosmos-multi-short-buffer-endurance.csv").replaceWithText(enduranceCsv);
   ok&=juce::File::getCurrentWorkingDirectory().getChildFile("cosmos-multi-endurance-modes.csv").replaceWithText(enduranceModesCsv);
   ok&=juce::File::getCurrentWorkingDirectory().getChildFile("cosmos-multi-transition-budget.csv").replaceWithText(transitionCsv);
-  // Separate realistic steady-state load matrix: all eight buses, two notes per part, explicit unison count.
+  // Qualification matrix: all eight buses, four notes per part, mode automation and explicit unison count.
   // Use explicit nonzero detune: 16 evenly seeded, identical-frequency FM sine voices cancel at zero detune.
   // Preserve the previous fixture parameters for the following import and reclamation tests.
   float loadSavedDetune[8][4][5]{},loadSavedUnison[8][4][5]{};
@@ -1729,7 +1729,7 @@ bool cosmosTestMultiImports(juce::AudioProcessor& p,const juce::File& wav,const 
     juce::AudioBuffer<float> lb(16,frames);juce::MidiBuffer lm;lm.ensureSize(4096);
     std::array<double,loadBlocks> times{};std::array<double,8> energy{};double total=0.;int missed=0;bool finite=true;
     for(int n=0;n<loadBlocks;++n){
-      lb.clear();lm.clear();if(n==0)for(int j=0;j<8;++j){lm.addEvent(juce::MidiMessage::noteOn(j+1,60+j,.65f),0);lm.addEvent(juce::MidiMessage::noteOn(j+1,67+j,.60f),0);}
+      lb.clear();lm.clear();if(n==0)for(int j=0;j<8;++j){lm.addEvent(juce::MidiMessage::noteOn(j+1,60+j,.65f),0);lm.addEvent(juce::MidiMessage::noteOn(j+1,67+j,.60f),0);lm.addEvent(juce::MidiMessage::noteOn(j+1,72+j,.58f),0);lm.addEvent(juce::MidiMessage::noteOn(j+1,76+j,.55f),0);}
       if(n>0&&n%32==0){const int target=(n/32)%2?5-mode:mode;for(int j=0;j<8;++j)for(int k=0;k<4;++k)for(int o=0;o<5;++o)x.writeMultiOsc(j,k,o,0,float(target));}
       const auto begin=juce::Time::getMillisecondCounterHiRes();x.processBlock(lb,lm);
       double budget=(juce::Time::getMillisecondCounterHiRes()-begin)*double(rate)/(10.*frames);if(!std::isfinite(budget)||budget<0){finite=false;budget=0;}

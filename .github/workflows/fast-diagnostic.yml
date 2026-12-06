@@ -1,7 +1,7 @@
 name: Omniscience - fast diagnostic
 on:
   push:
-    branches: [qa/master-aa-pitch-transition]
+    branches: [qa/master-ab-candidate-32-notes]
   workflow_dispatch:
     inputs:
       nexus_long:
@@ -273,12 +273,12 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: runner.os == 'macOS'
         with:
-          name: Omniscience-QA-AA-pitch-transition-macOS-ARM64
+          name: Omniscience-QA-AB-candidate-32-notes-macOS-ARM64
           path: Omniscience-macOS-ARM64.zip
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Windows'
         with:
-          name: Omniscience-QA-AA-pitch-transition-Windows-x64
+          name: Omniscience-QA-AB-candidate-32-notes-Windows-x64
           path: Omniscience-Windows-x64.zip
           if-no-files-found: error
