@@ -1,7 +1,7 @@
 name: Omniscience - fast diagnostic
 on:
   push:
-    branches: [qa/block-y-windows-modulator]
+    branches: [qa/block-z-windows-rates]
   workflow_dispatch:
     inputs:
       nexus_long:
@@ -273,12 +273,12 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: runner.os == 'macOS'
         with:
-          name: Omniscience-QA-Y-windows-modulator-macOS-ARM64
+          name: Omniscience-QA-Z-windows-rates-macOS-ARM64
           path: Omniscience-macOS-ARM64.zip
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Windows'
         with:
-          name: Omniscience-QA-Y-windows-modulator-Windows-x64
+          name: Omniscience-QA-Z-windows-rates-Windows-x64
           path: Omniscience-Windows-x64.zip
           if-no-files-found: error
