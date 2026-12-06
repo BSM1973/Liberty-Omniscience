@@ -1718,20 +1718,21 @@ bool cosmosTestMultiImports(juce::AudioProcessor& p,const juce::File& wav,const 
   // Separate realistic steady-state load matrix: all eight buses, four notes per part, explicit unison count.
   // Use explicit nonzero detune: 16 evenly seeded, identical-frequency FM sine voices cancel at zero detune.
   // Preserve the previous fixture parameters for the following import and reclamation tests.
-  float loadSavedDetune[8][4][5]{},loadSavedUnison[8][4][5]{};
-  for(int j=0;j<8;++j)for(int k=0;k<4;++k)for(int o=0;o<5;++o){loadSavedDetune[j][k][o]=x.readMultiOsc(j,k,o,5);loadSavedUnison[j][k][o]=x.readMultiOsc(j,k,o,4);}
+  float loadSavedDetune[8][4][5]{},loadSavedUnison[8][4][5]{},loadSavedRatio[8][4][5]{};
+  for(int j=0;j<8;++j)for(int k=0;k<4;++k)for(int o=0;o<5;++o){loadSavedDetune[j][k][o]=x.readMultiOsc(j,k,o,5);loadSavedUnison[j][k][o]=x.readMultiOsc(j,k,o,4);loadSavedRatio[j][k][o]=x.readMultiOsc(j,k,o,8);}
   constexpr float loadDetune=13.f;
   juce::String loadCsv="frames,sample_rate,mode,unison,detune_cents,callbacks,mean_budget_pct,p95_budget_pct,p99_budget_pct,max_budget_pct,deadline_misses,finite,all_buses_energy\n";
   constexpr int loadBlocks=512;
   for(int rate:{44100,96000})for(int frames:{32,64,128,256,512})for(int mode:{2,3})for(int un:{1,4,16}){
     x.prepareToPlay(rate,frames);x.multiOn.store(true);
-    for(int j=0;j<8;++j)for(int k=0;k<4;++k)for(int o=0;o<5;++o){x.writeMultiOsc(j,k,o,0,float(mode));x.writeMultiOsc(j,k,o,4,float(un));x.writeMultiOsc(j,k,o,5,loadDetune);}
+    for(int j=0;j<8;++j)for(int k=0;k<4;++k)for(int o=0;o<5;++o){x.writeMultiOsc(j,k,o,0,float(mode));x.writeMultiOsc(j,k,o,4,float(un));x.writeMultiOsc(j,k,o,5,loadDetune);x.writeMultiOsc(j,k,o,8,1.f);}
     juce::AudioBuffer<float> lb(16,frames);juce::MidiBuffer lm;lm.ensureSize(4096);
     std::array<double,loadBlocks> times{};std::array<double,8> energy{};double total=0.;int missed=0;bool finite=true;
     for(int n=0;n<loadBlocks;++n){
       lb.clear();lm.clear();if(n==0)for(int j=0;j<8;++j){lm.addEvent(juce::MidiMessage::noteOn(j+1,60+j,.65f),0);lm.addEvent(juce::MidiMessage::noteOn(j+1,67+j,.60f),0);lm.addEvent(juce::MidiMessage::noteOn(j+1,72+j,.58f),0);lm.addEvent(juce::MidiMessage::noteOn(j+1,76+j,.55f),0);}
       if(n>0&&n%32==0){const int target=(n/32)%2?5-mode:mode;for(int j=0;j<8;++j)for(int k=0;k<4;++k)for(int o=0;o<5;++o)x.writeMultiOsc(j,k,o,0,float(target));}
       if(n>0&&n%32==16){const float detune=(n/32)%2?loadDetune:50.f;for(int j=0;j<8;++j)for(int k=0;k<4;++k)for(int o=0;o<5;++o)x.writeMultiOsc(j,k,o,5,detune);}
+      if(n>0&&n%32==8){const float ratio=(n/32)%2?1.f:3.f;for(int j=0;j<8;++j)for(int k=0;k<4;++k)for(int o=0;o<5;++o)x.writeMultiOsc(j,k,o,8,ratio);}
       const auto begin=juce::Time::getMillisecondCounterHiRes();x.processBlock(lb,lm);
       double budget=(juce::Time::getMillisecondCounterHiRes()-begin)*double(rate)/(10.*frames);if(!std::isfinite(budget)||budget<0){finite=false;budget=0;}
       times[n]=budget;total+=budget;missed+=budget>100.;
@@ -1740,7 +1741,7 @@ bool cosmosTestMultiImports(juce::AudioProcessor& p,const juce::File& wav,const 
     const bool audible=std::all_of(energy.begin(),energy.end(),[](double e){return std::isfinite(e)&&e>1.e-8;});ok&=finite&&audible;
     std::sort(times.begin(),times.end());const auto row=juce::String(frames)+","+juce::String(rate)+","+juce::String(mode)+","+juce::String(un)+","+juce::String(loadDetune)+","+juce::String(loadBlocks)+","+juce::String(total/loadBlocks,6)+","+juce::String(times[(95*loadBlocks+99)/100-1],6)+","+juce::String(times[(99*loadBlocks+99)/100-1],6)+","+juce::String(times.back(),6)+","+juce::String(missed)+","+juce::String(int(finite))+","+juce::String(int(audible));loadCsv+=row+"\n";juce::Logger::writeToLog("MULTI FM AM LOAD MATRIX,"+row);x.releaseResources();
   }
-  for(int j=0;j<8;++j)for(int k=0;k<4;++k)for(int o=0;o<5;++o){x.writeMultiOsc(j,k,o,4,loadSavedUnison[j][k][o]);x.writeMultiOsc(j,k,o,5,loadSavedDetune[j][k][o]);}
+  for(int j=0;j<8;++j)for(int k=0;k<4;++k)for(int o=0;o<5;++o){x.writeMultiOsc(j,k,o,4,loadSavedUnison[j][k][o]);x.writeMultiOsc(j,k,o,5,loadSavedDetune[j][k][o]);x.writeMultiOsc(j,k,o,8,loadSavedRatio[j][k][o]);}
   ok&=juce::File::getCurrentWorkingDirectory().getChildFile("cosmos-fmam-load-matrix.csv").replaceWithText(loadCsv);
   // Real processor with one audio owner and two cache-publishing threads.
   // All sample objects remain retained until both publishers and rendering stop.
