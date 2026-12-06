@@ -483,7 +483,7 @@ inline float renderHybrid(HybridVoice& v,const OscParams& o,const SampleData* sa
     // No outgoing mode or blend work on a stable mode; still publish its last state.
     if(v.modeStable(o.mode)){
         float r=0;const float l=renderHybridCore<Analog,true,defaultStaticMinimumUnison,defaultSplitLanes,true,qaProcessorCandidate>(v,o,sample,noteDelta,sr,analog,bpm,&r);
-        v.observeMode<qaProcessorCandidate>(o,sample,l,r);if(right)*right=r;return l;
+        v.observeMode<false>(o,sample,l,r);if(right)*right=r;return l;
     }
     v.beginMode<qaProcessorCandidate>(o,sample,sr);
     float r=0,oldL=0,oldR=0;
