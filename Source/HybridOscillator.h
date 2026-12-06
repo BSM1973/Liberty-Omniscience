@@ -420,11 +420,13 @@ inline float renderHybridCore(HybridCore& v,const OscParams& o,const SampleData*
     }}
     // Specialize the common static FM/AM path, keeping identical accumulation and phase state.
     if(Specialize&&un>=MinimumUnison&&(plainPitch||staticPitch)&&!o.ring&&o.drive<=0.f&&!o.sync&&(o.mode==OscMode::fm||o.mode==OscMode::am)){
-        const auto lane=[&](auto isFM,auto isStatic){
+        const auto lane=[&](auto isFM,auto isStatic,auto modTag){
             for(int u=0;u<un;++u){
                 const bool cached=SplitLanes?decltype(isStatic)::value:staticPitch;
                 const double dt=cached?v.cachedDelta[u]:base;
-                const float m=needsModulator?float(std::sin(2*hpi*v.mod[u])):0.f;
+                float m=0.f;
+                if constexpr(decltype(modTag)::value==1)m=float(std::sin(2*hpi*v.mod[u]));
+                else if constexpr(decltype(modTag)::value<0){if(needsModulator)m=float(std::sin(2*hpi*v.mod[u]));}
                 float x;
                 if constexpr(decltype(isFM)::value)x=float(std::sin(2*hpi*v.phase[u]+fmDepth*m));
                 else x=analog(o.wave,v.phase[u],dt)*(amBase+amHalfDepth*m);
@@ -432,10 +434,14 @@ inline float renderHybridCore(HybridCore& v,const OscParams& o,const SampleData*
                 sum+=x;
             }
         };
+        const auto dispatch=[&](auto fm,auto st){
+            if constexpr(Candidate&&SplitLanes){if(needsModulator)lane(fm,st,std::integral_constant<int,1>{});else lane(fm,st,std::integral_constant<int,0>{});}
+            else lane(fm,st,std::integral_constant<int,-1>{});
+        };
         if constexpr(SplitLanes){
-            if(o.mode==OscMode::fm){if(staticPitch)lane(std::true_type{},std::true_type{});else lane(std::true_type{},std::false_type{});}
-            else{if(staticPitch)lane(std::false_type{},std::true_type{});else lane(std::false_type{},std::false_type{});}
-        }else{if(o.mode==OscMode::fm)lane(std::true_type{},std::false_type{});else lane(std::false_type{},std::false_type{});}
+            if(o.mode==OscMode::fm){if(staticPitch)dispatch(std::true_type{},std::true_type{});else dispatch(std::true_type{},std::false_type{});}
+            else{if(staticPitch)dispatch(std::false_type{},std::true_type{});else dispatch(std::false_type{},std::false_type{});}
+        }else{if(o.mode==OscMode::fm)dispatch(std::true_type{},std::false_type{});else dispatch(std::false_type{},std::false_type{});}
         const float l=sum*o.level/float(un);if(right)*right=l;return l;
     }
     for(int u=0;u<un;++u){
