@@ -1730,6 +1730,7 @@ bool cosmosTestMultiImports(juce::AudioProcessor& p,const juce::File& wav,const 
     std::array<double,loadBlocks> times{};std::array<double,8> energy{};double total=0.;int missed=0;bool finite=true;
     for(int n=0;n<loadBlocks;++n){
       lb.clear();lm.clear();if(n==0)for(int j=0;j<8;++j){lm.addEvent(juce::MidiMessage::noteOn(j+1,60+j,.65f),0);lm.addEvent(juce::MidiMessage::noteOn(j+1,67+j,.60f),0);}
+      if(n>0&&n%32==0){const int target=(n/32)%2?5-mode:mode;for(int j=0;j<8;++j)for(int k=0;k<4;++k)for(int o=0;o<5;++o)x.writeMultiOsc(j,k,o,0,float(target));}
       const auto begin=juce::Time::getMillisecondCounterHiRes();x.processBlock(lb,lm);
       double budget=(juce::Time::getMillisecondCounterHiRes()-begin)*double(rate)/(10.*frames);if(!std::isfinite(budget)||budget<0){finite=false;budget=0;}
       times[n]=budget;total+=budget;missed+=budget>100.;
