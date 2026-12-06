@@ -1,7 +1,7 @@
 name: Omniscience - fast diagnostic
 on:
   push:
-    branches: [qa/block-x-mode-transition]
+    branches: [qa/block-y-mode-guard]
   workflow_dispatch:
     inputs:
       nexus_long:
@@ -273,12 +273,12 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: runner.os == 'macOS'
         with:
-          name: Omniscience-QA-X-mode-transition-macOS-ARM64
+          name: Omniscience-QA-Y-mode-guard-macOS-ARM64
           path: Omniscience-macOS-ARM64.zip
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Windows'
         with:
-          name: Omniscience-QA-X-mode-transition-Windows-x64
+          name: Omniscience-QA-Y-mode-guard-Windows-x64
           path: Omniscience-Windows-x64.zip
           if-no-files-found: error
