@@ -408,7 +408,7 @@ inline float renderHybridCore(HybridCore& v,const OscParams& o,const SampleData*
     const double plainSampleStep=plainPitch&&independentStereo&&sample?base*sr/261.625565*sample->rate/sr:0.;
     const double plainPreviousStep=plainPitch&&independentStereo&&v.dualSource?base*v.previousSource->rate/261.625565:0.;
     const bool staticPitch=o.drift==0.f&&un>1&&o.detune!=0.f;
-    if(staticPitch){if(!Candidate||v.cacheBase!=base||v.cacheDetune!=o.detune||v.cacheUnison!=un)prepareStaticPitch(v,o,base,un);if(!Candidate||v.modPlanDirty||v.cacheRatio!=o.ratio)prepareStaticModulation(v,o,un);}
+    if(staticPitch){prepareStaticPitch(v,o,base,un);prepareStaticModulation(v,o,un);}
     const double fmDepth=double(o.depth)*6.;
     const float amHalfDepth=o.depth*.5f;
     const float amBase=1.f-amHalfDepth;
