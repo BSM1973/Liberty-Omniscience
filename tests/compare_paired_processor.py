@@ -59,8 +59,8 @@ required = ("mean_budget_pct", "p95_budget_pct", "p99_budget_pct", "deadline_mis
 passed = all(g[m]["pass"] for g in (all_summary,short_summary) for m in required)
 gate = {"candidate_version":"0.8.5.56", "platform":sys.platform, "trial_order":"BAAB", "configs":len(common),
         "short_buffer_configs":len(short), "all_buffers":all_summary, "short_buffers":short_summary,
-        "performance_gate_pass":passed, "hardware_certification":False,
+        "performance_gate_pass":passed and sys.platform == "darwin", "observed_relative_gate_pass":passed, "hardware_certification":False, "candidate_policy":"macOS fused pitch/mod refresh only; Windows reference-path control", "active_candidate_platform":"darwin", "reference_path_control":sys.platform != "darwin",
         "note":"Strict aggregate relative gate; not a hard realtime certification. CI status remains diagnostic."}
 (out / "master-approval.json").write_text(json.dumps(gate, indent=2)+"\n", encoding="utf-8")
-print("MASTER PERFORMANCE GATE:", "PASS" if passed else "NOT APPROVED")
+print("MASTER PERFORMANCE GATE:", "REFERENCE-PATH CONTROL (NOT A CANDIDATE APPROVAL)" if gate["reference_path_control"] else ("PASS" if passed else "NOT APPROVED"))
 print(json.dumps(gate, indent=2))
