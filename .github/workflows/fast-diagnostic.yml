@@ -1,7 +1,7 @@
 name: Omniscience - fast diagnostic
 on:
   push:
-    branches: [qa/master-ad-polyphonic-gate]
+    branches: [qa/master-ae-polyphony-counterbalance]
   workflow_dispatch:
     inputs:
       nexus_long:
@@ -84,7 +84,7 @@ jobs:
             build/cosmos-fmam-static-ab.csv
             build/cosmos-granular-cache-trials.csv
           if-no-files-found: error
-      - name: Same-run paired full processor comparison (ABBA)
+      - name: Same-run paired full processor comparison (BAAB)
         shell: bash
         run: python3 tests/compare_paired_processor.py
       - uses: actions/upload-artifact@v4
@@ -273,12 +273,12 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: runner.os == 'macOS'
         with:
-          name: Omniscience-v0.8.5.56-AD2-polyphonic-macOS-ARM64
+          name: Omniscience-v0.8.5.56-AE3-polyphony-counterbalance-macOS-ARM64
           path: Omniscience-macOS-ARM64.zip
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Windows'
         with:
-          name: Omniscience-v0.8.5.56-AD2-polyphonic-Windows-x64
+          name: Omniscience-v0.8.5.56-AE3-polyphony-counterbalance-Windows-x64
           path: Omniscience-Windows-x64.zip
           if-no-files-found: error
