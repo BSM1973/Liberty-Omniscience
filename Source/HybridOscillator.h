@@ -472,10 +472,10 @@ inline float renderHybridCore(HybridCore& v,const OscParams& o,const SampleData*
     }
     float l=sum*o.level/float(un),r=independentStereo?sumR*o.level/float(un):l;if(usesSource){float outR=0;l=v.finishSource(l,r,&outR,oldSum*o.level/float(un),oldSumR*o.level/float(un));r=outR;}if(right)*right=r;return l;
 }
-#if defined(COSMOS_QA_FORCE_REFERENCE)
-inline constexpr bool qaProcessorCandidate=false;
-#else
+#if defined(_WIN32) && !defined(COSMOS_QA_FORCE_REFERENCE)
 inline constexpr bool qaProcessorCandidate=true;
+#else
+inline constexpr bool qaProcessorCandidate=false;
 #endif
 template<class Analog>
 inline float renderHybrid(HybridVoice& v,const OscParams& o,const SampleData* sample,double noteDelta,double sr,Analog analog,double bpm=120.,float* right=nullptr) noexcept {
