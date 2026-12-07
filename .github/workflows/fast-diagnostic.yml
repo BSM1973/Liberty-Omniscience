@@ -1,7 +1,7 @@
 name: Omniscience - fast diagnostic
 on:
   push:
-    branches: [qa/master-ad-automation-gate]
+    branches: [qa/master-af3-automation-abba-repeat]
   workflow_dispatch:
     inputs:
       nexus_long:
