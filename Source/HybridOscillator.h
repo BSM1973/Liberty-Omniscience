@@ -318,6 +318,22 @@ inline void prepareStaticModulation(HybridCore& v,const OscParams& o,int un)noex
       v.cacheRatio=o.ratio;v.modPlanDirty=false;
     }
 }
+// QA candidate: rebuild pitch and modulation together only on pitch-cache invalidation.
+inline void prepareStaticPitchModulationFused(HybridCore& v,const OscParams& o,double base,int un)noexcept{
+    if(v.cacheBase==base&&v.cacheDetune==o.detune&&v.cacheUnison==un){
+        prepareStaticModulation(v,o,un);
+        return;
+    }
+    for(int u=0;u<un;++u){
+        const double spread=un==1?0.:2.*u/(un-1)-1.;
+        const double cents=spread*o.detune;
+        const double delta=std::clamp(cents==0.?base:base*std::exp2(cents/1200.),0.,.45);
+        v.cachedDelta[u]=delta;
+        v.cachedModDelta[u]=std::min(.45,delta*double(o.ratio));
+    }
+    v.cacheBase=base;v.cacheDetune=o.detune;v.cacheUnison=un;
+    v.cacheRatio=o.ratio;v.tablePlanDirty=true;v.modPlanDirty=false;
+}
 inline int prepareTable(HybridCore& v,const OscParams& o,double base) noexcept{
     int un=std::clamp(o.unison,1,maxUnison);
     prepareStaticPitch(v,o,base,un);
@@ -408,7 +424,10 @@ inline float renderHybridCore(HybridCore& v,const OscParams& o,const SampleData*
     const double plainSampleStep=plainPitch&&independentStereo&&sample?base*sr/261.625565*sample->rate/sr:0.;
     const double plainPreviousStep=plainPitch&&independentStereo&&v.dualSource?base*v.previousSource->rate/261.625565:0.;
     const bool staticPitch=o.drift==0.f&&un>1&&o.detune!=0.f;
-    if(staticPitch){if(!Candidate||v.cacheBase!=base||v.cacheDetune!=o.detune||v.cacheUnison!=un)prepareStaticPitch(v,o,base,un);if(!Candidate||v.modPlanDirty||v.cacheRatio!=o.ratio)prepareStaticModulation(v,o,un);}
+    if(staticPitch){
+        if constexpr(Candidate)prepareStaticPitchModulationFused(v,o,base,un);
+        else{prepareStaticPitch(v,o,base,un);prepareStaticModulation(v,o,un);}
+    }
     const double fmDepth=double(o.depth)*6.;
     const float amHalfDepth=o.depth*.5f;
     const float amBase=1.f-amHalfDepth;
@@ -472,10 +491,10 @@ inline float renderHybridCore(HybridCore& v,const OscParams& o,const SampleData*
     }
     float l=sum*o.level/float(un),r=independentStereo?sumR*o.level/float(un):l;if(usesSource){float outR=0;l=v.finishSource(l,r,&outR,oldSum*o.level/float(un),oldSumR*o.level/float(un));r=outR;}if(right)*right=r;return l;
 }
-#if defined(COSMOS_QA_FORCE_REFERENCE)
-inline constexpr bool qaProcessorCandidate=false;
-#else
+#if defined(__APPLE__) && !defined(COSMOS_QA_FORCE_REFERENCE)
 inline constexpr bool qaProcessorCandidate=true;
+#else
+inline constexpr bool qaProcessorCandidate=false;
 #endif
 template<class Analog>
 inline float renderHybrid(HybridVoice& v,const OscParams& o,const SampleData* sample,double noteDelta,double sr,Analog analog,double bpm=120.,float* right=nullptr) noexcept {
@@ -485,7 +504,7 @@ inline float renderHybrid(HybridVoice& v,const OscParams& o,const SampleData* sa
         float r=0;const float l=renderHybridCore<Analog,true,defaultStaticMinimumUnison,defaultSplitLanes,true,qaProcessorCandidate>(v,o,sample,noteDelta,sr,analog,bpm,&r);
         v.observeMode<false>(o,sample,l,r);if(right)*right=r;return l;
     }
-    v.beginMode<qaProcessorCandidate>(o,sample,sr);
+    v.beginMode<false>(o,sample,sr);
     float r=0,oldL=0,oldR=0;
     float l=renderHybridCore<Analog,true,defaultStaticMinimumUnison,defaultSplitLanes,true,qaProcessorCandidate>(v,o,sample,noteDelta,sr,analog,bpm,&r);
     if(v.modeDual){if(v.modeRemaining>1)oldL=renderHybridCore<Analog,true,defaultStaticMinimumUnison,defaultSplitLanes,true,qaProcessorCandidate>(v.outgoing,v.outgoingParams,v.outgoingSample,noteDelta,sr,analog,bpm,&oldR);}
