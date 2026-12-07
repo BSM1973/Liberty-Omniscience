@@ -9,7 +9,7 @@ suffix = ".exe" if sys.platform == "win32" else ""
 data = {"A": [], "B": []}
 keys = ("frames", "sample_rate", "mode", "unison", "detune_cents")
 metrics = ("mean_budget_pct", "p95_budget_pct", "p99_budget_pct", "max_budget_pct", "deadline_misses")
-for i, label in enumerate("BAAB", 1):
+for i, label in enumerate("BAABABBA", 1):
     folder = out / f"{i}-{label}"
     folder.mkdir(exist_ok=True)
     name = "CosmosPresetQAReference" if label == "A" else "CosmosPresetQA"
@@ -57,7 +57,7 @@ all_summary = group_summary(sorted(common))
 short_summary = group_summary(short)
 required = ("mean_budget_pct", "p95_budget_pct", "p99_budget_pct", "deadline_misses")
 passed = all(g[m]["pass"] for g in (all_summary,short_summary) for m in required)
-gate = {"candidate_version":"0.8.5.56", "platform":sys.platform, "trial_order":"BAAB", "configs":len(common),
+gate = {"candidate_version":"0.8.5.56", "platform":sys.platform, "trial_order":"BAABABBA", "configs":len(common),
         "short_buffer_configs":len(short), "all_buffers":all_summary, "short_buffers":short_summary,
         "performance_gate_pass":passed, "hardware_certification":False,
         "note":"Strict aggregate relative gate; not a hard realtime certification. CI status remains diagnostic."}
