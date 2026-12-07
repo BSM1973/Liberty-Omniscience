@@ -1,7 +1,7 @@
 name: Omniscience - fast diagnostic
 on:
   push:
-    branches: [qa/master-af1-polyphony-baab-repeat]
+    branches: [qa/master-ag3-eight-trial-counterbalance]
   workflow_dispatch:
     inputs:
       nexus_long:
@@ -84,7 +84,7 @@ jobs:
             build/cosmos-fmam-static-ab.csv
             build/cosmos-granular-cache-trials.csv
           if-no-files-found: error
-      - name: Same-run paired full processor comparison (BAAB)
+      - name: Same-run paired full processor comparison (BAABABBA)
         shell: bash
         run: python3 tests/compare_paired_processor.py
       - uses: actions/upload-artifact@v4
