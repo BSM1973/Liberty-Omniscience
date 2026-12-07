@@ -485,7 +485,7 @@ inline float renderHybrid(HybridVoice& v,const OscParams& o,const SampleData* sa
         float r=0;const float l=renderHybridCore<Analog,true,defaultStaticMinimumUnison,defaultSplitLanes,true,qaProcessorCandidate>(v,o,sample,noteDelta,sr,analog,bpm,&r);
         v.observeMode<false>(o,sample,l,r);if(right)*right=r;return l;
     }
-    v.beginMode<qaProcessorCandidate>(o,sample,sr);
+    v.beginMode<false>(o,sample,sr);
     float r=0,oldL=0,oldR=0;
     float l=renderHybridCore<Analog,true,defaultStaticMinimumUnison,defaultSplitLanes,true,qaProcessorCandidate>(v,o,sample,noteDelta,sr,analog,bpm,&r);
     if(v.modeDual){if(v.modeRemaining>1)oldL=renderHybridCore<Analog,true,defaultStaticMinimumUnison,defaultSplitLanes,true,qaProcessorCandidate>(v.outgoing,v.outgoingParams,v.outgoingSample,noteDelta,sr,analog,bpm,&oldR);}
