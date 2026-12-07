@@ -318,6 +318,22 @@ inline void prepareStaticModulation(HybridCore& v,const OscParams& o,int un)noex
       v.cacheRatio=o.ratio;v.modPlanDirty=false;
     }
 }
+// QA candidate: rebuild pitch and modulator increments in one pass on pitch invalidation.
+inline void prepareStaticPitchAndModulation(HybridCore& v,const OscParams& o,double base,int un)noexcept{
+    if(v.cacheBase==base&&v.cacheDetune==o.detune&&v.cacheUnison==un){
+        if(v.modPlanDirty||v.cacheRatio!=o.ratio)prepareStaticModulation(v,o,un);
+        return;
+    }
+    const double ratio=double(o.ratio);
+    for(int u=0;u<un;++u){
+        const double spread=un==1?0.:2.*u/(un-1)-1.;
+        const double cents=spread*o.detune;
+        v.cachedDelta[u]=std::clamp(cents==0.?base:base*std::exp2(cents/1200.),0.,.45);
+        v.cachedModDelta[u]=std::min(.45,v.cachedDelta[u]*ratio);
+    }
+    v.cacheBase=base;v.cacheDetune=o.detune;v.cacheUnison=un;
+    v.cacheRatio=o.ratio;v.tablePlanDirty=true;v.modPlanDirty=false;
+}
 inline int prepareTable(HybridCore& v,const OscParams& o,double base) noexcept{
     int un=std::clamp(o.unison,1,maxUnison);
     prepareStaticPitch(v,o,base,un);
@@ -408,7 +424,7 @@ inline float renderHybridCore(HybridCore& v,const OscParams& o,const SampleData*
     const double plainSampleStep=plainPitch&&independentStereo&&sample?base*sr/261.625565*sample->rate/sr:0.;
     const double plainPreviousStep=plainPitch&&independentStereo&&v.dualSource?base*v.previousSource->rate/261.625565:0.;
     const bool staticPitch=o.drift==0.f&&un>1&&o.detune!=0.f;
-    if(staticPitch){if(!Candidate||v.cacheBase!=base||v.cacheDetune!=o.detune||v.cacheUnison!=un)prepareStaticPitch(v,o,base,un);if(!Candidate||v.modPlanDirty||v.cacheRatio!=o.ratio)prepareStaticModulation(v,o,un);}
+    if(staticPitch){if constexpr(Candidate)prepareStaticPitchAndModulation(v,o,base,un);else{prepareStaticPitch(v,o,base,un);prepareStaticModulation(v,o,un);}}
     const double fmDepth=double(o.depth)*6.;
     const float amHalfDepth=o.depth*.5f;
     const float amBase=1.f-amHalfDepth;
