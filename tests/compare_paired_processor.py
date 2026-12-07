@@ -34,3 +34,33 @@ with (out / "comparison.csv").open("w", newline="") as f:
             row.extend((a, b, (b/a-1)*100 if a else ""))
         writer.writerow(row)
 print((out / "comparison.csv").read_text())
+
+
+# Release candidate diagnostic gate: report separately from compile/audio test success.
+import json
+def median_metric(label, key, metric):
+    return statistics.median(float(m[key][metric]) for m in data[label])
+def group_summary(group):
+    result = {}
+    for metric in metrics:
+        aa = [median_metric("A", k, metric) for k in group]
+        bb = [median_metric("B", k, metric) for k in group]
+        if metric == "deadline_misses":
+            result[metric] = {"reference": sum(aa), "candidate": sum(bb), "pass": sum(bb) <= sum(aa)}
+        else:
+            deltas = [(b/a-1)*100 for a,b in zip(aa,bb) if a > 0]
+            delta = statistics.mean(deltas) if deltas else None
+            result[metric] = {"mean_relative_delta_pct": delta, "pass": delta is not None and delta <= 0}
+    return result
+short = sorted(k for k in common if int(k[0]) in (32,64))
+all_summary = group_summary(sorted(common))
+short_summary = group_summary(short)
+required = ("mean_budget_pct", "p95_budget_pct", "p99_budget_pct", "deadline_misses")
+passed = all(g[m]["pass"] for g in (all_summary,short_summary) for m in required)
+gate = {"candidate_version":"0.8.5.56", "platform":sys.platform, "configs":len(common),
+        "short_buffer_configs":len(short), "all_buffers":all_summary, "short_buffers":short_summary,
+        "performance_gate_pass":passed, "hardware_certification":False,
+        "note":"Strict aggregate relative gate; not a hard realtime certification. CI status remains diagnostic."}
+(out / "master-approval.json").write_text(json.dumps(gate, indent=2)+"\n", encoding="utf-8")
+print("MASTER PERFORMANCE GATE:", "PASS" if passed else "NOT APPROVED")
+print(json.dumps(gate, indent=2))
