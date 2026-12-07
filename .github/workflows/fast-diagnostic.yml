@@ -1,7 +1,7 @@
 name: Omniscience - fast diagnostic
 on:
   push:
-    branches: [qa/master-af1-polyphony-baab-repeat]
+    branches: [qa/master-ag2-source-transition-only]
   workflow_dispatch:
     inputs:
       nexus_long:
