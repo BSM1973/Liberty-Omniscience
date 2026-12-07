@@ -12,7 +12,7 @@ metrics = ("mean_budget_pct", "p95_budget_pct", "p99_budget_pct", "max_budget_pc
 for i, label in enumerate("BAAB", 1):
     folder = out / f"{i}-{label}"
     folder.mkdir(exist_ok=True)
-    name = "CosmosPresetQAReference" if label == "A" else "CosmosPresetQA"
+    name = "CosmosPresetQAReference"  # A/A: identical binary for both labels
     subprocess.run([str(build / (name + suffix)), "--load-only"], cwd=folder, check=True)
     with (folder / "cosmos-fmam-load-matrix.csv").open(newline="") as f:
         rows = list(csv.DictReader(f))
@@ -59,8 +59,8 @@ required = ("mean_budget_pct", "p95_budget_pct", "p99_budget_pct", "deadline_mis
 passed = all(g[m]["pass"] for g in (all_summary,short_summary) for m in required)
 gate = {"candidate_version":"0.8.5.56", "platform":sys.platform, "trial_order":"BAAB", "configs":len(common),
         "short_buffer_configs":len(short), "all_buffers":all_summary, "short_buffers":short_summary,
-        "performance_gate_pass":passed, "hardware_certification":False,
-        "note":"Strict aggregate relative gate; not a hard realtime certification. CI status remains diagnostic."}
+        "control_relative_gate_pass":passed, "performance_gate_pass":False, "experiment":"AA-reference-control", "hardware_certification":False,
+        "note":"Identical reference executable both labels; diagnostic measurement variability only, cannot approve a candidate."}
 (out / "master-approval.json").write_text(json.dumps(gate, indent=2)+"\n", encoding="utf-8")
-print("MASTER PERFORMANCE GATE:", "PASS" if passed else "NOT APPROVED")
+print("A/A CONTROL ONLY — OBSERVED RELATIVE GATE:", "PASS" if passed else "NOT APPROVED")
 print(json.dumps(gate, indent=2))
