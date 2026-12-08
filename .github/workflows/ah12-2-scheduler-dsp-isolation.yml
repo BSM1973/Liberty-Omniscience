@@ -1,0 +1,55 @@
+name: AH12.2 - scheduler and DSP isolation
+on:
+  push:
+    branches: [qa/master-ah12-2-scheduler-dsp-isolation]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    name: ${{ matrix.platform.name }} - ${{ matrix.wait }}
+    strategy:
+      fail-fast: false
+      matrix:
+        platform:
+          - name: macOS ARM64
+            os: macos-26
+            args: -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_BUILD_TYPE=Release
+          - name: Windows x64
+            os: windows-2022
+            args: -A x64
+        wait: [sleep, hybrid]
+    runs-on: ${{ matrix.platform.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build ${{ matrix.platform.args }}
+      - name: Build processor QA
+        run: cmake --build build --config Release --target CosmosPresetQA --parallel 3
+      - name: Clock-only control
+        shell: bash
+        run: |
+          exe=./build/CosmosPresetQA
+          if [[ "$RUNNER_OS" == "Windows" ]]; then exe=./build/Release/CosmosPresetQA.exe; fi
+          "$exe" --ah122 clock ${{ matrix.wait }}
+      - name: Matched DSP load
+        if: success()
+        shell: bash
+        run: |
+          exe=./build/CosmosPresetQA
+          if [[ "$RUNNER_OS" == "Windows" ]]; then exe=./build/Release/CosmosPresetQA.exe; fi
+          "$exe" --ah122 dsp ${{ matrix.wait }}
+      - name: Print available evidence (diagnostic, not release approval)
+        if: always()
+        shell: bash
+        run: |
+          for f in cosmos-ah122-*.csv; do
+            if [[ -f "$f" ]]; then cat "$f"; fi
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: AH12-2-${{ matrix.platform.name }}-${{ matrix.wait }}
+          path: cosmos-ah122-*.csv
+          if-no-files-found: warn
