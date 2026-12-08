@@ -1739,6 +1739,25 @@ bool cosmosTestMultiImports(juce::AudioProcessor& p,const juce::File& wav,const 
     const bool audible=std::all_of(energy.begin(),energy.end(),[](double e){return std::isfinite(e)&&e>1.e-8;});ok&=finite&&audible;
     std::sort(times.begin(),times.end());const auto row=juce::String(frames)+","+juce::String(rate)+","+juce::String(mode)+","+juce::String(un)+","+juce::String(loadDetune)+","+juce::String(loadBlocks)+","+juce::String(total/loadBlocks,6)+","+juce::String(times[(95*loadBlocks+99)/100-1],6)+","+juce::String(times[(99*loadBlocks+99)/100-1],6)+","+juce::String(times.back(),6)+","+juce::String(missed)+","+juce::String(int(finite))+","+juce::String(int(audible));loadCsv+=row+"\n";juce::Logger::writeToLog("MULTI FM AM LOAD MATRIX,"+row);x.releaseResources();
   }
+  // Additional absolute-budget diagnostic: eight parts, one note per part, unison 1; retain maximum stress unchanged.
+  juce::String musicalCsv="frames,sample_rate,mode,unison,detune_cents,callbacks,mean_budget_pct,p95_budget_pct,p99_budget_pct,max_budget_pct,deadline_misses,finite,all_buses_energy\n";
+  for(int rate:{48000,96000})for(int frames:{32,64,128,256,512})for(int mode:{2,3})for(int un:{1}){
+    x.prepareToPlay(rate,frames);x.multiOn.store(true);
+    for(int j=0;j<8;++j)for(int k=0;k<4;++k)for(int o=0;o<5;++o){x.writeMultiOsc(j,k,o,0,float(mode));x.writeMultiOsc(j,k,o,4,float(un));x.writeMultiOsc(j,k,o,5,loadDetune);}
+    juce::AudioBuffer<float> lb(16,frames);juce::MidiBuffer lm;lm.ensureSize(4096);
+    std::array<double,loadBlocks> times{};std::array<double,8> energy{};double total=0.;int missed=0;bool finite=true;
+    for(int n=0;n<loadBlocks;++n){
+      lb.clear();lm.clear();if(n==0)for(int j=0;j<8;++j){lm.addEvent(juce::MidiMessage::noteOn(j+1,60+j,.65f),0);}
+      if(n>0&&n%32==0){const int target=(n/32)%2?5-mode:mode;for(int j=0;j<8;++j)for(int k=0;k<4;++k)for(int o=0;o<5;++o)x.writeMultiOsc(j,k,o,0,float(target));}
+      const auto begin=juce::Time::getMillisecondCounterHiRes();x.processBlock(lb,lm);
+      double budget=(juce::Time::getMillisecondCounterHiRes()-begin)*double(rate)/(10.*frames);if(!std::isfinite(budget)||budget<0){finite=false;budget=0;}
+      times[n]=budget;total+=budget;missed+=budget>100.;
+      for(int ch=0;ch<16;++ch)for(int s=0;s<frames;++s){const float f=lb.getSample(ch,s);finite&=std::isfinite(f);energy[ch/2]+=double(f)*f;}
+    }
+    const bool audible=std::all_of(energy.begin(),energy.end(),[](double e){return std::isfinite(e)&&e>1.e-8;});ok&=finite&&audible;
+    std::sort(times.begin(),times.end());const auto row=juce::String(frames)+","+juce::String(rate)+","+juce::String(mode)+","+juce::String(un)+","+juce::String(loadDetune)+","+juce::String(loadBlocks)+","+juce::String(total/loadBlocks,6)+","+juce::String(times[(95*loadBlocks+99)/100-1],6)+","+juce::String(times[(99*loadBlocks+99)/100-1],6)+","+juce::String(times.back(),6)+","+juce::String(missed)+","+juce::String(int(finite))+","+juce::String(int(audible));musicalCsv+=row+"\n";juce::Logger::writeToLog("MULTI FM AM MUSICAL MATRIX,"+row);x.releaseResources();
+  }
+  ok&=juce::File::getCurrentWorkingDirectory().getChildFile("cosmos-fmam-musical-matrix.csv").replaceWithText(musicalCsv);
   for(int j=0;j<8;++j)for(int k=0;k<4;++k)for(int o=0;o<5;++o){x.writeMultiOsc(j,k,o,4,loadSavedUnison[j][k][o]);x.writeMultiOsc(j,k,o,5,loadSavedDetune[j][k][o]);}
   ok&=juce::File::getCurrentWorkingDirectory().getChildFile("cosmos-fmam-load-matrix.csv").replaceWithText(loadCsv);
   // Real processor with one audio owner and two cache-publishing threads.
