@@ -1,0 +1,54 @@
+name: AH12.7 - preset publication diagnostic
+on:
+  push:
+    branches: [qa/master-ah12-7-preset-publication-diagnostic]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compare:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS ARM64
+            os: macos-26
+            args: -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_BUILD_TYPE=Release
+          - name: Windows x64
+            os: windows-2022
+            args: -A x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build ${{ matrix.args }}
+      - name: Build QA
+        run: cmake --build build --config Release --target CosmosPresetQA --parallel 3
+      - name: Synchronous preset baseline
+        shell: bash
+        run: |
+          exe=./build/CosmosPresetQA
+          if [[ "$RUNNER_OS" == "Windows" ]]; then exe=./build/Release/CosmosPresetQA.exe; fi
+          "$exe" --ah122 dsp hybrid
+      - name: Worker preset publication comparison
+        if: success()
+        shell: bash
+        run: |
+          exe=./build/CosmosPresetQA
+          if [[ "$RUNNER_OS" == "Windows" ]]; then exe=./build/Release/CosmosPresetQA.exe; fi
+          "$exe" --ah122 dsp async
+      - name: Print reports
+        if: always()
+        shell: bash
+        run: |
+          for f in cosmos-ah122-*.csv; do
+            if [[ -f "$f" ]]; then cat "$f"; fi
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: AH12-7-presets-${{ matrix.name }}
+          path: cosmos-ah122-*.csv
+          if-no-files-found: warn
