@@ -1,7 +1,7 @@
 name: Omniscience - fast diagnostic
 on:
   push:
-    branches: [qa/master-ah3-platform-automation]
+    branches: [qa/master-ah5-macos-tune-factor]
   workflow_dispatch:
     inputs:
       nexus_long:
