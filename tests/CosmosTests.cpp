@@ -529,6 +529,19 @@ float referenceBlockEQA(GrainVoice& v,const GrainParams& p,const Sample* s,doubl
 }
 int main(){
  {
+   cosmos::HybridCore a,b;
+   cosmos::OscParams o;
+   for(int i=0;i<4096;++i){
+     o.tune=float((i/47)%97-48)*.5f;
+     const double delta=(i%11==0)?0.6:(i%103+1)*.00031;
+     // Interleave scalar reference and candidate cache users, as grouped table rendering may do.
+     const double expected=cosmos::cachedBase(a,o,delta);
+     const double actual=i%7==0?cosmos::cachedBase(b,o,delta):cosmos::cachedBaseTuneFactor(b,o,delta);
+     check(expected==actual,"AH5 exact cached tuning under note and tune changes");
+   }
+ }
+
+ {
    using Clock=std::chrono::steady_clock;
    auto analog=[](int,double phase,double){return float(std::sin(2*cosmos::hpi*phase));};
    std::ofstream out("cosmos-fmam-s-ab.csv");check(bool(out),"S FM AM AB open");out<<"sample_rate,mode,unison,detune,depth,trial,candidate,ms\n";
