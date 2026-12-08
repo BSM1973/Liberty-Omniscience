@@ -1723,7 +1723,7 @@ bool cosmosTestMultiImports(juce::AudioProcessor& p,const juce::File& wav,const 
   constexpr float loadDetune=13.f;
   juce::String loadCsv="frames,sample_rate,mode,unison,detune_cents,callbacks,mean_budget_pct,p95_budget_pct,p99_budget_pct,max_budget_pct,deadline_misses,finite,all_buses_energy\n";
   constexpr int loadBlocks=512;
-  for(int rate:{44100,96000})for(int frames:{32,64,128,256,512})for(int mode:{2,3})for(int un:{1,4,16}){
+  for(int rate:{44100,48000,88200,96000,176400,192000})for(int frames:{32,64,128,256,512})for(int mode:{2,3})for(int un:{1,4,16}){
     x.prepareToPlay(rate,frames);x.multiOn.store(true);
     for(int j=0;j<8;++j)for(int k=0;k<4;++k)for(int o=0;o<5;++o){x.writeMultiOsc(j,k,o,0,float(mode));x.writeMultiOsc(j,k,o,4,float(un));x.writeMultiOsc(j,k,o,5,loadDetune);x.writeMultiOsc(j,k,o,8,1.f);}
     juce::AudioBuffer<float> lb(16,frames);juce::MidiBuffer lm;lm.ensureSize(4096);
