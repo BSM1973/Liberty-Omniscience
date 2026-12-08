@@ -1,7 +1,7 @@
 name: Omniscience - fast diagnostic
 on:
   push:
-    branches: [qa/master-ah1-windows-selective]
+    branches: [qa/master-ah6-windows-six-rates]
   workflow_dispatch:
     inputs:
       nexus_long:
