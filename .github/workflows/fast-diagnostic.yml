@@ -1,7 +1,7 @@
 name: Omniscience - fast diagnostic
 on:
   push:
-    branches: [qa/master-ah6-windows-six-rates]
+    branches: [qa/master-ah10-absolute-musical-load]
   workflow_dispatch:
     inputs:
       nexus_long:
@@ -105,6 +105,7 @@ jobs:
         shell: bash
         run: |
           cat cosmos-fmam-load-matrix.csv
+          cat cosmos-fmam-musical-matrix.csv
           cat cosmos-multi-buffer-matrix.csv
           cat cosmos-multi-short-buffer-endurance.csv
           cat cosmos-multi-endurance-modes.csv cosmos-multi-transition-budget.csv
@@ -120,6 +121,7 @@ jobs:
             cosmos-multi-performance.csv
             cosmos-multi-parallel.csv
             cosmos-fmam-load-matrix.csv
+            cosmos-fmam-musical-matrix.csv
             cosmos-multi-buffer-matrix.csv
             cosmos-multi-buffer-detail.csv
             cosmos-multi-short-buffer-endurance.csv
