@@ -2002,5 +2002,95 @@ bool cosmosTestRealtimeEnduranceAH12(juce::AudioProcessor& p){
   return all;
 }
 
+
+bool cosmosTestSchedulerIsolationAH122(juce::AudioProcessor& p,bool dsp,bool hybrid){
+  using Clock=std::chrono::steady_clock;
+  auto& x=static_cast<Processor&>(p);
+  auto layout=x.getBusesLayout();
+  for(int j=0;j<8;++j)layout.outputBuses.set(j,juce::AudioChannelSet::stereo());
+  if(dsp&&!x.setBusesLayout(layout))return false;
+  auto configurePart=[&](int j){
+    x.multi[j].enabled.store(true);x.multi[j].channel.store(j+1);x.multi[j].output.store(j);
+    x.multi[j].gain.store(.5f);x.multi[j].mute.store(false);x.multi[j].solo.store(false);x.multi[j].arpPattern.store(-1);
+    for(int k=0;k<4;++k){x.writeMultiLayer(j,k,0,1);x.writeMultiLayer(j,k,1,.25f);
+      for(int o=0;o<5;++o){x.writeMultiOsc(j,k,o,0,0);x.writeMultiOsc(j,k,o,2,o==0?.4f:0.f);x.writeMultiOsc(j,k,o,4,1);}}
+  };
+  const juce::String kind=dsp?"dsp":"clock",wait=hybrid?"hybrid":"sleep";
+  auto file=juce::File::getCurrentWorkingDirectory().getChildFile("cosmos-ah122-"+kind+"-"+wait+".csv");
+  juce::String report="kind,wait,rate,frames,scheduled_seconds,wall_seconds,expected,rendered,skipped,pre_deadline_misses,callback_overruns,end_deadline_misses,p99_wake_us,p99_pre_us,p99_callback_budget_pct,peak_callback_budget_pct,p99_post_us,preset_peak_us,preset_changes,finite,all_buses_audible,strict_deadline_pass\n";
+  if(!file.replaceWithText(report))return false;
+  bool valid=true;
+  for(int rate:{44100,48000,88200,96000,176400,192000})for(int frames:{32,64,128,256,512,1024}){
+    bool setup=true;
+    if(dsp){
+      x.releaseResources();x.setCurrentProgram(0);x.prepareToPlay(rate,frames);
+      for(int j=1;j<8;++j)setup=x.loadMultiPreset(j,0)&&setup;
+      for(int j=0;j<8;++j)configurePart(j);
+      x.multiOn.store(true);
+    }
+    juce::AudioBuffer<float> audio(16,frames);juce::MidiBuffer midi;midi.ensureSize(4096);
+    constexpr int seconds=10;
+    const int expected=rate*seconds/frames;
+    std::vector<double> wakeTimes,preTimes,callbackTimes,postTimes;
+    for(auto* v:{&wakeTimes,&preTimes,&callbackTimes,&postTimes})v->reserve(size_t(expected));
+    std::array<double,8> energy{};
+    int skipped=0,preLate=0,overruns=0,endLate=0,presets=0,lastNote=-1,lastEdit=-1,lastPreset=0,lastRss=-1;
+    double presetPeak=0,peak=0;bool finite=true;
+    const auto start=Clock::now();
+    auto at=[&](int slot){return start+std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(double(slot)*frames/rate));};
+    auto micros=[](auto d){return std::chrono::duration<double,std::micro>(d).count();};
+    for(int slot=0;slot<expected;){
+      const auto target=at(slot),deadline=at(slot+1);
+      if(hybrid){
+        // QA-only spin guard to measure the effect of coarse sleep granularity.
+        const auto guard=std::chrono::milliseconds(2);
+        if(Clock::now()+guard<target)std::this_thread::sleep_until(target-guard);
+        while(Clock::now()<target){}
+      }else std::this_thread::sleep_until(target);
+      const auto now=Clock::now();
+      if(now>=deadline){
+        const int next=std::min(expected,std::max(slot+1,int(std::chrono::duration<double>(now-start).count()*rate/frames)));
+        skipped+=next-slot;slot=next;continue;
+      }
+      wakeTimes.push_back(std::max(0.,micros(now-target)));
+      if(dsp){
+        const auto offset=std::int64_t(slot)*frames;
+        const int note=int(offset*2/rate),edit=int(offset*50/rate),preset=int(offset/(2LL*rate)),second=int(offset/rate);
+        audio.clear();midi.clear();
+        if(preset!=lastPreset){
+          const auto before=Clock::now();const int part=1+(preset-1)%7;
+          setup=x.loadMultiPreset(part,preset%10)&&setup;configurePart(part);
+          presetPeak=std::max(presetPeak,micros(Clock::now()-before));
+          ++presets;lastPreset=preset;lastNote=-1;
+        }
+        if(note!=lastNote){for(int j=0;j<8;++j){midi.addEvent(juce::MidiMessage::allSoundOff(j+1),0);midi.addEvent(juce::MidiMessage::noteOn(j+1,48+j+(note%7),.65f),1);}lastNote=note;}
+        if(edit!=lastEdit){for(int j=0;j<8;++j)for(int k=0;k<4;++k)x.writeMultiLayer(j,k,1,.15f+.02f*float(edit%10));lastEdit=edit;}
+        if(second!=lastRss){(void)x.multiResidentBytes();lastRss=second;}
+      }
+      const auto begin=Clock::now();
+      preTimes.push_back(micros(begin-now));preLate+=begin>deadline;
+      if(dsp)x.processBlock(audio,midi);
+      const auto finish=Clock::now();
+      const double budget=100.*std::chrono::duration<double>(finish-begin).count()*rate/frames;
+      finite&=std::isfinite(budget)&&budget>=0;
+      callbackTimes.push_back(budget);peak=std::max(peak,budget);overruns+=budget>100.;endLate+=finish>deadline;
+      if(dsp)for(int ch=0;ch<16;++ch)for(int i=0;i<frames;++i){const float f=audio.getSample(ch,i);finite&=std::isfinite(f);energy[ch/2]+=double(f)*f;}
+      postTimes.push_back(micros(Clock::now()-finish));++slot;
+    }
+    std::this_thread::sleep_until(start+std::chrono::seconds(seconds));
+    const double wall=std::chrono::duration<double>(Clock::now()-start).count();
+    auto pct=[](std::vector<double>& v){if(v.empty())return 0.;std::sort(v.begin(),v.end());return v[size_t(.99*(v.size()-1))];};
+    const int rendered=int(callbackTimes.size());
+    const bool audible=dsp&&std::all_of(energy.begin(),energy.end(),[](double e){return std::isfinite(e)&&e>1.e-8;});
+    const bool integrity=setup&&finite&&rendered>0&&rendered+skipped==expected&&(!dsp||(audible&&presets==4));
+    const bool strict=integrity&&skipped==0&&preLate==0&&overruns==0&&endLate==0;
+    valid&=integrity;
+    auto row=kind+","+wait+","+juce::String(rate)+","+juce::String(frames)+",10,"+juce::String(wall,6)+","+juce::String(expected)+","+juce::String(rendered)+","+juce::String(skipped)+","+juce::String(preLate)+","+juce::String(overruns)+","+juce::String(endLate)+","+juce::String(pct(wakeTimes),6)+","+juce::String(pct(preTimes),6)+","+juce::String(pct(callbackTimes),6)+","+juce::String(peak,6)+","+juce::String(pct(postTimes),6)+","+juce::String(presetPeak,6)+","+juce::String(presets)+","+juce::String(int(finite))+","+juce::String(dsp?int(audible):-1)+","+juce::String(int(strict));
+    report+=row+"\n";if(!file.replaceWithText(report))return false;
+  }
+  if(dsp)x.releaseResources();
+  return valid; // Diagnostic integrity only. Original strict AH12 remains unchanged.
+}
+
 bool cosmosTestCache(juce::AudioProcessor& p){auto& x=static_cast<Processor&>(p);return x.retainedSamples.size()==1&&x.retainedTables.size()==1;}
 #endif
