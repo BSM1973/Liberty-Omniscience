@@ -129,10 +129,10 @@ bool qualifyImports(){
     return ok;
 }
 bool cosmosTestRealtimeEnduranceAH12(juce::AudioProcessor&);
-bool cosmosTestSchedulerIsolationAH122(juce::AudioProcessor&,bool,bool);
+bool cosmosTestSchedulerIsolationAH122(juce::AudioProcessor&,bool,bool,bool);
 int main(int argc,char** argv){
     juce::ScopedJuceInitialiser_GUI gui;
-    if(argc==4&&std::string(argv[1])=="--ah122"){const std::string kind=argv[2],wait=argv[3];if((kind!="clock"&&kind!="dsp")||(wait!="sleep"&&wait!="hybrid"))return 2;auto p=std::unique_ptr<juce::AudioProcessor>(createPluginFilter());return cosmosTestSchedulerIsolationAH122(*p,kind=="dsp",wait=="hybrid")?0:1;}
+    if(argc==4&&std::string(argv[1])=="--ah122"){const std::string kind=argv[2],wait=argv[3];if((kind!="clock"&&kind!="dsp")||(wait!="sleep"&&wait!="hybrid"&&wait!="async"))return 2;auto p=std::unique_ptr<juce::AudioProcessor>(createPluginFilter());return cosmosTestSchedulerIsolationAH122(*p,kind=="dsp",wait!="sleep",wait=="async")?0:1;}
     if(argc==2&&std::string(argv[1])=="--ah12-realtime"){auto p=std::unique_ptr<juce::AudioProcessor>(createPluginFilter());return cosmosTestRealtimeEnduranceAH12(*p)?0:1;}
     if(argc==2&&std::string(argv[1])=="--load-only")return qualifyImports()?0:1;
     auto a=std::unique_ptr<juce::AudioProcessor>(createPluginFilter()),b=std::unique_ptr<juce::AudioProcessor>(createPluginFilter());
