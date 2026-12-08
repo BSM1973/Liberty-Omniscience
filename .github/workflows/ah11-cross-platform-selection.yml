@@ -1,0 +1,57 @@
+name: AH11 - cross-platform evidence consolidation
+on:
+  push:
+    branches: [qa/master-ah11-cross-platform-selection]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  consolidate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 47974809384
+          github-token: ${{ github.token }}
+          pattern: Cosmos-paired-*
+          path: ah11-evidence/47974809384
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 47974922257
+          github-token: ${{ github.token }}
+          pattern: Cosmos-paired-*
+          path: ah11-evidence/47974922257
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 48008795319
+          github-token: ${{ github.token }}
+          pattern: Cosmos-paired-*
+          path: ah11-evidence/48008795319
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 48008886597
+          github-token: ${{ github.token }}
+          pattern: Cosmos-paired-*
+          path: ah11-evidence/48008886597
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 48008946446
+          github-token: ${{ github.token }}
+          pattern: Cosmos-paired-*
+          path: ah11-evidence/48008946446
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 48032687176
+          github-token: ${{ github.token }}
+          pattern: Cosmos-paired-*
+          path: ah11-evidence/48032687176
+      - name: Validate report integrity and rank performance blockers
+        run: python3 tests/consolidate_ah11.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: AH11-cross-platform-selection
+          path: ah11-results/
+          if-no-files-found: warn
