@@ -1,0 +1,87 @@
+name: AH12.6 - voice reset peak reduction
+on:
+  push:
+    branches: [qa/master-ah12-6-voice-reset-peaks]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compare:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS ARM64
+            os: macos-26
+            args: -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_BUILD_TYPE=Release
+          - name: Windows x64
+            os: windows-2022
+            args: -A x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure baseline
+        run: cmake -S . -B baseline-build ${{ matrix.args }}
+      - name: Build baseline benchmark and tests
+        run: cmake --build baseline-build --config Release --target CosmosBenchmark CosmosTests --parallel 3
+      - name: Configure isolated candidate
+        run: cmake -S . -B candidate-build ${{ matrix.args }} -DCMAKE_CXX_FLAGS=-DCOSMOS_AH126_EXPERIMENT=1
+      - name: Build candidate benchmark and tests
+        run: cmake --build candidate-build --config Release --target CosmosBenchmark CosmosTests --parallel 3
+      - name: Foundation baseline and candidate
+        run: |
+          ctest --test-dir baseline-build -C Release -R CosmosFoundation --output-on-failure
+          ctest --test-dir candidate-build -C Release -R CosmosFoundation --output-on-failure
+      - name: Counterbalanced event timing and exact audio comparison
+        shell: bash
+        run: |
+          mkdir -p ah126-results
+          a=./baseline-build/CosmosBenchmark
+          b=./candidate-build/CosmosBenchmark
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            a=./baseline-build/Release/CosmosBenchmark.exe
+            b=./candidate-build/Release/CosmosBenchmark.exe
+          fi
+          "$b" --ah126-voice-reset > ah126-results/B1.csv
+          "$a" --ah126-voice-reset > ah126-results/A1.csv
+          "$a" --ah126-voice-reset > ah126-results/A2.csv
+          "$b" --ah126-voice-reset > ah126-results/B2.csv
+          python3 - <<'PY'
+          import csv,json,math,statistics
+          from pathlib import Path
+          root=Path('ah126-results')
+          matrices={}
+          keys={(str(r),str(n),str(s)) for r in (44100,48000,88200,96000,176400,192000) for n in (32,64,128) for s in (0,1,2)}
+          metrics=('event_p99','event_max','callback_p99','callback_max','misses')
+          for label in ('A1','A2','B1','B2'):
+              with (root/(label+'.csv')).open() as f: rows=list(csv.DictReader(f))
+              data={(r['rate'],r['frames'],r['scenario']):r for r in rows}
+              if len(rows)!=54 or set(data)!=keys: raise RuntimeError('incomplete matrix')
+              for r in rows:
+                  if r['finite']!='1' or r['callbacks']!='512' or int(r['event_callbacks'])<=0 or not float(r['energy'])>0: raise RuntimeError('invalid audio')
+                  if not all(math.isfinite(float(r[m])) and float(r[m])>=0 for m in metrics): raise RuntimeError('invalid timing')
+              matrices[label]=data
+          results=[]
+          for k in sorted(keys):
+              rows=[matrices[t][k] for t in ('A1','A2','B1','B2')]
+              equivalent=len({r['hash'] for r in rows})==1 and len({r['event_callbacks'] for r in rows})==1
+              measures={}
+              for m in metrics:
+                  a=statistics.median(float(r[m]) for r in rows[:2])
+                  b=statistics.median(float(r[m]) for r in rows[2:])
+                  measures[m]={'baseline':a,'candidate':b,'pass':b<=a,'delta_pct':(b/a-1)*100 if a else None}
+              results.append({'rate':k[0],'frames':k[1],'scenario':k[2],'audio_exact':equivalent,'metrics':measures})
+          exact=all(r['audio_exact'] for r in results)
+          summary={'cases':len(results),'audio_exact_cases':sum(r['audio_exact'] for r in results),'strict_per_case_timing_passes':sum(all(m['pass'] for m in r['metrics'].values()) for r in results),'relative_diagnostic_pass':exact and all(all(m['pass'] for m in r['metrics'].values()) for r in results),'release_approved':False,'hardware_certification':False,'results':results}
+          (root/'comparison.json').write_text(json.dumps(summary,indent=2))
+          print(json.dumps({k:v for k,v in summary.items() if k!='results'},indent=2))
+          if not exact: raise SystemExit('Exact sample regression detected')
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: AH12-6-voice-reset-${{ matrix.name }}
+          path: ah126-results/
+          if-no-files-found: warn
