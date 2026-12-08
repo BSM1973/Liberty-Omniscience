@@ -1,0 +1,27 @@
+name: AH12.1 - original Windows endurance failure analysis
+on:
+  push:
+    branches: [qa/master-ah12-1-endurance-failure-analysis]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  analyze:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 48056260591
+          github-token: ${{ github.token }}
+          name: AH12-realtime-Windows x64
+          path: ah12-original
+      - name: Validate original evidence and separate failure classes
+        run: python3 tests/analyze_ah12_endurance.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: AH12-1-Windows-failure-analysis
+          path: ah12-analysis/
+          if-no-files-found: warn
