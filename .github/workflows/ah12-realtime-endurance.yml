@@ -1,0 +1,42 @@
+name: AH12 - paced realtime endurance
+on:
+  push:
+    branches: [qa/master-ah12-realtime-endurance]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  endurance:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS ARM64
+            os: macos-26
+            args: -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_BUILD_TYPE=Release
+          - name: Windows x64
+            os: windows-2022
+            args: -A x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build ${{ matrix.args }}
+      - name: Build processor QA
+        run: cmake --build build --config Release --target CosmosPresetQA --parallel 3
+      - name: AH12 paced 60-minute matrix (strict zero-miss diagnostic)
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            ./build/Release/CosmosPresetQA.exe --ah12-realtime
+          else
+            ./build/CosmosPresetQA --ah12-realtime
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: AH12-realtime-${{ matrix.name }}
+          path: cosmos-ah12-realtime.csv
+          if-no-files-found: warn
