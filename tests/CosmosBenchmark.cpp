@@ -5,6 +5,8 @@
 #include <vector>
 #include <memory>
 #include <string>
+#include <bit>
+#include <cstdint>
 int modulationBenchmark(){
   constexpr int n=128;constexpr double sr=48000.;std::cout<<"scenario,voices,seconds,mean_budget_pct,p95,p99,max,misses,finite,peak\n";
   for(int mode=0;mode<4;++mode){int notes=mode==1?8:32,blocks=mode==3?22500:375;auto e=std::make_unique<cosmos::Engine>();e->prepare(sr);cosmos::Patch p;
@@ -67,7 +69,38 @@ int fxAliasQualification(){
   double carrier=std::hypot(cs,cc)*std::sqrt(2.)/frames,alias=std::hypot(as,ac)*std::sqrt(2.)/frames;std::cout<<type<<','<<(1<<q)<<','<<carrier<<','<<alias<<','<<20*std::log10(std::max(alias,1e-12)/std::max(carrier,1e-12))<<','<<peak<<','<<finite<<'\n';if(!finite)return 1;
  }return 0;
 }
-int main(int argc,char** argv){if(argc>1&&std::string(argv[1])=="--fx-alias")return fxAliasQualification();if(argc>1&&std::string(argv[1])=="--fx-qa")return fxQualification();if(argc>1&&std::string(argv[1])=="--fx-40")return fxFortyBenchmark();if(argc>1&&std::string(argv[1])=="--nexus")return nexusBenchmark(false);if(argc>1&&std::string(argv[1])=="--nexus-long")return nexusBenchmark(true);if(argc>1&&std::string(argv[1])=="--modulation")return modulationBenchmark();
+int voiceResetPeakBenchmark(){
+  using Clock=std::chrono::steady_clock;
+  std::cout<<"rate,frames,scenario,callbacks,event_callbacks,event_p99,event_max,callback_p99,callback_max,misses,finite,energy,hash\n";
+  bool all=true;
+  for(double rate:{44100.,48000.,88200.,96000.,176400.,192000.})for(int n:{32,64,128})for(int scenario:{0,1,2}){
+    auto e=std::make_unique<cosmos::Engine>(false);e->prepareDry(rate);cosmos::Patch p;
+    for(auto& l:p.layer){l.enabled=true;l.gain=.25f;l.release=.005f;for(int o=0;o<5;++o){l.osc[o].mode=cosmos::OscMode::fm;l.osc[o].level=o==0?.5f:0.f;l.osc[o].depth=.3f;l.osc[o].unison=1;}}
+    std::vector<float> l(n),r(n);std::vector<double> events,callbacks;
+    const int blocks=512;events.reserve(blocks);callbacks.reserve(blocks);
+    const int gap=std::max(2,int(std::ceil(.02*rate/n)));
+    std::uint64_t hash=14695981039346656037ull;double energy=0;bool finite=true;int misses=0;
+    for(int b=0;b<blocks;++b){
+      std::fill(l.begin(),l.end(),0.f);std::fill(r.begin(),r.end(),0.f);
+      const auto begin=Clock::now();bool event=false;
+      if(scenario==0&&b%4==0){event=true;e->allOff(0,true);for(int k=0;k<8;++k)e->noteOn(0,48+k,.65f);}
+      if(scenario==1){if(b%(2*gap)==0){event=true;e->noteOn(0,60,.65f);}else if(b%(2*gap)==gap){event=true;e->noteOff(0,60);}}
+      if(scenario==2&&b%8==0){event=true;for(int k=0;k<8;++k)e->noteOn(0,36+(b/8*8+k)%60,.65f);}
+      const auto afterEvent=Clock::now();
+      e->renderSynth(l.data(),r.data(),n,p);
+      const double budget=100.*std::chrono::duration<double>(Clock::now()-begin).count()*rate/n;
+      if(event)events.push_back(100.*std::chrono::duration<double>(afterEvent-begin).count()*rate/n);
+      callbacks.push_back(budget);misses+=budget>100.;
+      for(int i=0;i<n;++i)for(float x:{l[i],r[i]}){finite&=std::isfinite(x);energy+=double(x)*x;hash^=std::bit_cast<std::uint32_t>(x);hash*=1099511628211ull;}
+    }
+    std::sort(events.begin(),events.end());std::sort(callbacks.begin(),callbacks.end());
+    auto p99=[](const auto& a){return a[size_t(.99*(a.size()-1))];};
+    all&=finite&&energy>0&&!events.empty();
+    std::cout<<int(rate)<<','<<n<<','<<scenario<<','<<blocks<<','<<events.size()<<','<<p99(events)<<','<<events.back()<<','<<p99(callbacks)<<','<<callbacks.back()<<','<<misses<<','<<finite<<','<<energy<<','<<hash<<'\n';
+  }
+  return all?0:1;
+}
+int main(int argc,char** argv){if(argc>1&&std::string(argv[1])=="--ah126-voice-reset")return voiceResetPeakBenchmark();if(argc>1&&std::string(argv[1])=="--fx-alias")return fxAliasQualification();if(argc>1&&std::string(argv[1])=="--fx-qa")return fxQualification();if(argc>1&&std::string(argv[1])=="--fx-40")return fxFortyBenchmark();if(argc>1&&std::string(argv[1])=="--nexus")return nexusBenchmark(false);if(argc>1&&std::string(argv[1])=="--nexus-long")return nexusBenchmark(true);if(argc>1&&std::string(argv[1])=="--modulation")return modulationBenchmark();
   constexpr int n=128;constexpr double sr=48000.;const bool longRun=argc>1&&std::string(argv[1])=="--long";const int blocks=longRun?22500:375;
   auto engine=std::make_unique<cosmos::Engine>();auto& e=*engine;e.prepare(sr);
   std::vector<float> l(n),r(n);
