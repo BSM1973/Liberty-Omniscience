@@ -87,7 +87,9 @@ for label, trials in musical.items():
                        "all_pass":all(e["pass"] for e in entries), "entries":entries}
 gate["musical_absolute_budget_diagnostic"] = {k:{n:v[n] for n in ("cases","passed_cases","all_pass")} for k,v in absolute.items()}
 gate["musical_absolute_budget_is_hardware_certification"] = False
+# Both binaries use the same platform policy; only the experimental oscillator fast path differs.
+gate.update({"peak_gate_pass":peak_pass,"per_rate_gate_pass":rate_pass,"combined_master_gate_pass":peak_pass and rate_pass and passed,"performance_gate_pass":passed,"candidate_policy":"AH12.5 unmodulated oscillator fast path only; matched baseline on each OS","active_candidate_platform":sys.platform,"reference_path_control":False,"hardware_certification":False,"release_approved":False})
 (out / "musical-absolute-budget.json").write_text(json.dumps(absolute, indent=2)+"\n", encoding="utf-8")
 (out / "master-approval.json").write_text(json.dumps(gate, indent=2)+"\n", encoding="utf-8")
-print("MASTER PERFORMANCE GATE:", "REFERENCE-PATH CONTROL (NOT A CANDIDATE APPROVAL)" if gate["reference_path_control"] else ("PASS" if passed else "NOT APPROVED"))
+print("AH12.5 RELATIVE DIAGNOSTIC:", "PASS" if gate["combined_master_gate_pass"] else "NOT APPROVED")
 print(json.dumps(gate, indent=2))
