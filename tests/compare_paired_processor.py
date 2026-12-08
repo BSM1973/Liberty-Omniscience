@@ -7,6 +7,7 @@ if sys.platform == "win32":
     build = build / "Release"
 suffix = ".exe" if sys.platform == "win32" else ""
 data = {"A": [], "B": []}
+musical = {"A": [], "B": []}
 keys = ("frames", "sample_rate", "mode", "unison", "detune_cents")
 metrics = ("mean_budget_pct", "p95_budget_pct", "p99_budget_pct", "max_budget_pct", "deadline_misses")
 for i, label in enumerate("BAAB", 1):
@@ -20,6 +21,13 @@ for i, label in enumerate("BAAB", 1):
     if len(rows) != 180 or len(matrix) != 180 or any(r["finite"] != "1" or r["all_buses_energy"] != "1" or r["callbacks"] != "512" for r in rows):
         raise SystemExit("Invalid load matrix")
     data[label].append(matrix)
+    with (folder / "cosmos-fmam-musical-matrix.csv").open(newline="") as f:
+        profile = list(csv.DictReader(f))
+    expected_profile = {(str(fr), str(sr), str(mode), "1") for fr in (32,64,128,256,512) for sr in (48000,96000) for mode in (2,3)}
+    actual_profile = {tuple(r[k] for k in ("frames","sample_rate","mode","unison")) for r in profile}
+    if len(profile) != 20 or actual_profile != expected_profile or any(r["finite"] != "1" or r["all_buses_energy"] != "1" or r["callbacks"] != "512" for r in profile):
+        raise SystemExit("Invalid musical load matrix")
+    musical[label].append(profile)
 common = set(data["A"][0])
 if any(set(m) != common for matrices in data.values() for m in matrices):
     raise SystemExit("Unmatched matrix configurations")
@@ -64,6 +72,22 @@ gate = {"candidate_version":"0.8.5.56", "platform":sys.platform, "peak_gate_pass
         "short_buffer_configs":len(short), "all_buffers":all_summary, "short_buffers":short_summary,
         "performance_gate_pass":passed and sys.platform == "win32", "observed_relative_gate_pass":passed, "hardware_certification":False, "candidate_policy":"Windows combined candidate; macOS reference-path control", "active_candidate_platform":"win32", "reference_path_control":sys.platform != "win32",
         "note":"Strict aggregate relative gate; not a hard realtime certification. CI status remains diagnostic."}
+# Absolute-budget diagnostic: no averaging away any missed deadline or failed trial.
+absolute = {}
+for label, trials in musical.items():
+    entries = []
+    for trial, rows in enumerate(trials, 1):
+        for r in rows:
+            vals = {m: float(r[m]) for m in metrics}
+            if not all(__import__("math").isfinite(v) and v >= 0 for v in vals.values()):
+                raise SystemExit("Invalid absolute budget measurement")
+            entries.append({"trial":trial, **{k:r[k] for k in keys}, **vals,
+                            "pass":vals["deadline_misses"] == 0 and vals["p99_budget_pct"] <= 70})
+    absolute[label] = {"cases":len(entries), "passed_cases":sum(e["pass"] for e in entries),
+                       "all_pass":all(e["pass"] for e in entries), "entries":entries}
+gate["musical_absolute_budget_diagnostic"] = {k:{n:v[n] for n in ("cases","passed_cases","all_pass")} for k,v in absolute.items()}
+gate["musical_absolute_budget_is_hardware_certification"] = False
+(out / "musical-absolute-budget.json").write_text(json.dumps(absolute, indent=2)+"\n", encoding="utf-8")
 (out / "master-approval.json").write_text(json.dumps(gate, indent=2)+"\n", encoding="utf-8")
 print("MASTER PERFORMANCE GATE:", "REFERENCE-PATH CONTROL (NOT A CANDIDATE APPROVAL)" if gate["reference_path_control"] else ("PASS" if passed else "NOT APPROVED"))
 print(json.dumps(gate, indent=2))
