@@ -1935,5 +1935,72 @@ bool cosmosTestMemorySaturation(juce::AudioProcessor& p,const juce::File& dir){
 bool cosmosTestImport(juce::AudioProcessor& p,const juce::File& f,bool table){auto& x=static_cast<Processor&>(p);return (table?x.loadTable(0,f):x.loadSample(0,f)).isEmpty();}
 bool cosmosTestAssets(juce::AudioProcessor& p,bool expected){auto& x=static_cast<Processor&>(p);return (x.samples[0].load()!=nullptr)==expected&&(x.tables[0].load()!=nullptr)==expected;}
 bool cosmosTestLayout(juce::AudioProcessor& p,const juce::File& dir){auto& processor=static_cast<Processor&>(p);bool multiOk=processor.qualifyMulti();bool performanceOk=processor.qualifyMultiPerformance();bool factoryOk=processor.qualifyMultiFactory();bool parallelOk=processor.qualifyMultiParallel();std::unique_ptr<juce::AudioProcessorEditor> editor(p.createEditor());auto& e=static_cast<Editor&>(*editor);bool ui=e.qualifyModulationUI(dir);juce::Logger::writeToLog(ui?"Modulation drop target and halo: passed":"Modulation drop target and halo: FAILED");return e.qualifyLayout(dir)&&ui&&multiOk&&performanceOk&&factoryOk&&parallelOk;}
+
+bool cosmosTestRealtimeEnduranceAH12(juce::AudioProcessor& p){
+  using Clock=std::chrono::steady_clock;
+  auto& x=static_cast<Processor&>(p);
+  auto layout=x.getBusesLayout();
+  for(int j=0;j<8;++j)layout.outputBuses.set(j,juce::AudioChannelSet::stereo());
+  if(!x.setBusesLayout(layout))return false;
+  auto configurePart=[&](int j){
+    x.multi[j].enabled.store(true);x.multi[j].channel.store(j+1);x.multi[j].output.store(j);
+    x.multi[j].gain.store(.5f);x.multi[j].mute.store(false);x.multi[j].solo.store(false);x.multi[j].arpPattern.store(-1);
+    for(int k=0;k<4;++k){x.writeMultiLayer(j,k,0,1);x.writeMultiLayer(j,k,1,.25f);
+      for(int o=0;o<5;++o){x.writeMultiOsc(j,k,o,0,0);x.writeMultiOsc(j,k,o,2,o==0?.4f:0.f);x.writeMultiOsc(j,k,o,4,1);}}
+  };
+  juce::String report="rate,frames,scheduled_seconds,wall_seconds,expected_callbacks,rendered_callbacks,skipped_callbacks,late_callbacks,callback_overruns,mean_budget_pct,p95_budget_pct,p99_budget_pct,peak_budget_pct,rss_start,rss_peak,rss_end,automation_events,preset_changes,finite,all_buses_audible,strict_deadline_pass\n";
+  auto file=juce::File::getCurrentWorkingDirectory().getChildFile("cosmos-ah12-realtime.csv");
+  if(!file.replaceWithText(report))return false;
+  bool all=true;
+  for(int rate:{44100,48000,88200,96000,176400,192000})for(int frames:{32,64,128,256,512,1024}){
+    x.releaseResources();x.setCurrentProgram(0);x.prepareToPlay(rate,frames);
+    bool setup=true;for(int j=1;j<8;++j)setup=x.loadMultiPreset(j,0)&&setup;
+    for(int j=0;j<8;++j)configurePart(j);
+    x.multiOn.store(true);
+    juce::AudioBuffer<float> audio(16,frames);juce::MidiBuffer midi;midi.ensureSize(4096);
+    const int expected=rate*100/frames;
+    std::vector<double> timings;timings.reserve(size_t(expected));
+    std::array<double,8> energy{};
+    const auto rssStart=x.multiResidentBytes();auto rssPeak=rssStart;
+    int skipped=0,late=0,overruns=0,edits=0,presets=0,lastNote=-1,lastEdit=-1,lastPreset=0,lastRss=-1;
+    double sum=0,peak=0;bool finite=true;
+    const auto start=Clock::now();
+    auto at=[&](int slot){return start+std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(double(slot)*frames/rate));};
+    for(int slot=0;slot<expected;){
+      std::this_thread::sleep_until(at(slot));
+      auto now=Clock::now();
+      if(now>=at(slot+1)){
+        const int next=std::min(expected,std::max(slot+1,int(std::chrono::duration<double>(now-start).count()*rate/frames)));
+        skipped+=next-slot;slot=next;continue;
+      }
+      const auto offset=std::int64_t(slot)*frames;
+      const int note=int(offset*2/rate),edit=int(offset*50/rate),preset=int(offset/(20LL*rate)),second=int(offset/rate);
+      audio.clear();midi.clear();
+      if(preset!=lastPreset){const int part=1+(preset-1)%7;setup=x.loadMultiPreset(part,preset%10)&&setup;configurePart(part);++presets;lastPreset=preset;lastNote=-1;}
+      if(note!=lastNote){for(int j=0;j<8;++j){midi.addEvent(juce::MidiMessage::allSoundOff(j+1),0);midi.addEvent(juce::MidiMessage::noteOn(j+1,48+j+(note%7),.65f),1);}lastNote=note;}
+      if(edit!=lastEdit){for(int j=0;j<8;++j)for(int k=0;k<4;++k)x.writeMultiLayer(j,k,1,.15f+.02f*float(edit%10));++edits;lastEdit=edit;}
+      const auto begin=Clock::now();x.processBlock(audio,midi);const auto finish=Clock::now();
+      const double budget=100.*std::chrono::duration<double>(finish-begin).count()*rate/frames;
+      if(!std::isfinite(budget)||budget<0)finite=false;
+      timings.push_back(budget);sum+=budget;peak=std::max(peak,budget);overruns+=budget>100.;late+=finish>at(slot+1);
+      for(int ch=0;ch<16;++ch)for(int i=0;i<frames;++i){const float f=audio.getSample(ch,i);finite&=std::isfinite(f);energy[ch/2]+=double(f)*f;}
+      if(second!=lastRss){rssPeak=std::max(rssPeak,x.multiResidentBytes());lastRss=second;}
+      ++slot;
+    }
+    std::this_thread::sleep_until(start+std::chrono::seconds(100));
+    const double wall=std::chrono::duration<double>(Clock::now()-start).count();
+    const auto rssEnd=x.multiResidentBytes();rssPeak=std::max(rssPeak,rssEnd);
+    std::sort(timings.begin(),timings.end());
+    auto pct=[&](double q){return timings.empty()?0.:timings[size_t(q*(timings.size()-1))];};
+    const bool audible=std::all_of(energy.begin(),energy.end(),[](double e){return std::isfinite(e)&&e>1.e-8;});
+    const bool strict=setup&&finite&&audible&&rssStart>0&&rssEnd>0&&edits>0&&presets==4&&skipped==0&&late==0&&overruns==0&&int(timings.size())==expected;
+    all&=strict;
+    auto row=juce::String(rate)+","+juce::String(frames)+",100,"+juce::String(wall,6)+","+juce::String(expected)+","+juce::String(int(timings.size()))+","+juce::String(skipped)+","+juce::String(late)+","+juce::String(overruns)+","+juce::String(sum/std::max<size_t>(1,timings.size()),6)+","+juce::String(pct(.95),6)+","+juce::String(pct(.99),6)+","+juce::String(peak,6)+","+juce::String(juce::int64(rssStart))+","+juce::String(juce::int64(rssPeak))+","+juce::String(juce::int64(rssEnd))+","+juce::String(edits)+","+juce::String(presets)+","+juce::String(int(finite))+","+juce::String(int(audible))+","+juce::String(int(strict));
+    report+=row+"\n";if(!file.replaceWithText(report))return false;juce::Logger::writeToLog("AH12 REALTIME,"+row);
+  }
+  x.releaseResources();
+  return all;
+}
+
 bool cosmosTestCache(juce::AudioProcessor& p){auto& x=static_cast<Processor&>(p);return x.retainedSamples.size()==1&&x.retainedTables.size()==1;}
 #endif
