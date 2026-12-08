@@ -197,6 +197,7 @@ public:
     template<class F> void run(F& f){{std::lock_guard<std::mutex> lock(mutex);context=&f;task=[](void* p,int j){(*static_cast<F*>(p))(j);};next.store(1);remaining=int(workers.size());++generation;}wake.notify_all();for(int j;(j=next.fetch_add(1))<8;)f(j);std::unique_lock<std::mutex> lock(mutex);done.wait(lock,[&]{return remaining==0;});}
   };
   MultiOfflinePool* multiOfflinePool=nullptr;
+  std::uint64_t qaMultiLockMisses=0;
 #endif
   double multiRate=48000.;int multiCapacity=0;bool multiWasOn=false,multiMissed=false;int multiLastChannel=0;const bool factoryOnly;
   static BusesProperties makeBuses(bool single){auto b=BusesProperties().withOutput("Output",juce::AudioChannelSet::stereo(),true);if(!single)for(int j=1;j<8;++j)b=b.withOutput("Part "+juce::String(j+1),juce::AudioChannelSet::stereo(),false);return b;}
@@ -344,7 +345,11 @@ public:
     const int rampSamples=std::max(1,int(multiRate*.005));
     if(!on){multiMainAlign.reset();for(auto& r:multiGainRamp[0])r.reset();}
     if(on){auto g=gains(0);if(!multiAudible(0))g={0,0};auto& ramp=multiGainRamp[0];ramp[0].set(g[0],rampSamples);ramp[1].set(g[1],rampSamples);float peak=0;for(int i=0;i<n;++i){multiMainAlign.tick(l[i],r[i],totalLatency-latency);l[i]*=ramp[0].tick();r[i]*=ramp[1].tick();peak=std::max(peak,std::max(std::abs(l[i]),std::abs(r[i])));}multi[0].peak.store(peak);}
-    if(!lock.owns_lock()){multiMissed=true;return;}
+    if(!lock.owns_lock()){
+#if defined(COSMOS_PRESET_QA)
+      if(on)++qaMultiLockMisses;
+#endif
+      multiMissed=true;return;}
     if(multiMissed){for(int j=1;j<8;++j)if(multi[j].voice){multi[j].voice->synth.reset();resetMultiEffects(*multi[j].voice);multi[j].voice->align.reset();multi[j].voice->arp=cosmos::ArpEngine{};multi[j].voice->running=false;}multiMissed=false;}
     std::array<bool,8> rendered{};
     auto renderPart=[&](int j){auto& slot=multi[j];auto* v=slot.voice.get();if(!v)return;
@@ -2003,7 +2008,7 @@ bool cosmosTestRealtimeEnduranceAH12(juce::AudioProcessor& p){
 }
 
 
-bool cosmosTestSchedulerIsolationAH122(juce::AudioProcessor& p,bool dsp,bool hybrid){
+bool cosmosTestSchedulerIsolationAH122(juce::AudioProcessor& p,bool dsp,bool hybrid,bool asyncPreset){
   using Clock=std::chrono::steady_clock;
   auto& x=static_cast<Processor&>(p);
   auto layout=x.getBusesLayout();
@@ -2015,9 +2020,9 @@ bool cosmosTestSchedulerIsolationAH122(juce::AudioProcessor& p,bool dsp,bool hyb
     for(int k=0;k<4;++k){x.writeMultiLayer(j,k,0,1);x.writeMultiLayer(j,k,1,.25f);
       for(int o=0;o<5;++o){x.writeMultiOsc(j,k,o,0,0);x.writeMultiOsc(j,k,o,2,o==0?.4f:0.f);x.writeMultiOsc(j,k,o,4,1);}}
   };
-  const juce::String kind=dsp?"dsp":"clock",wait=hybrid?"hybrid":"sleep";
+  const juce::String kind=dsp?"dsp":"clock",wait=asyncPreset?"async":(hybrid?"hybrid":"sleep");
   auto file=juce::File::getCurrentWorkingDirectory().getChildFile("cosmos-ah122-"+kind+"-"+wait+".csv");
-  juce::String report="kind,wait,rate,frames,scheduled_seconds,wall_seconds,expected,rendered,skipped,pre_deadline_misses,callback_overruns,end_deadline_misses,p99_wake_us,p99_pre_us,p99_callback_budget_pct,peak_callback_budget_pct,p99_post_us,preset_peak_us,preset_changes,finite,all_buses_audible,strict_deadline_pass\n";
+  juce::String report="kind,wait,rate,frames,scheduled_seconds,wall_seconds,expected,rendered,skipped,pre_deadline_misses,callback_overruns,end_deadline_misses,p99_wake_us,p99_pre_us,p99_callback_budget_pct,peak_callback_budget_pct,p99_post_us,preset_peak_us,preset_changes,finite,all_buses_audible,strict_deadline_pass,completed_presets,multi_lock_misses,worker_preset_peak_us\n";
   if(!file.replaceWithText(report))return false;
   bool valid=true;
   for(int rate:{44100,48000,88200,96000,176400,192000})for(int frames:{32,64,128,256,512,1024}){
@@ -2036,6 +2041,9 @@ bool cosmosTestSchedulerIsolationAH122(juce::AudioProcessor& p,bool dsp,bool hyb
     std::array<double,8> energy{};
     int skipped=0,preLate=0,overruns=0,endLate=0,presets=0,lastNote=-1,lastEdit=-1,lastPreset=0,lastRss=-1;
     double presetPeak=0,peak=0;bool finite=true;
+    x.qaMultiLockMisses=0;
+    std::atomic<int> requested{0},completed{0};std::atomic<bool> stopWorker{false},workerOK{true};double workerPeak=0.;std::thread worker;
+    if(dsp&&asyncPreset)worker=std::thread([&]{int done=0;while(!stopWorker.load()){if(done>=requested.load()){std::this_thread::sleep_for(std::chrono::milliseconds(1));continue;}const int next=done+1,part=1+(next-1)%7;const auto before=Clock::now();if(!x.loadMultiPreset(part,next%10))workerOK.store(false);configurePart(part);workerPeak=std::max(workerPeak,std::chrono::duration<double,std::micro>(Clock::now()-before).count());done=next;completed.store(done);}});
     const auto start=Clock::now();
     auto at=[&](int slot){return start+std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(double(slot)*frames/rate));};
     auto micros=[](auto d){return std::chrono::duration<double,std::micro>(d).count();};
@@ -2059,8 +2067,8 @@ bool cosmosTestSchedulerIsolationAH122(juce::AudioProcessor& p,bool dsp,bool hyb
         audio.clear();midi.clear();
         if(preset!=lastPreset){
           const auto before=Clock::now();const int part=1+(preset-1)%7;
-          setup=x.loadMultiPreset(part,preset%10)&&setup;configurePart(part);
-          presetPeak=std::max(presetPeak,micros(Clock::now()-before));
+          if(asyncPreset)requested.store(preset);
+          else {setup=x.loadMultiPreset(part,preset%10)&&setup;configurePart(part);presetPeak=std::max(presetPeak,micros(Clock::now()-before));completed.store(preset);}
           ++presets;lastPreset=preset;lastNote=-1;
         }
         if(note!=lastNote){for(int j=0;j<8;++j){midi.addEvent(juce::MidiMessage::allSoundOff(j+1),0);midi.addEvent(juce::MidiMessage::noteOn(j+1,48+j+(note%7),.65f),1);}lastNote=note;}
@@ -2079,13 +2087,14 @@ bool cosmosTestSchedulerIsolationAH122(juce::AudioProcessor& p,bool dsp,bool hyb
     }
     std::this_thread::sleep_until(start+std::chrono::seconds(seconds));
     const double wall=std::chrono::duration<double>(Clock::now()-start).count();
+    const int finishedBeforeStop=completed.load();stopWorker.store(true);if(worker.joinable())worker.join();setup=setup&&workerOK.load();
     auto pct=[](std::vector<double>& v){if(v.empty())return 0.;std::sort(v.begin(),v.end());return v[size_t(.99*(v.size()-1))];};
     const int rendered=int(callbackTimes.size());
     const bool audible=dsp&&std::all_of(energy.begin(),energy.end(),[](double e){return std::isfinite(e)&&e>1.e-8;});
-    const bool integrity=setup&&finite&&rendered>0&&rendered+skipped==expected&&(!dsp||(audible&&presets==4));
-    const bool strict=integrity&&skipped==0&&preLate==0&&overruns==0&&endLate==0;
+    const bool integrity=setup&&finite&&rendered>0&&rendered+skipped==expected&&(!dsp||(audible&&presets==4&&finishedBeforeStop==4));
+    const bool strict=integrity&&skipped==0&&preLate==0&&overruns==0&&endLate==0&&x.qaMultiLockMisses==0;
     valid&=integrity;
-    auto row=kind+","+wait+","+juce::String(rate)+","+juce::String(frames)+",10,"+juce::String(wall,6)+","+juce::String(expected)+","+juce::String(rendered)+","+juce::String(skipped)+","+juce::String(preLate)+","+juce::String(overruns)+","+juce::String(endLate)+","+juce::String(pct(wakeTimes),6)+","+juce::String(pct(preTimes),6)+","+juce::String(pct(callbackTimes),6)+","+juce::String(peak,6)+","+juce::String(pct(postTimes),6)+","+juce::String(presetPeak,6)+","+juce::String(presets)+","+juce::String(int(finite))+","+juce::String(dsp?int(audible):-1)+","+juce::String(int(strict));
+    auto row=kind+","+wait+","+juce::String(rate)+","+juce::String(frames)+",10,"+juce::String(wall,6)+","+juce::String(expected)+","+juce::String(rendered)+","+juce::String(skipped)+","+juce::String(preLate)+","+juce::String(overruns)+","+juce::String(endLate)+","+juce::String(pct(wakeTimes),6)+","+juce::String(pct(preTimes),6)+","+juce::String(pct(callbackTimes),6)+","+juce::String(peak,6)+","+juce::String(pct(postTimes),6)+","+juce::String(presetPeak,6)+","+juce::String(presets)+","+juce::String(int(finite))+","+juce::String(dsp?int(audible):-1)+","+juce::String(int(strict))+","+juce::String(finishedBeforeStop)+","+juce::String(juce::int64(x.qaMultiLockMisses))+","+juce::String(workerPeak,6);
     report+=row+"\n";if(!file.replaceWithText(report))return false;
   }
   if(dsp)x.releaseResources();
