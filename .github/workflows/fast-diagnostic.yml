@@ -1,7 +1,7 @@
 name: Omniscience - fast diagnostic
 on:
   push:
-    branches: [qa/master-ah3-platform-automation]
+    branches: [qa/master-ah4-windows-eight-trial]
   workflow_dispatch:
     inputs:
       nexus_long:
@@ -84,7 +84,7 @@ jobs:
             build/cosmos-fmam-static-ab.csv
             build/cosmos-granular-cache-trials.csv
           if-no-files-found: error
-      - name: Same-run paired full processor comparison (ABBA)
+      - name: Same-run paired full processor comparison (ABBABAAB)
         shell: bash
         run: python3 tests/compare_paired_processor.py
       - uses: actions/upload-artifact@v4
