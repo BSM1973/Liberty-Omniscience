@@ -1,0 +1,96 @@
+name: AH12.4 - stable FM AM history matched A B
+on:
+  push:
+    branches: [qa/master-ah12-4-fmam-stable-history]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compare:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS ARM64
+            os: macos-26
+            args: -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_BUILD_TYPE=Release
+          - name: Windows x64
+            os: windows-2022
+            args: -A x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure same-policy baseline
+        run: cmake -S . -B baseline-build ${{ matrix.args }}
+      - name: Build baseline
+        run: cmake --build baseline-build --config Release --target CosmosPresetQA --parallel 3
+      - name: Configure isolated experiment
+        run: cmake -S . -B build ${{ matrix.args }} -DCMAKE_CXX_FLAGS=-DCOSMOS_AH124_EXPERIMENT=1
+      - name: Build candidate
+        run: cmake --build build --config Release --target CosmosPresetQA --parallel 3
+      - name: Stage matched baseline and candidate
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            cp baseline-build/Release/CosmosPresetQA.exe build/Release/CosmosPresetQAReference.exe
+          else
+            cp baseline-build/CosmosPresetQA build/CosmosPresetQAReference
+          fi
+      - name: Four counterbalanced trials, 180 stress and 20 musical cases per trial
+        run: python3 tests/compare_paired_processor.py
+      - name: Export matched diagnostic
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: AH12-4-paired-${{ matrix.name }}
+          path: cosmos-paired/
+          if-no-files-found: warn
+      - name: Baseline and candidate full preset qualification
+        shell: bash
+        run: |
+          root="$PWD"
+          b="$root/baseline-build/CosmosPresetQA"
+          c="$root/build/CosmosPresetQA"
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            b="$root/baseline-build/Release/CosmosPresetQA.exe"
+            c="$root/build/Release/CosmosPresetQA.exe"
+          fi
+          mkdir -p ah124-baseline ah124-candidate
+          (cd ah124-baseline && "$b")
+          (cd ah124-candidate && "$c")
+      - name: Compare all 370 factory audio renders with unchanged PCM tolerance
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import array, csv, pathlib, sys, wave
+          def pcm(p):
+              with wave.open(str(p), 'rb') as w:
+                  fmt=(w.getnchannels(),w.getsampwidth(),w.getframerate(),w.getnframes())
+                  if fmt[1]!=2: raise ValueError(p)
+                  a=array.array('h',w.readframes(w.getnframes()))
+                  if sys.byteorder!='little': a.byteswap()
+                  return fmt,a
+          failed=0
+          with open('ah124-regression.csv','w',newline='') as f:
+              out=csv.writer(f)
+              out.writerow(['preset','max_pcm_difference','passed'])
+              for i in range(1,371):
+                  name=f'{i:03}.wav'
+                  x,a=pcm(pathlib.Path('ah124-baseline/cosmos-preset-audio')/name)
+                  y,b=pcm(pathlib.Path('ah124-candidate/cosmos-preset-audio')/name)
+                  if x!=y or len(a)!=len(b) or not a: raise ValueError(name)
+                  peak=max(abs(u-v) for u,v in zip(a,b))
+                  ok=peak<=4
+                  out.writerow([i,peak,int(ok)])
+                  failed+=not ok
+          print(f'{370-failed}/370 audio comparisons passed')
+          sys.exit(bool(failed))
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: AH12-4-audio-regression-${{ matrix.name }}
+          path: ah124-regression.csv
+          if-no-files-found: warn
