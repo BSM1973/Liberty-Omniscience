@@ -12,7 +12,7 @@ metrics = ("mean_budget_pct", "p95_budget_pct", "p99_budget_pct", "max_budget_pc
 for i, label in enumerate("BAAB", 1):
     folder = out / f"{i}-{label}"
     folder.mkdir(exist_ok=True)
-    name = "CosmosPresetQAReference" if label == "A" else "CosmosPresetQA"
+    name = "CosmosPresetQAReference"  # Identical binary for A and B labels
     subprocess.run([str(build / (name + suffix)), "--load-only"], cwd=folder, check=True)
     with (folder / "cosmos-fmam-load-matrix.csv").open(newline="") as f:
         rows = list(csv.DictReader(f))
@@ -60,10 +60,10 @@ peak_pass = all(g["max_budget_pct"]["pass"] for g in (all_summary,short_summary)
 rate_summaries = {str(rate): group_summary(sorted(k for k in common if int(k[1]) == rate)) for rate in (44100,48000,88200,96000,176400,192000)}
 rate_pass = all(g[m]["pass"] for g in rate_summaries.values() for m in required)
 passed = all(g[m]["pass"] for g in (all_summary,short_summary) for m in required)
-gate = {"candidate_version":"0.8.5.56", "platform":sys.platform, "peak_gate_pass":peak_pass and sys.platform == "win32", "per_rate_gate_pass":rate_pass and sys.platform == "win32", "combined_master_gate_pass":peak_pass and rate_pass and passed and sys.platform == "win32", "per_rate":rate_summaries, "trial_order":"BAAB", "configs":len(common),
+gate = {"candidate_version":"0.8.5.56", "platform":sys.platform, "peak_gate_pass":False, "per_rate_gate_pass":False, "combined_master_gate_pass":False, "control_peak_observed_pass":peak_pass, "control_per_rate_observed_pass":rate_pass, "per_rate":rate_summaries, "trial_order":"BAAB", "configs":len(common),
         "short_buffer_configs":len(short), "all_buffers":all_summary, "short_buffers":short_summary,
-        "performance_gate_pass":passed and sys.platform == "win32", "observed_relative_gate_pass":passed, "hardware_certification":False, "candidate_policy":"Windows combined candidate; macOS reference-path control", "active_candidate_platform":"win32", "reference_path_control":sys.platform != "win32",
+        "performance_gate_pass":False, "observed_relative_gate_pass":passed, "hardware_certification":False, "candidate_policy":"A/A identical reference binary on both platforms; never a candidate approval", "active_candidate_platform":None, "reference_path_control":True, "experiment":"six-rate-aa",
         "note":"Strict aggregate relative gate; not a hard realtime certification. CI status remains diagnostic."}
 (out / "master-approval.json").write_text(json.dumps(gate, indent=2)+"\n", encoding="utf-8")
-print("MASTER PERFORMANCE GATE:", "REFERENCE-PATH CONTROL (NOT A CANDIDATE APPROVAL)" if gate["reference_path_control"] else ("PASS" if passed else "NOT APPROVED"))
+print("A/A CONTROL ONLY — OBSERVED RELATIVE GATE:", "PASS" if passed else "NOT APPROVED")
 print(json.dumps(gate, indent=2))
