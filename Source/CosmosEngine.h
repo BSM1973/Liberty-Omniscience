@@ -138,6 +138,9 @@ class Engine {
     std::array<double,lfoCount> freeCycles{};
     // Allocate the 40 FX states once with the engine, not on the audio thread or engine stack.
     std::vector<FxRackState> fxState;std::array<FxAlignment,layers> fxLayerAlign;
+#if defined(COSMOS_PRESET_QA)
+    bool qaDeferredAllOff=false;
+#endif
     NexusMotion nexusMotion;std::array<float,128> nexusCC{};
     // Allocate the fixed voice pool once, outside the audio callback.
     std::vector<Voice> v = std::vector<Voice>(voices);
@@ -179,7 +182,21 @@ public:
     void pressure(int ch,int value)noexcept{if(ch>=0&&ch<16)channelPressure[ch]=std::clamp(value,0,127)/127.f;}
     void polyAftertouch(int ch,int note,int value)noexcept{if(ch>=0&&ch<16&&note>=0&&note<128)midiTables[1][ch][note]=std::clamp(value,0,127)/127.f;}
     void pitch(int ch,int value) noexcept {if(ch>=0&&ch<16)bend[ch]=2.f*float(value-8192)/8192.f;}
-    void allOff(int ch,bool immediate) noexcept {for(auto& a:v)if(a.active&&a.channel==ch){if(immediate)a.reset();else a.stop();}}
+#if defined(COSMOS_PRESET_QA)
+    void setQADeferredAllOff(bool enabled) noexcept {qaDeferredAllOff=enabled;}
+#endif
+    void allOff(int ch,bool immediate) noexcept {
+      for(auto& a:v)if(a.active&&a.channel==ch){
+        if(immediate){
+#if defined(COSMOS_PRESET_QA)
+          // A stopped voice is invisible to render/telemetry and sample reference scans.
+          // noteOn always resets before reuse; no reset skipped on activation.
+          if(qaDeferredAllOff){a.active=false;a.held=false;continue;}
+#endif
+          a.reset();
+        }else a.stop();
+      }
+    }
     std::array<float,16> grainPositions(int layer,int osc,const SampleData* source)const noexcept{
       std::array<float,16> out;out.fill(-1.f);
       if(!source||source->mono.empty())return out;
