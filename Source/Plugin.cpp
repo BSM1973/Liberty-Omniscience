@@ -2104,10 +2104,12 @@ bool cosmosTestMultiExactAH128(juce::AudioProcessor& p,int candidate){
   using Clock=std::chrono::steady_clock;
   auto& x=static_cast<Processor&>(p);
   x.qaAH128MultiCandidate=candidate;
-  struct ResetCandidate{Processor& x;~ResetCandidate(){x.qaAH128MultiCandidate=0;}} reset{x};
+  x.engine.setQADeferredAllOff(candidate==3);
+  struct ResetCandidate{Processor& x;~ResetCandidate(){x.qaAH128MultiCandidate=0;x.engine.setQADeferredAllOff(false);for(int j=1;j<8;++j)if(x.multi[j].voice)x.multi[j].voice->synth.setQADeferredAllOff(false);}} reset{x};
   auto layout=x.getBusesLayout();for(int j=0;j<8;++j)layout.outputBuses.set(j,juce::AudioChannelSet::stereo());
   if(!x.setBusesLayout(layout))return false;
   auto configure=[&](int j,bool fx){
+    if(j>0&&x.multi[j].voice)x.multi[j].voice->synth.setQADeferredAllOff(candidate==3);
     x.multi[j].enabled.store(true);x.multi[j].channel.store(j+1);x.multi[j].output.store(j);
     x.multi[j].gain.store(.5f);x.multi[j].mute.store(false);x.multi[j].solo.store(false);x.multi[j].arpPattern.store(-1);
     for(int k=0;k<4;++k){x.writeMultiLayer(j,k,0,1);x.writeMultiLayer(j,k,1,.25f);
