@@ -15,6 +15,7 @@
 #include <condition_variable>
 #include <functional>
 #include <chrono>
+#include <bit>
 #include "SampleAuditEpoch.h"
 #endif
 #if defined(COSMOS_PRESET_QA) && JUCE_MAC
@@ -179,8 +180,15 @@ public:
   cosmos::Engine engine;
   struct MultiVoice{
     cosmos::Engine synth{false};cosmos::Patch patch;cosmos::FxAlignment align;std::array<std::unique_ptr<cosmos::FxSlotState>,8> effects;cosmos::ArpEngine arp;bool running=false,wasPlaying=false;int lastChannel=-1,lastPattern=-1;
+#if defined(COSMOS_PRESET_QA)
+    bool qaPreparedSynthUnused=false;
+#endif
     explicit MultiVoice(const cosmos::Patch& q):patch(q){align.prepare(65536);}
-    void prepare(double rate){synth.prepareDry(rate);for(auto& fx:effects)if(fx)fx->prepare(rate);align.reset();arp=cosmos::ArpEngine{};running=false;wasPlaying=false;lastChannel=-1;lastPattern=-1;}
+    void prepare(double rate){synth.prepareDry(rate);for(auto& fx:effects)if(fx)fx->prepare(rate);align.reset();arp=cosmos::ArpEngine{};running=false;wasPlaying=false;lastChannel=-1;lastPattern=-1;
+#if defined(COSMOS_PRESET_QA)
+      qaPreparedSynthUnused=true;
+#endif
+    }
   };
   static constexpr int multiOscFields=28;
   struct MultiSlot{
@@ -199,6 +207,7 @@ public:
   MultiOfflinePool* multiOfflinePool=nullptr;
   std::uint64_t qaAH12MultiLockMisses=0;
   bool qaAH128Profile=false;
+  int qaAH128MultiCandidate=0;
   std::array<double,4> qaAH128StageUs{};
 #endif
   double multiRate=48000.;int multiCapacity=0;bool multiWasOn=false,multiMissed=false;int multiLastChannel=0;const bool factoryOnly;
@@ -357,7 +366,16 @@ public:
     auto renderPart=[&](int j){auto& slot=multi[j];auto* v=slot.voice.get();if(!v)return;
       int channel=slot.channel.load()-1;bool run=on&&slot.enabled.load()&&n<=multiCapacity;
       if(!run){if(v->running){v->synth.reset();resetMultiEffects(*v);v->align.reset();v->arp=cosmos::ArpEngine{};v->running=false;}for(auto& r:multiGainRamp[j])r.reset();for(auto& r:multiCutoffRamp[j])r.reset();slot.peak.store(0);return;}
-      if(!v->running||v->lastChannel!=channel){v->synth.reset();resetMultiEffects(*v);v->align.reset();v->arp=cosmos::ArpEngine{};v->lastPattern=-1;v->wasPlaying=false;v->running=true;v->lastChannel=channel;for(auto& r:multiGainRamp[j])r.reset();for(auto& r:multiCutoffRamp[j])r.reset();}
+      if(!v->running||v->lastChannel!=channel){
+#if defined(COSMOS_PRESET_QA)
+        if(qaAH128MultiCandidate!=1||!v->qaPreparedSynthUnused)v->synth.reset();
+#else
+        v->synth.reset();
+#endif
+        resetMultiEffects(*v);v->align.reset();v->arp=cosmos::ArpEngine{};v->lastPattern=-1;v->wasPlaying=false;v->running=true;v->lastChannel=channel;for(auto& r:multiGainRamp[j])r.reset();for(auto& r:multiCutoffRamp[j])r.reset();}
+#if defined(COSMOS_PRESET_QA)
+      v->qaPreparedSynthUnused=false;
+#endif
       auto& scratch=multiScratch[j];scratch.clear(0,n);auto* a=scratch.getWritePointer(0);auto* z=scratch.getWritePointer(1);
       auto q=v->patch;for(int k=0;k<4;++k){applyMultiLayer(q.layer[k],slot,k);applyMultiOsc(q.layer[k],slot,k);q.layer[k].sample=slot.sample[k].load(std::memory_order_acquire);auto& ramp=multiCutoffRamp[j][k];ramp.set(std::log2(std::clamp(q.layer[k].cutoff,20.f,20000.f)),std::max(1,int(multiRate*.02)));}q.bpm=bpm;q.ppq=ppq;q.transportValid=valid;int pos=0;
       int pattern=slot.arpPattern.load();bool sync=slot.arpSync.load();auto emit=[&](bool on,int ch,int note,float velocity){if(on)v->synth.noteOn(ch,note,velocity);else v->synth.noteOff(ch,note);};
@@ -369,7 +387,14 @@ public:
       }render(n);
       auto g=gains(j);if(!multiAudible(j))g={0,0};auto& ramp=multiGainRamp[j];ramp[0].set(g[0],rampSamples);ramp[1].set(g[1],rampSamples);float peak=0;
       int ownLatency=cosmos::rackLatency(q.fx[4]);for(auto& fx:q.fx[4].slots)fx.bpm=bpm;
-      for(int i=0;i<n;++i){float x=a[i],y=z[i];for(int k=0;k<8;++k)if(v->effects[k])v->effects[k]->tick(x,y,q.fx[4].slots[k],multiRate,q.macros);x=std::tanh(x);y=std::tanh(y);v->align.tick(x,y,totalLatency-ownLatency);x*=ramp[0].tick();y*=ramp[1].tick();a[i]=x;z[i]=y;peak=std::max(peak,std::max(std::abs(x),std::abs(y)));}slot.peak.store(peak,std::memory_order_relaxed);rendered[j]=true;
+#if defined(COSMOS_PRESET_QA)
+      if(qaAH128MultiCandidate==2&&std::none_of(v->effects.begin(),v->effects.end(),[](const auto& fx){return bool(fx);})){
+        // No allocated effect state: identical math/order, no per-sample pointer checks.
+        // Never skip an allocated effect, even when bypassed (state/tail behavior).
+        for(int i=0;i<n;++i){float x=a[i],y=z[i];x=std::tanh(x);y=std::tanh(y);v->align.tick(x,y,totalLatency-ownLatency);x*=ramp[0].tick();y*=ramp[1].tick();a[i]=x;z[i]=y;peak=std::max(peak,std::max(std::abs(x),std::abs(y)));}
+      }else
+#endif
+      {for(int i=0;i<n;++i){float x=a[i],y=z[i];for(int k=0;k<8;++k)if(v->effects[k])v->effects[k]->tick(x,y,q.fx[4].slots[k],multiRate,q.macros);x=std::tanh(x);y=std::tanh(y);v->align.tick(x,y,totalLatency-ownLatency);x*=ramp[0].tick();y*=ramp[1].tick();a[i]=x;z[i]=y;peak=std::max(peak,std::max(std::abs(x),std::abs(y)));}}slot.peak.store(peak,std::memory_order_relaxed);rendered[j]=true;
     };
 #if defined(COSMOS_PRESET_QA)
     int activeSecondary=0;for(int j=1;j<8;++j)activeSecondary+=on&&multi[j].voice&&multi[j].enabled.load();
@@ -2074,6 +2099,55 @@ static bool cosmosTestRealtimeEnduranceAH12Impl(juce::AudioProcessor& p,bool pro
 
 bool cosmosTestRealtimeEnduranceAH12(juce::AudioProcessor& p){return cosmosTestRealtimeEnduranceAH12Impl(p,false);}
 bool cosmosTestCallbackAttributionAH128(juce::AudioProcessor& p){return cosmosTestRealtimeEnduranceAH12Impl(p,true);}
+
+bool cosmosTestMultiExactAH128(juce::AudioProcessor& p,int candidate){
+  using Clock=std::chrono::steady_clock;
+  auto& x=static_cast<Processor&>(p);
+  x.qaAH128MultiCandidate=candidate;
+  struct ResetCandidate{Processor& x;~ResetCandidate(){x.qaAH128MultiCandidate=0;}} reset{x};
+  auto layout=x.getBusesLayout();for(int j=0;j<8;++j)layout.outputBuses.set(j,juce::AudioChannelSet::stereo());
+  if(!x.setBusesLayout(layout))return false;
+  auto configure=[&](int j,bool fx){
+    x.multi[j].enabled.store(true);x.multi[j].channel.store(j+1);x.multi[j].output.store(j);
+    x.multi[j].gain.store(.5f);x.multi[j].mute.store(false);x.multi[j].solo.store(false);x.multi[j].arpPattern.store(-1);
+    for(int k=0;k<4;++k){x.writeMultiLayer(j,k,0,1);x.writeMultiLayer(j,k,1,.25f);
+      for(int o=0;o<5;++o){x.writeMultiOsc(j,k,o,0,0);x.writeMultiOsc(j,k,o,2,o==0?.4f:0.f);x.writeMultiOsc(j,k,o,4,1);}}
+    if(fx&&j>0){cosmos::FxParams q;q.type=19;q.enabled=true;q.mix=.3f;q.a=.25f;q.b=.4f;return x.writeMultiFx(j,0,q);}return true;
+  };
+  auto file=juce::File::getCurrentWorkingDirectory().getChildFile("cosmos-ah128-multi-exact.csv");
+  juce::String report="rate,frames,fx,callbacks,event_callbacks,mean_budget_pct,p95_budget_pct,p99_budget_pct,peak_budget_pct,deadline_misses,event_p99,event_peak,finite,all_buses_audible,lock_misses,hash\n";
+  if(!file.replaceWithText(report))return false;
+  bool all=true;
+  for(int rate:{44100,48000,88200,96000,176400,192000})for(int frames:{32,64,128})for(bool fx:{false,true}){
+    x.releaseResources();x.setCurrentProgram(0);x.prepareToPlay(rate,frames);
+    bool setup=true;for(int j=1;j<8;++j)setup=x.loadMultiPreset(j,0)&&setup;
+    for(int j=0;j<8;++j)setup=configure(j,fx)&&setup;
+    x.multiOn.store(true);x.qaAH12MultiLockMisses=0;
+    juce::AudioBuffer<float> audio(16,frames);juce::MidiBuffer midi;midi.ensureSize(4096);
+    constexpr int blocks=512;std::vector<double> times,events;times.reserve(blocks);events.reserve(blocks);
+    std::array<double,8> energy{};std::uint64_t hash=14695981039346656037ull;
+    bool finite=true;double sum=0;int misses=0;
+    for(int b=0;b<blocks;++b){
+      bool changed=b>0&&b%128==0;
+      // Synchronous private preset construction deliberately outside measured callback:
+      // isolates first use of the newly prepared engine; this is not realtime endurance.
+      if(changed){int part=1+(b/128-1)%7;setup=x.loadMultiPreset(part,b/128)&&setup;setup=configure(part,fx)&&setup;}
+      audio.clear();midi.clear();bool note=b%64==0;
+      if(note)for(int j=0;j<8;++j){midi.addEvent(juce::MidiMessage::allSoundOff(j+1),0);midi.addEvent(juce::MidiMessage::noteOn(j+1,48+j+b/64,.65f),1);}
+      if(b%16==0)for(int j=0;j<8;++j)for(int k=0;k<4;++k)x.writeMultiLayer(j,k,1,.15f+.02f*float((b/16)%10));
+      const auto begin=Clock::now();x.processBlock(audio,midi);const double budget=100.*std::chrono::duration<double>(Clock::now()-begin).count()*rate/frames;
+      times.push_back(budget);sum+=budget;misses+=budget>100.;if(note||changed)events.push_back(budget);
+      for(int ch=0;ch<16;++ch)for(int k=0;k<frames;++k){float v=audio.getSample(ch,k);finite&=std::isfinite(v);energy[ch/2]+=double(v)*v;hash^=std::bit_cast<std::uint32_t>(v);hash*=1099511628211ull;}
+    }
+    std::sort(times.begin(),times.end());std::sort(events.begin(),events.end());
+    auto pct=[](const auto& v,double q){return v[size_t(q*(v.size()-1))];};
+    bool audible=std::all_of(energy.begin(),energy.end(),[](double e){return std::isfinite(e)&&e>1.e-8;});
+    all&=setup&&finite&&audible&&x.qaAH12MultiLockMisses==0;
+    auto row=juce::String(rate)+","+juce::String(frames)+","+juce::String(int(fx))+",512,"+juce::String(int(events.size()))+","+juce::String(sum/blocks,6)+","+juce::String(pct(times,.95),6)+","+juce::String(pct(times,.99),6)+","+juce::String(times.back(),6)+","+juce::String(misses)+","+juce::String(pct(events,.99),6)+","+juce::String(events.back(),6)+","+juce::String(int(finite))+","+juce::String(int(audible))+","+juce::String(juce::int64(x.qaAH12MultiLockMisses))+","+juce::String::toHexString(juce::int64(hash));
+    report+=row+"\n";if(!file.replaceWithText(report))return false;
+  }
+  x.releaseResources();return all;
+}
 
 bool cosmosTestCache(juce::AudioProcessor& p){auto& x=static_cast<Processor&>(p);return x.retainedSamples.size()==1&&x.retainedTables.size()==1;}
 #endif
