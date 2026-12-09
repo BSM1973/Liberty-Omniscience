@@ -198,6 +198,8 @@ public:
   };
   MultiOfflinePool* multiOfflinePool=nullptr;
   std::uint64_t qaAH12MultiLockMisses=0;
+  bool qaAH128Profile=false;
+  std::array<double,4> qaAH128StageUs{};
 #endif
   double multiRate=48000.;int multiCapacity=0;bool multiWasOn=false,multiMissed=false;int multiLastChannel=0;const bool factoryOnly;
   static BusesProperties makeBuses(bool single){auto b=BusesProperties().withOutput("Output",juce::AudioChannelSet::stereo(),true);if(!single)for(int j=1;j<8;++j)b=b.withOutput("Part "+juce::String(j+1),juce::AudioChannelSet::stereo(),false);return b;}
@@ -733,6 +735,9 @@ public:
 #if defined(COSMOS_PRESET_QA)
     // Nonblocking offline epoch: publish completion only after all callback locals die.
     auto sampleScopeForQA=sampleAuditEpochForQA.enterCallback();
+    using ProfileClock=std::chrono::steady_clock;
+    auto profilePoint=qaAH128Profile?ProfileClock::now():ProfileClock::time_point{};
+    auto markProfile=[&](size_t stage){if(qaAH128Profile){auto now=ProfileClock::now();qaAH128StageUs[stage]=std::chrono::duration<double,std::micro>(now-profilePoint).count();profilePoint=now;}};
 #endif
     juce::ScopedNoDenormals nd;b.clear();if(b.getNumChannels()<2)return;
     auto p=patch();
@@ -743,6 +748,9 @@ public:
     if(auto* ph=getPlayHead())if(auto position=ph->getPosition()){hostPlaying=position->getIsPlaying();if(auto bpm=position->getBpm())p.bpm=*bpm;if(auto ppq=position->getPpqPosition()){p.ppq=*ppq;p.transportValid=position->getIsPlaying()&&std::isfinite(*ppq);}}
     const double multiPPQ=p.ppq;studioTempo.store(float(p.bpm),std::memory_order_relaxed);for(auto& rack:p.fx)for(auto& f:rack.slots)f.bpm=p.bpm;
     processMotion(p,b.getNumSamples());
+#if defined(COSMOS_PRESET_QA)
+    markProfile(0);
+#endif
     auto* l=b.getWritePointer(0);auto* r=b.getWritePointer(1);int pos=0,n=b.getNumSamples();
     int preview=browserPreviewRequest.exchange(-2,std::memory_order_acq_rel);if(preview>=0){arpPreviewRequest.store(-1);engine.startBrowserPreview(preview);previewSamplesLeft=std::max(1,int(getSampleRate()*.65));}else if(preview==-1){engine.stopBrowserPreview();previewSamplesLeft=0;}
     if(previewSamplesLeft>0){previewSamplesLeft-=n;if(previewSamplesLeft<=0)engine.stopBrowserPreview();}
@@ -762,7 +770,11 @@ public:
       else if(m.isController()){fxCCValue[m.getControllerNumber()].store(m.getControllerValue()/127.f);for(auto& rack:p.fx)for(auto& f:rack.slots)if(f.cc==m.getControllerNumber())f.ccValue=m.getControllerValue()/127.f;if(int slot=fxLearn.exchange(-1);slot>=0&&slot<40)fxLearnResult.store(slot*128+m.getControllerNumber());if(snapshotParams[3]->load()>.5f&&m.getControllerNumber()==119&&m.getControllerValue()<16)snapshotRequest.store(m.getControllerValue());engine.controller(ch,m.getControllerNumber(),m.getControllerValue());if(int row=learnRow.exchange(-1);row>=0&&row<66)learnResult.store(row*128+m.getControllerNumber());if(m.getControllerNumber()==64){if(config.enabled)arp.sustain(ch,m.getControllerValue()>=64,emit);else engine.sustain(ch,m.getControllerValue()>=64);}}
       else if(m.isChannelPressure())engine.pressure(ch,m.getChannelPressureValue());else if(m.isAftertouch())engine.polyAftertouch(ch,m.getNoteNumber(),m.getAfterTouchValue());
     }
-    render(n-pos);if(arpCapture.recording){arpCaptureCount.store(arpCapture.size);arpCaptureFull.store(arpCapture.full);if(arpCapture.full){arpCapture.stop();arpCaptureCount.store(arpCapture.size);arpCaptureStatus.store(2,std::memory_order_release);}}arpPlayStep.store(config.enabled?arp.playingStep:-1,std::memory_order_relaxed);for(int k=0;k<5;++k)for(int j=0;j<8;++j){fxReductionView[k][j].store(engine.fxReduction(k,j),std::memory_order_relaxed);fxPeakView[k][j].store(engine.fxOutputPeak(k,j),std::memory_order_relaxed);fxPhaseView[k][j].store(engine.fxPhase(k,j),std::memory_order_relaxed);}
+    render(n-pos);
+#if defined(COSMOS_PRESET_QA)
+    markProfile(1);
+#endif
+    if(arpCapture.recording){arpCaptureCount.store(arpCapture.size);arpCaptureFull.store(arpCapture.full);if(arpCapture.full){arpCapture.stop();arpCaptureCount.store(arpCapture.size);arpCaptureStatus.store(2,std::memory_order_release);}}arpPlayStep.store(config.enabled?arp.playingStep:-1,std::memory_order_relaxed);for(int k=0;k<5;++k)for(int j=0;j<8;++j){fxReductionView[k][j].store(engine.fxReduction(k,j),std::memory_order_relaxed);fxPeakView[k][j].store(engine.fxOutputPeak(k,j),std::memory_order_relaxed);fxPhaseView[k][j].store(engine.fxPhase(k,j),std::memory_order_relaxed);}
     if(int bank=studioSpectrumBank.load(std::memory_order_relaxed);bank>=0&&bank<10){int k=bank/2;for(int j=(bank%2)*4;j<(bank%2)*4+4;++j){const auto& z=p.fx[k].slots[j];fxCorrView[k][j].store(z.enabled?engine.fxCorrelation(k,j):0.f,std::memory_order_relaxed);if(z.enabled&&cosmos::creativeSpectral(z.type)){const auto& bins=engine.fxSpectrum(k,j);for(int b=0;b<24;++b)studioSpectrum[k][j][b].store(bins[b],std::memory_order_relaxed);}else for(auto& b:studioSpectrum[k][j])b.store(0.f,std::memory_order_relaxed);}}
     if(int selected=fxSpectrumSlot.load(std::memory_order_relaxed);selected>=0&&selected<40){fxPeakView[selected/8][selected%8].store(engine.fxOutputPeak(selected/8,selected%8),std::memory_order_relaxed);fxCorrView[selected/8][selected%8].store(engine.fxCorrelation(selected/8,selected%8),std::memory_order_relaxed);const auto& spec=engine.fxSpectrum(selected/8,selected%8);for(int j=0;j<24;++j)fxSpectrumView[j].store(spec[j],std::memory_order_relaxed);}
     auto nx=engine.nexusPosition();auto nw=engine.nexusGains(p.nexus.power);for(int j=0;j<2;++j)nexusView[j].store(nx[j],std::memory_order_relaxed);for(int j=0;j<4;++j)nexusGainView[j].store(nw[j],std::memory_order_relaxed);auto phases=engine.lfoPhases();for(int j=0;j<8;++j)lfoPhaseView[j].store(phases[j],std::memory_order_relaxed);auto mv=engine.matrixValues();for(int j=0;j<cosmos::matrixCount;++j)matrixView[j].store(mv[j],std::memory_order_relaxed);
@@ -774,7 +786,13 @@ public:
         positions=engine.grainPositions(k,o,z.grain.source?&cosmos::factoryGrains()[size_t(z.grain.source-1)]:p.layer[k].sample);
       for(size_t i=0;i<positions.size();++i)grainView[k][o][i].store(positions[i],std::memory_order_relaxed);
     }
+#if defined(COSMOS_PRESET_QA)
+    markProfile(2);
+#endif
     mixMulti(b,midi,p.bpm,multiPPQ,p.transportValid,multiMode?cosmos::Engine::latency(p):0,multiMode,hostPlaying);midi.clear();
+#if defined(COSMOS_PRESET_QA)
+    markProfile(3);
+#endif
   }
   int getNumPrograms()override{return 370;} int getCurrentProgram()override{return juce::jmax(0,program.load());}
   const juce::String getProgramName(int i)override{return presetName(juce::jlimit(0,369,i));}
@@ -1941,12 +1959,15 @@ bool cosmosTestImport(juce::AudioProcessor& p,const juce::File& f,bool table){au
 bool cosmosTestAssets(juce::AudioProcessor& p,bool expected){auto& x=static_cast<Processor&>(p);return (x.samples[0].load()!=nullptr)==expected&&(x.tables[0].load()!=nullptr)==expected;}
 bool cosmosTestLayout(juce::AudioProcessor& p,const juce::File& dir){auto& processor=static_cast<Processor&>(p);bool multiOk=processor.qualifyMulti();bool performanceOk=processor.qualifyMultiPerformance();bool factoryOk=processor.qualifyMultiFactory();bool parallelOk=processor.qualifyMultiParallel();std::unique_ptr<juce::AudioProcessorEditor> editor(p.createEditor());auto& e=static_cast<Editor&>(*editor);bool ui=e.qualifyModulationUI(dir);juce::Logger::writeToLog(ui?"Modulation drop target and halo: passed":"Modulation drop target and halo: FAILED");return e.qualifyLayout(dir)&&ui&&multiOk&&performanceOk&&factoryOk&&parallelOk;}
 
-bool cosmosTestRealtimeEnduranceAH12(juce::AudioProcessor& p){
+static bool cosmosTestRealtimeEnduranceAH12Impl(juce::AudioProcessor& p,bool profile){
   using Clock=std::chrono::steady_clock;
   auto& x=static_cast<Processor&>(p);
   auto layout=x.getBusesLayout();
   for(int j=0;j<8;++j)layout.outputBuses.set(j,juce::AudioChannelSet::stereo());
   if(!x.setBusesLayout(layout))return false;
+  const int seconds=profile?10:100;
+  x.qaAH128Profile=profile;
+  struct ProfileReset{Processor& x;~ProfileReset(){x.qaAH128Profile=false;}} profileReset{x};
   auto configurePart=[&](int j){
     x.multi[j].enabled.store(true);x.multi[j].channel.store(j+1);x.multi[j].output.store(j);
     x.multi[j].gain.store(.5f);x.multi[j].mute.store(false);x.multi[j].solo.store(false);x.multi[j].arpPattern.store(-1);
@@ -1954,17 +1975,21 @@ bool cosmosTestRealtimeEnduranceAH12(juce::AudioProcessor& p){
       for(int o=0;o<5;++o){x.writeMultiOsc(j,k,o,0,0);x.writeMultiOsc(j,k,o,2,o==0?.4f:0.f);x.writeMultiOsc(j,k,o,4,1);}}
   };
   juce::String report="rate,frames,scheduled_seconds,wall_seconds,expected_callbacks,rendered_callbacks,skipped_callbacks,late_callbacks,callback_overruns,mean_budget_pct,p95_budget_pct,p99_budget_pct,peak_budget_pct,rss_start,rss_peak,rss_end,automation_events,preset_changes,finite,all_buses_audible,strict_deadline_pass,completed_presets,multi_lock_misses,pre_callback_deadline_misses,worker_preset_peak_us,rss_samples\n";
-  auto file=juce::File::getCurrentWorkingDirectory().getChildFile("cosmos-ah12-realtime.csv");
+  auto file=juce::File::getCurrentWorkingDirectory().getChildFile(profile?"cosmos-ah128-short.csv":"cosmos-ah12-realtime.csv");
   if(!file.replaceWithText(report))return false;
   bool all=true;
+  juce::String attribution="rate,frames,event_mask,callbacks,overruns,mean_budget_pct,peak_budget_pct,prepare_mean_us,prepare_peak_us,main_mean_us,main_peak_us,telemetry_mean_us,telemetry_peak_us,multi_mean_us,multi_peak_us,post_scan_mean_us,post_scan_peak_us\n";
+  auto detail=juce::File::getCurrentWorkingDirectory().getChildFile("cosmos-ah128-attribution.csv");
+  if(profile&&!detail.replaceWithText(attribution))return false;
   for(int rate:{44100,48000,88200,96000,176400,192000})for(int frames:{32,64,128,256,512,1024}){
     x.releaseResources();x.setCurrentProgram(0);x.prepareToPlay(rate,frames);
     bool setup=true;for(int j=1;j<8;++j)setup=x.loadMultiPreset(j,0)&&setup;
     for(int j=0;j<8;++j)configurePart(j);
     x.multiOn.store(true);
     juce::AudioBuffer<float> audio(16,frames);juce::MidiBuffer midi;midi.ensureSize(4096);
-    const int expected=rate*100/frames;
+    const int expected=rate*seconds/frames;
     std::vector<double> timings;timings.reserve(size_t(expected));
+    struct Group{int count=0,misses=0;double sum=0.,peak=0.;std::array<double,5> stageSum{},stagePeak{};};std::array<Group,8> groups{};
     std::array<double,8> energy{};
     const auto rssStart=x.multiResidentBytes();auto rssPeak=rssStart;
     int skipped=0,late=0,overruns=0,preLate=0,edits=0,presets=0,lastNote=-1,lastEdit=-1,lastPreset=0,lastCompleted=0;
@@ -2013,20 +2038,22 @@ bool cosmosTestRealtimeEnduranceAH12(juce::AudioProcessor& p){
         skipped+=next-slot;slot=next;continue;
       }
       const auto offset=std::int64_t(slot)*frames;
-      const int note=int(offset*2/rate),edit=int(offset*50/rate),preset=int(offset/(20LL*rate));
+      const int note=int(offset*2/rate),edit=int(offset*50/rate),preset=int(offset/(std::int64_t(seconds/5)*rate));
       audio.clear();midi.clear();
-      if(preset!=lastPreset){requested.store(preset);workerWake.notify_one();++presets;lastPreset=preset;}
-      const int published=completed.load();if(published!=lastCompleted){lastCompleted=published;lastNote=-1;}
-      if(note!=lastNote){for(int j=0;j<8;++j){midi.addEvent(juce::MidiMessage::allSoundOff(j+1),0);midi.addEvent(juce::MidiMessage::noteOn(j+1,48+j+(note%7),.65f),1);}lastNote=note;}
-      if(edit!=lastEdit){for(int j=0;j<8;++j)for(int k=0;k<4;++k)x.writeMultiLayer(j,k,1,.15f+.02f*float(edit%10));++edits;lastEdit=edit;}
+      int mask=0;
+      if(preset!=lastPreset){mask|=4;requested.store(preset);workerWake.notify_one();++presets;lastPreset=preset;}
+      const int published=completed.load();if(published!=lastCompleted){mask|=4;lastCompleted=published;lastNote=-1;}
+      if(note!=lastNote){mask|=1;for(int j=0;j<8;++j){midi.addEvent(juce::MidiMessage::allSoundOff(j+1),0);midi.addEvent(juce::MidiMessage::noteOn(j+1,48+j+(note%7),.65f),1);}lastNote=note;}
+      if(edit!=lastEdit){mask|=2;for(int j=0;j<8;++j)for(int k=0;k<4;++k)x.writeMultiLayer(j,k,1,.15f+.02f*float(edit%10));++edits;lastEdit=edit;}
       const auto begin=Clock::now();preLate+=begin>at(slot+1);x.processBlock(audio,midi);const auto finish=Clock::now();
       const double budget=100.*std::chrono::duration<double>(finish-begin).count()*rate/frames;
       if(!std::isfinite(budget)||budget<0)finite=false;
       timings.push_back(budget);sum+=budget;peak=std::max(peak,budget);overruns+=budget>100.;late+=finish>at(slot+1);
       for(int ch=0;ch<16;++ch)for(int i=0;i<frames;++i){const float f=audio.getSample(ch,i);finite&=std::isfinite(f);energy[ch/2]+=double(f)*f;}
+      if(profile){auto& g=groups[size_t(mask)];++g.count;g.misses+=budget>100.;g.sum+=budget;g.peak=std::max(g.peak,budget);for(size_t k=0;k<4;++k){const auto v=x.qaAH128StageUs[k];g.stageSum[k]+=v;g.stagePeak[k]=std::max(g.stagePeak[k],v);}const double post=std::chrono::duration<double,std::micro>(Clock::now()-finish).count();g.stageSum[4]+=post;g.stagePeak[4]=std::max(g.stagePeak[4],post);}
       ++slot;
     }
-    std::this_thread::sleep_until(start+std::chrono::seconds(100));
+    std::this_thread::sleep_until(start+std::chrono::seconds(seconds));
     const double wall=std::chrono::duration<double>(Clock::now()-start).count();
     const int finishedBeforeStop=completed.load();
     stopWorker.store(true);workerWake.notify_one();worker.join();setup=setup&&workerOK.load();
@@ -2035,13 +2062,18 @@ bool cosmosTestRealtimeEnduranceAH12(juce::AudioProcessor& p){
     auto pct=[&](double q){return timings.empty()?0.:timings[size_t(q*(timings.size()-1))];};
     const bool audible=std::all_of(energy.begin(),energy.end(),[](double e){return std::isfinite(e)&&e>1.e-8;});
     const bool strict=setup&&finite&&audible&&rssStart>0&&rssEnd>0&&edits>0&&presets==4&&finishedBeforeStop==4&&rssSamples>0&&skipped==0&&late==0&&overruns==0&&preLate==0&&x.qaAH12MultiLockMisses==0&&int(timings.size())==expected;
-    all&=strict;
-    auto row=juce::String(rate)+","+juce::String(frames)+",100,"+juce::String(wall,6)+","+juce::String(expected)+","+juce::String(int(timings.size()))+","+juce::String(skipped)+","+juce::String(late)+","+juce::String(overruns)+","+juce::String(sum/std::max<size_t>(1,timings.size()),6)+","+juce::String(pct(.95),6)+","+juce::String(pct(.99),6)+","+juce::String(peak,6)+","+juce::String(juce::int64(rssStart))+","+juce::String(juce::int64(rssPeak))+","+juce::String(juce::int64(rssEnd))+","+juce::String(edits)+","+juce::String(presets)+","+juce::String(int(finite))+","+juce::String(int(audible))+","+juce::String(int(strict))+","+juce::String(finishedBeforeStop)+","+juce::String(juce::int64(x.qaAH12MultiLockMisses))+","+juce::String(preLate)+","+juce::String(workerPeak,6)+","+juce::String(rssSamples);
+    const bool integrity=setup&&finite&&audible&&rssStart>0&&rssEnd>0&&edits>0&&presets==4&&finishedBeforeStop==4&&rssSamples>0&&!timings.empty()&&int(timings.size())+skipped==expected;
+    all&=profile?integrity:strict;
+    auto row=juce::String(rate)+","+juce::String(frames)+","+juce::String(seconds)+","+juce::String(wall,6)+","+juce::String(expected)+","+juce::String(int(timings.size()))+","+juce::String(skipped)+","+juce::String(late)+","+juce::String(overruns)+","+juce::String(sum/std::max<size_t>(1,timings.size()),6)+","+juce::String(pct(.95),6)+","+juce::String(pct(.99),6)+","+juce::String(peak,6)+","+juce::String(juce::int64(rssStart))+","+juce::String(juce::int64(rssPeak))+","+juce::String(juce::int64(rssEnd))+","+juce::String(edits)+","+juce::String(presets)+","+juce::String(int(finite))+","+juce::String(int(audible))+","+juce::String(int(strict))+","+juce::String(finishedBeforeStop)+","+juce::String(juce::int64(x.qaAH12MultiLockMisses))+","+juce::String(preLate)+","+juce::String(workerPeak,6)+","+juce::String(rssSamples);
     report+=row+"\n";if(!file.replaceWithText(report))return false;juce::Logger::writeToLog("AH12 REALTIME,"+row);
+    if(profile){for(int m=0;m<8;++m){const auto& g=groups[size_t(m)];if(!g.count)continue;auto d=juce::String(rate)+","+juce::String(frames)+","+juce::String(m)+","+juce::String(g.count)+","+juce::String(g.misses)+","+juce::String(g.sum/g.count,6)+","+juce::String(g.peak,6);for(size_t k=0;k<5;++k)d+=","+juce::String(g.stageSum[k]/g.count,6)+","+juce::String(g.stagePeak[k],6);attribution+=d+"\n";juce::Logger::writeToLog("AH128 ATTRIBUTION,"+d);}if(!detail.replaceWithText(attribution))return false;}
   }
   x.releaseResources();
   return all;
 }
+
+bool cosmosTestRealtimeEnduranceAH12(juce::AudioProcessor& p){return cosmosTestRealtimeEnduranceAH12Impl(p,false);}
+bool cosmosTestCallbackAttributionAH128(juce::AudioProcessor& p){return cosmosTestRealtimeEnduranceAH12Impl(p,true);}
 
 bool cosmosTestCache(juce::AudioProcessor& p){auto& x=static_cast<Processor&>(p);return x.retainedSamples.size()==1&&x.retainedTables.size()==1;}
 #endif
