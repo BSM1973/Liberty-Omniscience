@@ -1,0 +1,85 @@
+name: AH12.8.3 - deferred MIDI stop exact comparison
+on:
+  push:
+    branches: [qa/master-ah12-8-3-deferred-midi-reset]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compare:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS ARM64
+            os: macos-26
+            args: -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_BUILD_TYPE=Release
+          - name: Windows x64
+            os: windows-2022
+            args: -A x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build ${{ matrix.args }}
+      - name: Build processor QA
+        run: cmake --build build --config Release --target CosmosPresetQA --parallel 3
+      - name: Compare reference and deferred MIDI stop in counterbalanced trials
+        shell: bash
+        run: |
+          root="$PWD"
+          exe="$root/build/CosmosPresetQA"
+          if [[ "$RUNNER_OS" == "Windows" ]]; then exe="$root/build/Release/CosmosPresetQA.exe"; fi
+          mkdir -p ah128-multi
+          for trial in panic-1 reference-1 reference-2 panic-2; do
+            mkdir -p "ah128-multi/$trial"
+            (cd "ah128-multi/$trial" && "$exe" --ah128-multi-exact "${trial%-*}")
+          done
+      - name: Verify exact output hashes and compare timing
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import csv,json,math,statistics
+          from pathlib import Path
+          root=Path("ah128-multi")
+          expected={(str(rate),str(frames),str(fx)) for rate in (44100,48000,88200,96000,176400,192000) for frames in (32,64,128) for fx in (0,1)}
+          metrics=("mean_budget_pct","p95_budget_pct","p99_budget_pct","peak_budget_pct","deadline_misses","event_p99","event_peak")
+          trials={}
+          for mode in ("reference","panic"):
+              trials[mode]=[]
+              for i in (1,2):
+                  with (root/f"{mode}-{i}/cosmos-ah128-multi-exact.csv").open(newline="") as f: rows=list(csv.DictReader(f))
+                  r={(x["rate"],x["frames"],x["fx"]):x for x in rows}
+                  if len(rows)!=36 or set(r)!=expected: raise SystemExit("incomplete matrix")
+                  for x in rows:
+                      if x["finite"]!="1" or x["all_buses_audible"]!="1" or x["lock_misses"]!="0" or x["callbacks"]!="512" or x["event_callbacks"]!="8": raise SystemExit("invalid callback or audio")
+                      if any(not math.isfinite(float(x[m])) or float(x[m])<0 for m in metrics): raise SystemExit("invalid measurement")
+                  trials[mode].append(r)
+          results={}
+          baseline_exact=all(trials["reference"][0][k]["hash"]==trials["reference"][1][k]["hash"] for k in expected)
+          for mode in ("panic",):
+              rows=[]
+              for k in sorted(expected):
+                  a,b=[trials["reference"][i][k] for i in (0,1)]
+                  c,d=[trials[mode][i][k] for i in (0,1)]
+                  exact=len({r["hash"] for r in (a,b,c,d)})==1
+                  measures={}
+                  for m in metrics:
+                      ref=statistics.median(float(x[m]) for x in (a,b))
+                      cand=statistics.median(float(x[m]) for x in (c,d))
+                      measures[m]={"reference":ref,"candidate":cand,"pass":cand<=ref,"delta_pct":100*(cand/ref-1) if ref else None}
+                  rows.append({"rate":k[0],"frames":k[1],"fx":k[2],"exact":exact,"metrics":measures})
+              results[mode]={"exact_cases":sum(x["exact"] for x in rows),"strict_relative_cases":sum(all(m["pass"] for m in x["metrics"].values()) for x in rows),"cases":rows}
+          summary={"baseline_repeatable":baseline_exact,"results":results,"release_approved":False,"hardware_certification":False}
+          (root/"summary.json").write_text(json.dumps(summary,indent=2))
+          print(json.dumps({"baseline_repeatable":baseline_exact,"results":{k:{m:v for m,v in x.items() if m!="cases"} for k,x in results.items()},"release_approved":False},indent=2))
+          if not baseline_exact or any(x["exact_cases"]!=36 for x in results.values()): raise SystemExit("Exact waveform regression or nondeterministic baseline")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: AH12-8-3-deferred-midi-${{ matrix.name }}
+          path: ah128-multi/
+          if-no-files-found: warn
