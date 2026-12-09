@@ -1,0 +1,81 @@
+name: AH12.8 - callback attribution and recovery evidence
+on:
+  push:
+    branches: [qa/master-ah12-8-callback-attribution]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  profile:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS ARM64
+            os: macos-26
+            args: -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_BUILD_TYPE=Release
+          - name: Windows x64
+            os: windows-2022
+            args: -A x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build ${{ matrix.args }}
+      - name: Build processor QA
+        run: cmake --build build --config Release --target CosmosPresetQA --parallel 3
+      - name: Profile 36 short workloads (diagnostic integrity only)
+        shell: bash
+        run: |
+          exe=./build/CosmosPresetQA
+          if [[ "$RUNNER_OS" == "Windows" ]]; then exe=./build/Release/CosmosPresetQA.exe; fi
+          "$exe" --ah128-attribution
+      - name: Retrieve previous strict recovery CSV
+        if: always()
+        uses: actions/download-artifact@v4
+        with:
+          name: AH12-realtime-${{ matrix.name }}
+          run-id: 48121950216
+          github-token: ${{ github.token }}
+          path: ah12-original
+      - name: Summarize actual previous failure and profile
+        if: always()
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import csv,json
+          from pathlib import Path
+          original=Path("ah12-original/cosmos-ah12-realtime.csv")
+          def rows(p):
+              with p.open(newline="") as f: return list(csv.DictReader(f))
+          r=rows(original)
+          expected={(str(rate),str(frames)) for rate in (44100,48000,88200,96000,176400,192000) for frames in (32,64,128,256,512,1024)}
+          if len(r)!=36 or {(x["rate"],x["frames"]) for x in r}!=expected: raise SystemExit("incomplete original matrix")
+          keys=("skipped_callbacks","late_callbacks","callback_overruns","multi_lock_misses","pre_callback_deadline_misses")
+          print("ORIGINAL STRICT RECOVERY:",json.dumps({"strict_pass":sum(int(x["strict_deadline_pass"]) for x in r),"configs":len(r),**{k:sum(int(x[k]) for x in r) for k in keys}}))
+          print(original.read_text())
+          p=Path("cosmos-ah128-attribution.csv")
+          if p.exists():
+              groups=rows(p)
+              print("EVENT ATTRIBUTION: mask bit 1=MIDI, 2=automation, 4=preset request/publication")
+              for mask in range(8):
+                  g=[x for x in groups if int(x["event_mask"])==mask]
+                  if not g: continue
+                  count=sum(int(x["callbacks"]) for x in g)
+                  misses=sum(int(x["overruns"]) for x in g)
+                  phases={k:sum(float(x[k+"_mean_us"])*int(x["callbacks"]) for x in g)/count for k in ("prepare","main","telemetry","multi","post_scan")}
+                  print(json.dumps({"mask":mask,"callbacks":count,"overruns":misses,"mean_us":phases}))
+              print(p.read_text())
+          print("Diagnostic only. Original strict gate is unchanged and no release is approved.")
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: AH12-8-attribution-${{ matrix.name }}
+          path: |
+            cosmos-ah128-*.csv
+            ah12-original/cosmos-ah12-realtime.csv
+          if-no-files-found: warn
