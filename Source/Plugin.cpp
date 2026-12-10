@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "CosmosEngine.h"
 #include "CosmosArp.h"
@@ -362,7 +363,12 @@ public:
       }render(n);
       auto g=gains(j);if(!multiAudible(j))g={0,0};auto& ramp=multiGainRamp[j];ramp[0].set(g[0],rampSamples);ramp[1].set(g[1],rampSamples);float peak=0;
       int ownLatency=cosmos::rackLatency(q.fx[4]);for(auto& fx:q.fx[4].slots)fx.bpm=bpm;
-      for(int i=0;i<n;++i){float x=a[i],y=z[i];for(int k=0;k<8;++k)if(v->effects[k])v->effects[k]->tick(x,y,q.fx[4].slots[k],multiRate,q.macros);x=std::tanh(x);y=std::tanh(y);v->align.tick(x,y,totalLatency-ownLatency);x*=ramp[0].tick();y*=ramp[1].tick();a[i]=x;z[i]=y;peak=std::max(peak,std::max(std::abs(x),std::abs(y)));}slot.peak.store(peak,std::memory_order_relaxed);rendered[j]=true;
+      if(std::none_of(v->effects.begin(),v->effects.end(),[](const auto& fx){return bool(fx);})){
+        for(int i=0;i<n;++i){float x=a[i],y=z[i];x=std::tanh(x);y=std::tanh(y);v->align.tick(x,y,totalLatency-ownLatency);x*=ramp[0].tick();y*=ramp[1].tick();a[i]=x;z[i]=y;peak=std::max(peak,std::max(std::abs(x),std::abs(y)));}
+      }else{
+        for(int i=0;i<n;++i){float x=a[i],y=z[i];for(int k=0;k<8;++k)if(v->effects[k])v->effects[k]->tick(x,y,q.fx[4].slots[k],multiRate,q.macros);x=std::tanh(x);y=std::tanh(y);v->align.tick(x,y,totalLatency-ownLatency);x*=ramp[0].tick();y*=ramp[1].tick();a[i]=x;z[i]=y;peak=std::max(peak,std::max(std::abs(x),std::abs(y)));}
+      }
+      slot.peak.store(peak,std::memory_order_relaxed);rendered[j]=true;
     };
 #if defined(COSMOS_PRESET_QA)
     int activeSecondary=0;for(int j=1;j<8;++j)activeSecondary+=on&&multi[j].voice&&multi[j].enabled.load();
