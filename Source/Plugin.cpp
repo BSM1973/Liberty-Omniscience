@@ -179,9 +179,9 @@ public:
   juce::String sampleArtworkPath(int layer)const{std::lock_guard<std::mutex> lock(sampleMutex);if(layer<0||layer>=4||samplePaths[layer].isEmpty())return {};return samplePaths[layer];}
   cosmos::Engine engine;
   struct MultiVoice{
-    cosmos::Engine synth{false};cosmos::Patch patch;cosmos::FxAlignment align;std::array<std::unique_ptr<cosmos::FxSlotState>,8> effects;cosmos::ArpEngine arp;bool running=false,wasPlaying=false;int lastChannel=-1,lastPattern=-1;
+    cosmos::Engine synth{false};cosmos::Patch patch;cosmos::FxAlignment align;std::array<std::unique_ptr<cosmos::FxSlotState>,8> effects;cosmos::ArpEngine arp;bool running=false,wasPlaying=false,preparedSynthUnused=false;int lastChannel=-1,lastPattern=-1;
     explicit MultiVoice(const cosmos::Patch& q):patch(q){align.prepare(65536);}
-    void prepare(double rate){synth.prepareDry(rate);for(auto& fx:effects)if(fx)fx->prepare(rate);align.reset();arp=cosmos::ArpEngine{};running=false;wasPlaying=false;lastChannel=-1;lastPattern=-1;}
+    void prepare(double rate){synth.prepareDry(rate);for(auto& fx:effects)if(fx)fx->prepare(rate);align.reset();arp=cosmos::ArpEngine{};running=false;wasPlaying=false;lastChannel=-1;lastPattern=-1;preparedSynthUnused=true;}
   };
   static constexpr int multiOscFields=28;
   struct MultiSlot{
@@ -351,7 +351,8 @@ public:
     auto renderPart=[&](int j){auto& slot=multi[j];auto* v=slot.voice.get();if(!v)return;
       int channel=slot.channel.load()-1;bool run=on&&slot.enabled.load()&&n<=multiCapacity;
       if(!run){if(v->running){v->synth.reset();resetMultiEffects(*v);v->align.reset();v->arp=cosmos::ArpEngine{};v->running=false;}for(auto& r:multiGainRamp[j])r.reset();for(auto& r:multiCutoffRamp[j])r.reset();slot.peak.store(0);return;}
-      if(!v->running||v->lastChannel!=channel){v->synth.reset();resetMultiEffects(*v);v->align.reset();v->arp=cosmos::ArpEngine{};v->lastPattern=-1;v->wasPlaying=false;v->running=true;v->lastChannel=channel;for(auto& r:multiGainRamp[j])r.reset();for(auto& r:multiCutoffRamp[j])r.reset();}
+      if(!v->running||v->lastChannel!=channel){if(!v->preparedSynthUnused)v->synth.reset();resetMultiEffects(*v);v->align.reset();v->arp=cosmos::ArpEngine{};v->lastPattern=-1;v->wasPlaying=false;v->running=true;v->lastChannel=channel;for(auto& r:multiGainRamp[j])r.reset();for(auto& r:multiCutoffRamp[j])r.reset();}
+      v->preparedSynthUnused=false;
       auto& scratch=multiScratch[j];scratch.clear(0,n);auto* a=scratch.getWritePointer(0);auto* z=scratch.getWritePointer(1);
       auto q=v->patch;for(int k=0;k<4;++k){applyMultiLayer(q.layer[k],slot,k);applyMultiOsc(q.layer[k],slot,k);q.layer[k].sample=slot.sample[k].load(std::memory_order_acquire);auto& ramp=multiCutoffRamp[j][k];ramp.set(std::log2(std::clamp(q.layer[k].cutoff,20.f,20000.f)),std::max(1,int(multiRate*.02)));}q.bpm=bpm;q.ppq=ppq;q.transportValid=valid;int pos=0;
       int pattern=slot.arpPattern.load();bool sync=slot.arpSync.load();auto emit=[&](bool on,int ch,int note,float velocity){if(on)v->synth.noteOn(ch,note,velocity);else v->synth.noteOff(ch,note);};
