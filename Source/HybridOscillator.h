@@ -254,9 +254,9 @@ struct HybridVoice:HybridCore {
         activeMode=mode;modeSeen=true;lastParams=params;lastSample=modeUsesSample(mode)?sample:nullptr;
         if(!modeUsesSample(mode))discardCurrentSourceHistory();
     }
-    void observeMode(const OscParams& params,const SampleData* sample,float l,float r)noexcept{
+    template<bool Guard=false> void observeMode(const OscParams& params,const SampleData* sample,float l,float r)noexcept{
         activeMode=params.mode;modeSeen=true;lastParams=params;lastSample=modeUsesSample(params.mode)?sample:nullptr;modeLastL=l;modeLastR=r;
-        if(!modeUsesSample(params.mode))discardCurrentSourceHistory();
+        if(!modeUsesSample(params.mode)&&(!Guard||sourceInitialized||sourceSeen||dualSource||previousSource||fadeRemaining!=0))discardCurrentSourceHistory();
     }
     float finishMode(float l,float r,float oldL,float oldR,float* right)noexcept{
         if(modeRemaining>0){float t=1.f-float(modeRemaining-1)/float(modeLength-1);
@@ -479,7 +479,9 @@ inline float renderHybrid(HybridVoice& v,const OscParams& o,const SampleData* sa
     // No outgoing mode or blend work on a stable mode; still publish its last state.
     if(v.modeStable(o.mode)){
         float r=0;const float l=renderHybridCore<Analog,true,defaultStaticMinimumUnison,defaultSplitLanes,true>(v,o,sample,noteDelta,sr,analog,bpm,&r);
-        v.observeMode(o,sample,l,r);if(right)*right=r;return l;
+        if(o.mode==OscMode::fm||o.mode==OscMode::am)v.template observeMode<true>(o,sample,l,r);
+        else v.observeMode(o,sample,l,r);
+        if(right)*right=r;return l;
     }
     v.beginMode(o,sample,sr);
     float r=0,oldL=0,oldR=0;
