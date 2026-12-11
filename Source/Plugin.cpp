@@ -372,7 +372,7 @@ public:
       slot.peak.store(peak,std::memory_order_relaxed);rendered[j]=true;
     };
 #if defined(COSMOS_PRESET_QA)
-    int activeSecondary=0;for(int j=1;j<8;++j)activeSecondary+=on&&multi[j].voice&&multi[j].enabled.load();
+    int activeSecondary=0;for(int j=1;j<8;++j)activeSecondary+=on&&multi[j].voice&&multi[j].enabled.load()&&n<=multiCapacity;
     if(multiOfflinePool&&n>=256&&activeSecondary>=3)multiOfflinePool->run(renderPart);else
 #endif
     for(int j=1;j<8;++j)renderPart(j);
