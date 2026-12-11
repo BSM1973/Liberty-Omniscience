@@ -193,8 +193,9 @@ public:
   // Offline only. Never instantiated or called by the distributed plugin.
   struct MultiOfflinePool {
     std::mutex mutex;std::condition_variable wake,done;std::array<std::thread,3> workers;bool stop=false;unsigned generation=0;int remaining=0;std::atomic<int> next{1};void* context=nullptr;void(*task)(void*,int)=nullptr;
-    MultiOfflinePool(){for(auto& worker:workers)worker=std::thread([this]{unsigned seen=0;for(;;){std::unique_lock<std::mutex> lock(mutex);wake.wait(lock,[&]{return stop||generation!=seen;});if(stop)return;seen=generation;auto f=task;auto p=context;lock.unlock();for(int j;(j=next.fetch_add(1))<8;)f(p,j);lock.lock();if(--remaining==0)done.notify_one();}});}
-    ~MultiOfflinePool(){{std::lock_guard<std::mutex> lock(mutex);stop=true;}wake.notify_all();for(auto& worker:workers)if(worker.joinable())worker.join();}
+    MultiOfflinePool(){try{for(auto& worker:workers)worker=std::thread([this]{unsigned seen=0;for(;;){std::unique_lock<std::mutex> lock(mutex);wake.wait(lock,[&]{return stop||generation!=seen;});if(stop)return;seen=generation;auto f=task;auto p=context;lock.unlock();for(int j;(j=next.fetch_add(1))<8;)f(p,j);lock.lock();if(--remaining==0)done.notify_one();}});}catch(...){shutdown();throw;}}
+    void shutdown() noexcept {{std::lock_guard<std::mutex> lock(mutex);stop=true;}wake.notify_all();for(auto& worker:workers)if(worker.joinable())worker.join();}
+    ~MultiOfflinePool(){shutdown();}
     template<class F> void run(F& f){{std::lock_guard<std::mutex> lock(mutex);context=&f;task=[](void* p,int j){(*static_cast<F*>(p))(j);};next.store(1);remaining=int(workers.size());++generation;}wake.notify_all();for(int j;(j=next.fetch_add(1))<8;)f(j);std::unique_lock<std::mutex> lock(mutex);done.wait(lock,[&]{return remaining==0;});}
   };
   MultiOfflinePool* multiOfflinePool=nullptr;
