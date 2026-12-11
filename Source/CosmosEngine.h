@@ -276,7 +276,7 @@ public:
           for(int j=0;j<count;++j){
           int i=offset+j;
           float l=0,r=0;bool alive=false;std::array<float,4> nxGain{1,1,1,1};if(nxActive){if(shared){nx.x=sharedXY[i][0];nx.y=sharedXY[i][1];nxGain=sharedGains[i];}else{nx.tick(nxTarget[0],nxTarget[1],patch.nexus.enabled?1.f:0.f,nxStep);if(nx.mix>0)nxGain=nx.weights(patch.nexus.power);}}
-          std::array<std::array<float,matrixDestCount>,layers> modulation{};std::array<float,21> rawValues{};std::array<std::array<std::array<float,6>,oscillatorCount>,layers> oscMod{};std::array<float,lfoCount> nextFeedback{};
+          std::array<std::array<float,matrixDestCount>,layers> modulation{};std::array<float,21> rawValues{};std::array<std::array<std::array<float,6>,oscillatorCount>,layers> oscMod;for(int k=0;k<layers;++k)if(individualOsc[k])oscMod[k]={};std::array<float,lfoCount> nextFeedback{};
           for(int jLfo=0;jLfo<activeCount;++jLfo){int idx=activeLfo[jLfo];const auto& source=patch.lfo[idx];auto raw=source;raw.depth=1;raw.polarity=0;float value;if(source.mode==0){if(i==n-1)a.lfoPhaseView[idx]=float(a.lfo[idx].phase);value=a.lfo[idx].tick(raw,lfoStep[idx]);}else{if(shared&&i!=n-1)value=sharedLfo[idx][i];else{double cycles=freeCycles[idx]+i*lfoStep[idx];if(source.mode==2&&patch.transportValid&&source.division>0)cycles=patch.ppq*lfoHz(source,patch.bpm)*60/std::clamp(patch.bpm,20.,400.)+i*lfoStep[idx];if(i==n-1)a.lfoPhaseView[idx]=float(cycles-std::floor(cycles));value=shared?sharedLfo[idx][i]:lfoAt(raw,cycles);}}value=std::clamp(value*std::clamp(1.f+a.lfoFeedback[idx],0.f,2.f),-1.f,1.f);rawValues[idx+1]=.5f+.5f*value;value=(source.polarity?rawValues[idx+1]:value)*source.depth;if(source.destination>0&&source.destination<=8){const int first=source.layer==0?0:(source.layer>0&&source.layer<=layers?source.layer-1:layers);const int end=source.layer==0?layers:(source.layer>0&&source.layer<=layers?source.layer:layers);for(int k=first;k<end;++k)modulation[k][source.destination-1]+=value;}}
           for(int jEnv=0;jEnv<envCount;++jEnv){int idx=activeEnv[jEnv];const auto& source=patch.modEnv[idx];float value=a.modEnv[idx].tick(envPlans[idx],a.velocity);rawValues[9+idx]=value;if(source.destination>0&&source.destination<=8){const int first=source.layer==0?0:(source.layer>0&&source.layer<=layers?source.layer-1:layers);const int end=source.layer==0?layers:(source.layer>0&&source.layer<=layers?source.layer:layers);for(int k=first;k<end;++k)modulation[k][source.destination-1]+=value*source.depth;}}
           for(int route=0;route<routeCount;++route){int ri=routes[route];const auto& m=patch.matrix[ri];float value;if(staticRoute[ri])value=staticValues[ri];else{float raw=0;
@@ -293,11 +293,11 @@ public:
             if(e.stage==Env::off)continue;
             float x=0,xR=0;
             double pitchDt=dt[k];if(modulation[k][4]!=0)pitchDt=std::clamp(pitchDt*std::exp2(std::clamp(double(modulation[k][4]),-4.,4.)),0.,.45);
-            auto pitchFor=[&](int o){float v=oscMod[k][o][0];return v==0?pitchDt:std::clamp(dt[k]*std::exp2(std::clamp(double(modulation[k][4]+v),-4.,4.)),0.,.45);};
+            auto pitchFor=[&](int o){float v=individualOsc[k]?oscMod[k][o][0]:0.f;return v==0?pitchDt:std::clamp(dt[k]*std::exp2(std::clamp(double(modulation[k][4]+v),-4.,4.)),0.,.45);};
             auto renderOsc=[&](int o,float& right){const auto& base=prepared[k][o];if(tiled[k][o]){right=tile[k][o][j];a.hybrid[k][o].observeMode(base,sources[k][o],right,right);return right;}
               // No active oscillator modulation: preserve the exact prepared pitch and oscillator state.
               if(!lfoOsc[k])return renderHybrid(a.hybrid[k][o],base,sources[k][o],dt[k],sr,analog,patch.bpm,&right);
-              auto mod=[&](int d){return modulation[k][d]+oscMod[k][o][d-4];};
+              auto mod=[&](int d){return modulation[k][d]+(individualOsc[k]?oscMod[k][o][d-4]:0.f);};
               double localPitch=pitchFor(o);
               if(((base.mode==OscMode::fm||base.mode==OscMode::am)&&(mod(8)!=0||mod(9)!=0))||(base.mode==OscMode::wavetable&&mod(5)!=0)||(base.mode==OscMode::granular&&(mod(6)!=0||mod(7)!=0))){
                 auto m=base;if(m.mode==OscMode::fm||m.mode==OscMode::am){m.depth=std::clamp(m.depth+mod(8),0.f,1.f);m.ratio=std::clamp(m.ratio*std::exp2(std::clamp(mod(9),-3.f,3.f)),.125f,16.f);}else if(m.mode==OscMode::wavetable)m.morph=std::clamp(m.morph+mod(5)*.5f,0.f,1.f);
