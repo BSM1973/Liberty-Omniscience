@@ -350,7 +350,7 @@ public:
     std::array<bool,8> rendered{};
     auto renderPart=[&](int j){auto& slot=multi[j];auto* v=slot.voice.get();if(!v)return;
       int channel=slot.channel.load()-1;bool run=on&&slot.enabled.load()&&n<=multiCapacity;
-      if(!run){if(v->running){v->synth.reset();resetMultiEffects(*v);v->align.reset();v->arp=cosmos::ArpEngine{};v->running=false;}for(auto& r:multiGainRamp[j])r.reset();for(auto& r:multiCutoffRamp[j])r.reset();slot.peak.store(0);return;}
+      if(!run){if(v->running){v->synth.reset();resetMultiEffects(*v);v->align.reset();v->arp=cosmos::ArpEngine{};v->running=false;for(auto& r:multiGainRamp[j])r.reset();for(auto& r:multiCutoffRamp[j])r.reset();}slot.peak.store(0);return;}
       if(!v->running||v->lastChannel!=channel){if(!v->preparedSynthUnused)v->synth.reset();resetMultiEffects(*v);v->align.reset();v->arp=cosmos::ArpEngine{};v->lastPattern=-1;v->wasPlaying=false;v->running=true;v->lastChannel=channel;for(auto& r:multiGainRamp[j])r.reset();for(auto& r:multiCutoffRamp[j])r.reset();}
       v->preparedSynthUnused=false;
       auto& scratch=multiScratch[j];scratch.clear(0,n);auto* a=scratch.getWritePointer(0);auto* z=scratch.getWritePointer(1);
