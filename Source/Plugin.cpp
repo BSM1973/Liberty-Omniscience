@@ -198,7 +198,7 @@ public:
     ~MultiOfflinePool(){shutdown();}
     template<class F> void run(F& f){{std::lock_guard<std::mutex> lock(mutex);context=&f;task=[](void* p,int j){(*static_cast<F*>(p))(j);};next.store(1);remaining=int(workers.size());++generation;}wake.notify_all();for(int j;(j=next.fetch_add(1))<8;)f(j);std::unique_lock<std::mutex> lock(mutex);done.wait(lock,[&]{return remaining==0;});}
   };
-  MultiOfflinePool* multiOfflinePool=nullptr;
+  MultiOfflinePool* multiOfflinePool=nullptr;unsigned multiOfflineDispatches=0;
 #endif
   double multiRate=48000.;int multiCapacity=0;bool multiWasOn=false,multiMissed=false;int multiLastChannel=0;const bool factoryOnly;
   static BusesProperties makeBuses(bool single){auto b=BusesProperties().withOutput("Output",juce::AudioChannelSet::stereo(),true);if(!single)for(int j=1;j<8;++j)b=b.withOutput("Part "+juce::String(j+1),juce::AudioChannelSet::stereo(),false);return b;}
@@ -374,7 +374,7 @@ public:
     };
 #if defined(COSMOS_PRESET_QA)
     int activeSecondary=0;for(int j=1;j<8;++j)activeSecondary+=on&&multi[j].voice&&multi[j].enabled.load()&&n<=multiCapacity;
-    if(multiOfflinePool&&n>=256&&activeSecondary>=3)multiOfflinePool->run(renderPart);else
+    if(multiOfflinePool&&n>=256&&activeSecondary>=3){++multiOfflineDispatches;multiOfflinePool->run(renderPart);}else
 #endif
     for(int j=1;j<8;++j)renderPart(j);
     // Stable summation order; no worker touches the host output buffer.
@@ -895,12 +895,12 @@ public:
       constexpr int blocks=512;
       for(double rate:{44100.,48000.,96000.,192000.})for(int frames:{32,64,128,256,512})for(int parts:{1,4,8}){
         if(!ok)break;std::vector<float> reference(size_t(blocks)*16*frames);std::array<double,2> sums{};std::array<std::array<double,blocks>,2> timings{};std::array<int,2> misses{};float error=0;bool finite=true;std::array<double,8> energy{};
-        for(int mode=0;mode<2;++mode){prepareToPlay(rate,frames);for(int j=0;j<8;++j)multi[j].enabled.store(j<parts);multiOfflinePool=mode?&pool:nullptr;juce::AudioBuffer<float> audio(16,frames);juce::MidiBuffer midi;midi.ensureSize(4096);
+        unsigned dispatches=0;for(int mode=0;mode<2;++mode){prepareToPlay(rate,frames);for(int j=0;j<8;++j)multi[j].enabled.store(j<parts);multiOfflineDispatches=0;multiOfflinePool=mode?&pool:nullptr;juce::AudioBuffer<float> audio(16,frames);juce::MidiBuffer midi;midi.ensureSize(4096);
           for(int block=0;block<blocks;++block){midi.clear();if(block==0)for(int j=0;j<parts;++j)midi.addEvent(juce::MidiMessage::noteOn(j+1,60+j,.65f),j);if(block==blocks-16)for(int j=0;j<parts;++j)midi.addEvent(juce::MidiMessage::allSoundOff(j+1),j);double start=juce::Time::getMillisecondCounterHiRes();processBlock(audio,midi);double pct=(juce::Time::getMillisecondCounterHiRes()-start)*rate/(10.*frames);sums[mode]+=pct;timings[mode][block]=pct;misses[mode]+=pct>100.;for(int ch=0;ch<16;++ch)for(int i=0;i<frames;++i){float v=audio.getSample(ch,i);finite&=std::isfinite(v);size_t index=(size_t(block)*16+ch)*frames+i;if(mode==0){reference[index]=v;energy[ch/2]+=double(v)*v;}else error=std::max(error,std::abs(v-reference[index]));}}
-          multiOfflinePool=nullptr;
+          if(mode==0)ok&=multiOfflineDispatches==0;else dispatches=multiOfflineDispatches;multiOfflinePool=nullptr;
         }
-        bool routing=true;for(int j=0;j<8;++j)routing&=j<parts?energy[j]>1.e-8:energy[j]<1.e-10;ok&=finite&&routing&&error<1.e-5f;
-        for(auto& t:timings)std::sort(t.begin(),t.end());csv<<parts<<","<<int(rate)<<","<<frames<<","<<blocks<<","<<sums[0]/blocks<<","<<sums[1]/blocks<<","<<misses[0]<<","<<misses[1]<<","<<error<<","<<int(finite)<<","<<int(frames>=256&&parts>=4)<<","<<timings[0][(blocks*95+99)/100-1]<<","<<timings[1][(blocks*95+99)/100-1]<<","<<timings[0].back()<<","<<timings[1].back()<<"\n";
+        ok&=dispatches==unsigned(frames>=256&&parts>=4?blocks:0);bool routing=true;for(int j=0;j<8;++j)routing&=j<parts?energy[j]>1.e-8:energy[j]<1.e-10;ok&=finite&&routing&&error<1.e-5f;
+        for(auto& t:timings)std::sort(t.begin(),t.end());csv<<parts<<","<<int(rate)<<","<<frames<<","<<blocks<<","<<sums[0]/blocks<<","<<sums[1]/blocks<<","<<misses[0]<<","<<misses[1]<<","<<error<<","<<int(finite)<<","<<int(dispatches>0)<<","<<timings[0][(blocks*95+99)/100-1]<<","<<timings[1][(blocks*95+99)/100-1]<<","<<timings[0].back()<<","<<timings[1].back()<<"\n";
       }
     }
     multiOfflinePool=nullptr;juce::Logger::writeToLog("MULTI offline serial/adaptive comparison:\n"+csv);bool report=juce::File::getCurrentWorkingDirectory().getChildFile("cosmos-multi-parallel.csv").replaceWithText(csv);setStateInformation(before.getData(),int(before.getSize()));bool restored=setBusesLayout(originalLayout);timerCallback();return ok&&report&&restored;
