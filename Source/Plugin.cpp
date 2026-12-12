@@ -192,11 +192,11 @@ public:
 #if defined(COSMOS_PRESET_QA)
   // Offline only. Never instantiated or called by the distributed plugin.
   struct MultiOfflinePool {
-    std::mutex mutex;std::condition_variable wake,done;std::array<std::thread,3> workers;bool stop=false;unsigned generation=0;int remaining=0;std::atomic<int> next{1};void* context=nullptr;void(*task)(void*,int)=nullptr;
-    MultiOfflinePool(){try{for(auto& worker:workers)worker=std::thread([this]{unsigned seen=0;for(;;){std::unique_lock<std::mutex> lock(mutex);wake.wait(lock,[&]{return stop||generation!=seen;});if(stop)return;seen=generation;auto f=task;auto p=context;lock.unlock();for(int j;(j=next.fetch_add(1))<8;)f(p,j);lock.lock();if(--remaining==0)done.notify_one();}});}catch(...){shutdown();throw;}}
+    std::mutex mutex;std::condition_variable wake,done;std::array<std::thread,3> workers;bool stop=false;unsigned generation=0;int remaining=0;std::atomic<int> next{1};std::array<int,8> order{};void* context=nullptr;void(*task)(void*,int)=nullptr;
+    MultiOfflinePool(){try{for(auto& worker:workers)worker=std::thread([this]{unsigned seen=0;for(;;){std::unique_lock<std::mutex> lock(mutex);wake.wait(lock,[&]{return stop||generation!=seen;});if(stop)return;seen=generation;auto f=task;auto p=context;lock.unlock();for(int j;(j=next.fetch_add(1))<8;)f(p,order[j]);lock.lock();if(--remaining==0)done.notify_one();}});}catch(...){shutdown();throw;}}
     void shutdown() noexcept {{std::lock_guard<std::mutex> lock(mutex);stop=true;}wake.notify_all();for(auto& worker:workers)if(worker.joinable())worker.join();}
     ~MultiOfflinePool(){shutdown();}
-    template<class F> void run(F& f){{std::lock_guard<std::mutex> lock(mutex);context=&f;task=[](void* p,int j){(*static_cast<F*>(p))(j);};next.store(1);remaining=int(workers.size());++generation;}wake.notify_all();for(int j;(j=next.fetch_add(1))<8;)f(j);std::unique_lock<std::mutex> lock(mutex);done.wait(lock,[&]{return remaining==0;});}
+    template<class F> void run(F& f,const std::array<int,8>& priorities){{std::lock_guard<std::mutex> lock(mutex);context=&f;task=[](void* p,int j){(*static_cast<F*>(p))(j);};order=priorities;next.store(1);remaining=int(workers.size());++generation;}wake.notify_all();for(int j;(j=next.fetch_add(1))<8;)f(order[j]);std::unique_lock<std::mutex> lock(mutex);done.wait(lock,[&]{return remaining==0;});}
   };
   MultiOfflinePool* multiOfflinePool=nullptr;unsigned multiOfflineDispatches=0;
 #endif
@@ -374,7 +374,7 @@ public:
     };
 #if defined(COSMOS_PRESET_QA)
     int activeSecondary=0;for(int j=1;j<8;++j)activeSecondary+=on&&multi[j].voice&&multi[j].enabled.load()&&n<=multiCapacity;
-    if(multiOfflinePool&&n>=512&&activeSecondary>=7){++multiOfflineDispatches;multiOfflinePool->run(renderPart);}else
+    if(multiOfflinePool&&n>=512&&activeSecondary>=7){++multiOfflineDispatches;std::array<int,8> order{0,1,2,3,4,5,6,7};std::array<float,8> cost{};for(int j=1;j<8;++j)cost[j]=multi[j].peak.load(std::memory_order_relaxed);for(int i=2;i<8;++i){int part=order[i],k=i;while(k>1&&cost[part]>cost[order[k-1]]){order[k]=order[k-1];--k;}order[k]=part;}multiOfflinePool->run(renderPart,order);}else
 #endif
     for(int j=1;j<8;++j)renderPart(j);
     // Stable summation order; no worker touches the host output buffer.
