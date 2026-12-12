@@ -374,7 +374,7 @@ public:
     };
 #if defined(COSMOS_PRESET_QA)
     int activeSecondary=0;for(int j=1;j<8;++j)activeSecondary+=on&&multi[j].voice&&multi[j].enabled.load()&&n<=multiCapacity;
-    if(multiOfflinePool&&n>=256&&activeSecondary>=3){++multiOfflineDispatches;multiOfflinePool->run(renderPart);}else
+    if(multiOfflinePool&&n>=512&&activeSecondary>=7){++multiOfflineDispatches;multiOfflinePool->run(renderPart);}else
 #endif
     for(int j=1;j<8;++j)renderPart(j);
     // Stable summation order; no worker touches the host output buffer.
@@ -899,7 +899,7 @@ public:
           for(int block=0;block<blocks;++block){midi.clear();if(block==0)for(int j=0;j<parts;++j)midi.addEvent(juce::MidiMessage::noteOn(j+1,60+j,.65f),j);if(block==blocks-16)for(int j=0;j<parts;++j)midi.addEvent(juce::MidiMessage::allSoundOff(j+1),j);double start=juce::Time::getMillisecondCounterHiRes();processBlock(audio,midi);double pct=(juce::Time::getMillisecondCounterHiRes()-start)*rate/(10.*frames);sums[mode]+=pct;timings[mode][block]=pct;misses[mode]+=pct>100.;for(int ch=0;ch<16;++ch)for(int i=0;i<frames;++i){float v=audio.getSample(ch,i);finite&=std::isfinite(v);size_t index=(size_t(block)*16+ch)*frames+i;if(mode==0){reference[index]=v;energy[ch/2]+=double(v)*v;}else error=std::max(error,std::abs(v-reference[index]));}}
           if(mode==0)ok&=multiOfflineDispatches==0;else dispatches=multiOfflineDispatches;multiOfflinePool=nullptr;
         }
-        ok&=dispatches==unsigned(frames>=256&&parts>=4?blocks:0);bool routing=true;for(int j=0;j<8;++j)routing&=j<parts?energy[j]>1.e-8:energy[j]<1.e-10;ok&=finite&&routing&&error<1.e-5f;
+        ok&=dispatches==unsigned(frames>=512&&parts>=8?blocks:0);bool routing=true;for(int j=0;j<8;++j)routing&=j<parts?energy[j]>1.e-8:energy[j]<1.e-10;ok&=finite&&routing&&error<1.e-5f;
         for(auto& t:timings)std::sort(t.begin(),t.end());csv<<parts<<","<<int(rate)<<","<<frames<<","<<blocks<<","<<sums[0]/blocks<<","<<sums[1]/blocks<<","<<misses[0]<<","<<misses[1]<<","<<error<<","<<int(finite)<<","<<int(dispatches>0)<<","<<timings[0][(blocks*95+99)/100-1]<<","<<timings[1][(blocks*95+99)/100-1]<<","<<timings[0].back()<<","<<timings[1].back()<<"\n";
       }
     }
