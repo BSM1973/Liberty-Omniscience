@@ -170,7 +170,8 @@ int main(){
     juce::MemoryBlock fxState;a->getStateInformation(fxState);b->setStateInformation(fxState.getData(),int(fxState.getSize()));
     for(const auto& c:fxControls){auto* x=findParameter(*a,c.first);auto* y=findParameter(*b,c.first);fxRestored&=x&&y&&std::abs(x->getValue()-y->getValue())<1e-6f;}
     a->setCurrentProgram(0);b->setCurrentProgram(0);std::cout<<"FX automation and state: "<<(fxRestored?"passed":"FAILED")<<'\n';
-    bool qualified=matrixRestored&&learned&&fxRestored&&qualifyProcessor(*a,*b,*ma,*mb);
+    const bool processorQualified=qualifyProcessor(*a,*b,*ma,*mb);
+    bool qualified=matrixRestored&&learned&&fxRestored&&processorQualified;
     bool imported=qualifyImports();
     auto guiDir=juce::File::getCurrentWorkingDirectory().getChildFile("cosmos-ui-qa");
     bool layout=guiDir.createDirectory().wasOk()&&cosmosTestLayout(*a,guiDir);
