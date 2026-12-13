@@ -136,7 +136,7 @@ int main(){
         return nullptr;
     };
     cosmosSetReferenceDSP(*b,true);
-    auto* ma=master(*a);auto* mb=master(*b);if(!ma||!mb||a->getNumPrograms()!=370)return 1;
+    auto* ma=master(*a);auto* mb=master(*b);if(!ma||!mb||a->getNumPrograms()!=370||b->getNumPrograms()!=370)return 1;
     std::filesystem::create_directories("cosmos-preset-audio");
     std::ofstream report("cosmos-presets.csv");
     report<<"preset,name,rms,peak,finite,reference_state_max_error,automation_restored,passed\n";
@@ -146,9 +146,9 @@ int main(){
         juce::MemoryBlock state;a->getStateInformation(state);
         b->setCurrentProgram((i+1)%370);b->setStateInformation(state.getData(),int(state.getSize()));
         auto r=render(*a),s=render(*b);float maxError=0;
-        for(size_t j=0;j<r.data.size();++j)maxError=std::max(maxError,std::abs(r.data[j]-s.data[j]));
+        const bool sameSize=r.data.size()==s.data.size();if(sameSize)for(size_t j=0;j<r.data.size();++j)maxError=std::max(maxError,std::abs(r.data[j]-s.data[j]));
         bool restored=std::abs(mb->getValue()-.61f)<1e-5f&&b->getCurrentProgram()==i;
-        bool ok=r.finite&&s.finite&&r.rms>1e-7&&r.peak<=1.00001f&&maxError<1e-4f&&restored;
+        bool ok=sameSize&&r.finite&&s.finite&&r.rms>1e-7&&r.peak<=1.00001f&&maxError<1e-4f&&restored;
         auto name=std::to_string(i+1);name.insert(0,3-name.size(),'0');
         ok=wav(std::filesystem::path("cosmos-preset-audio")/(name+".wav"),r)&&ok;
         report<<i+1<<",\""<<a->getProgramName(i).toStdString()<<"\","<<r.rms<<','<<r.peak<<','<<r.finite<<','<<maxError<<','<<restored<<','<<ok<<'\n';
