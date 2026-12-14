@@ -1914,7 +1914,7 @@ bool cosmosTestRealtimeEnduranceAH12(juce::AudioProcessor& p){
     for(int k=0;k<4;++k){x.writeMultiLayer(j,k,0,1);x.writeMultiLayer(j,k,1,.25f);
       for(int o=0;o<5;++o){x.writeMultiOsc(j,k,o,0,0);x.writeMultiOsc(j,k,o,2,o==0?.4f:0.f);x.writeMultiOsc(j,k,o,4,1);}}
   };
-  juce::String report="rate,frames,scheduled_seconds,wall_seconds,expected_callbacks,rendered_callbacks,skipped_callbacks,late_callbacks,callback_overruns,mean_budget_pct,p95_budget_pct,p99_budget_pct,peak_budget_pct,rss_start,rss_peak,rss_end,automation_events,preset_changes,finite,all_buses_audible,strict_deadline_pass,completed_presets,multi_lock_misses,pre_callback_deadline_misses,worker_preset_peak_us,rss_samples\n";
+  juce::String report="rate,frames,scheduled_seconds,wall_seconds,expected_callbacks,rendered_callbacks,skipped_callbacks,late_callbacks,callback_overruns,mean_budget_pct,p95_budget_pct,p99_budget_pct,peak_budget_pct,rss_start,rss_peak,rss_end,automation_events,preset_changes,finite,all_buses_audible,strict_deadline_pass,completed_presets,multi_lock_misses,pre_callback_deadline_misses,worker_preset_peak_us,rss_samples,wake_peak_us,preparation_peak_us,verification_peak_us,verification_deadline_misses\n";
   auto file=juce::File::getCurrentWorkingDirectory().getChildFile("cosmos-ah12-realtime.csv");
   if(!file.replaceWithText(report))return false;
   bool all=true;
@@ -1929,7 +1929,7 @@ bool cosmosTestRealtimeEnduranceAH12(juce::AudioProcessor& p){
     std::array<double,8> energy{};
     const auto rssStart=x.multiResidentBytes();auto rssPeak=rssStart;
     int skipped=0,late=0,overruns=0,preLate=0,edits=0,presets=0,lastNote=-1,lastEdit=-1,lastPreset=0,lastCompleted=0;
-    double sum=0,peak=0;bool finite=true;
+    double sum=0,peak=0,wakePeak=0,prepPeak=0,verifyPeak=0;int verifyMisses=0;bool finite=true;
     // AH12.7 demonstrated the benefit of moving private preset construction off the render loop.
     // No production scheduling change: this worker exists only in the QA harness.
     x.qaAH12MultiLockMisses=0;
@@ -1968,7 +1968,7 @@ bool cosmosTestRealtimeEnduranceAH12(juce::AudioProcessor& p){
       const auto target=at(slot);const auto guard=std::chrono::milliseconds(2);
       if(Clock::now()+guard<target)std::this_thread::sleep_until(target-guard);
       while(Clock::now()<target){}
-      auto now=Clock::now();
+      auto now=Clock::now();wakePeak=std::max(wakePeak,std::chrono::duration<double,std::micro>(now-target).count());
       if(now>=at(slot+1)){
         const int next=std::min(expected,std::max(slot+1,int(std::chrono::duration<double>(now-start).count()*rate/frames)));
         skipped+=next-slot;slot=next;continue;
@@ -1980,11 +1980,12 @@ bool cosmosTestRealtimeEnduranceAH12(juce::AudioProcessor& p){
       const int published=completed.load();if(published!=lastCompleted){lastCompleted=published;lastNote=-1;}
       if(note!=lastNote){for(int j=0;j<8;++j){midi.addEvent(juce::MidiMessage::allSoundOff(j+1),0);midi.addEvent(juce::MidiMessage::noteOn(j+1,48+j+(note%7),.65f),1);}lastNote=note;}
       if(edit!=lastEdit){for(int j=0;j<8;++j)for(int k=0;k<4;++k)x.writeMultiLayer(j,k,1,.15f+.02f*float(edit%10));++edits;lastEdit=edit;}
-      const auto begin=Clock::now();preLate+=begin>at(slot+1);x.processBlock(audio,midi);const auto finish=Clock::now();
+      const auto begin=Clock::now();prepPeak=std::max(prepPeak,std::chrono::duration<double,std::micro>(begin-now).count());preLate+=begin>at(slot+1);x.processBlock(audio,midi);const auto finish=Clock::now();
       const double budget=100.*std::chrono::duration<double>(finish-begin).count()*rate/frames;
       if(!std::isfinite(budget)||budget<0)finite=false;
       timings.push_back(budget);sum+=budget;peak=std::max(peak,budget);overruns+=budget>100.;late+=finish>at(slot+1);
       for(int ch=0;ch<16;++ch)for(int i=0;i<frames;++i){const float f=audio.getSample(ch,i);finite&=std::isfinite(f);energy[ch/2]+=double(f)*f;}
+      const auto verified=Clock::now();verifyPeak=std::max(verifyPeak,std::chrono::duration<double,std::micro>(verified-finish).count());verifyMisses+=finish<=at(slot+1)&&verified>at(slot+1);
       ++slot;
     }
     std::this_thread::sleep_until(start+std::chrono::seconds(100));
@@ -1997,7 +1998,7 @@ bool cosmosTestRealtimeEnduranceAH12(juce::AudioProcessor& p){
     const bool audible=std::all_of(energy.begin(),energy.end(),[](double e){return std::isfinite(e)&&e>1.e-8;});
     const bool strict=setup&&finite&&audible&&rssStart>0&&rssEnd>0&&edits>0&&presets==4&&finishedBeforeStop==4&&rssSamples>0&&skipped==0&&late==0&&overruns==0&&preLate==0&&x.qaAH12MultiLockMisses==0&&int(timings.size())==expected;
     all&=strict;
-    auto row=juce::String(rate)+","+juce::String(frames)+",100,"+juce::String(wall,6)+","+juce::String(expected)+","+juce::String(int(timings.size()))+","+juce::String(skipped)+","+juce::String(late)+","+juce::String(overruns)+","+juce::String(sum/std::max<size_t>(1,timings.size()),6)+","+juce::String(pct(.95),6)+","+juce::String(pct(.99),6)+","+juce::String(peak,6)+","+juce::String(juce::int64(rssStart))+","+juce::String(juce::int64(rssPeak))+","+juce::String(juce::int64(rssEnd))+","+juce::String(edits)+","+juce::String(presets)+","+juce::String(int(finite))+","+juce::String(int(audible))+","+juce::String(int(strict))+","+juce::String(finishedBeforeStop)+","+juce::String(juce::int64(x.qaAH12MultiLockMisses))+","+juce::String(preLate)+","+juce::String(workerPeak,6)+","+juce::String(rssSamples);
+    auto row=juce::String(rate)+","+juce::String(frames)+",100,"+juce::String(wall,6)+","+juce::String(expected)+","+juce::String(int(timings.size()))+","+juce::String(skipped)+","+juce::String(late)+","+juce::String(overruns)+","+juce::String(sum/std::max<size_t>(1,timings.size()),6)+","+juce::String(pct(.95),6)+","+juce::String(pct(.99),6)+","+juce::String(peak,6)+","+juce::String(juce::int64(rssStart))+","+juce::String(juce::int64(rssPeak))+","+juce::String(juce::int64(rssEnd))+","+juce::String(edits)+","+juce::String(presets)+","+juce::String(int(finite))+","+juce::String(int(audible))+","+juce::String(int(strict))+","+juce::String(finishedBeforeStop)+","+juce::String(juce::int64(x.qaAH12MultiLockMisses))+","+juce::String(preLate)+","+juce::String(workerPeak,6)+","+juce::String(rssSamples)+","+juce::String(wakePeak,6)+","+juce::String(prepPeak,6)+","+juce::String(verifyPeak,6)+","+juce::String(verifyMisses);
     report+=row+"\n";if(!file.replaceWithText(report))return false;juce::Logger::writeToLog("AH12 REALTIME,"+row);
   }
   x.releaseResources();
