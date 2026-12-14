@@ -28,7 +28,7 @@ jobs:
         run: cmake -S . -B build ${{ matrix.args }}
       - name: Build processor QA
         run: cmake --build build --config Release --target CosmosPresetQA --parallel 3
-      - name: AH12 paced 60-minute matrix (strict zero-miss diagnostic)
+      - name: Instrumented paced 60-minute matrix (strict zero-miss diagnostic)
         shell: bash
         run: |
           if [[ "$RUNNER_OS" == "Windows" ]]; then
