@@ -20,9 +20,6 @@
 #endif
 #if defined(COSMOS_PRESET_QA) && JUCE_MAC
 #include <mach/mach.h>
-#include <mach/mach_time.h>
-#include <pthread.h>
-#include <pthread/qos.h>
 #elif defined(COSMOS_PRESET_QA) && JUCE_WINDOWS
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -182,8 +179,10 @@ public:
   juce::String sampleArtworkPath(int layer)const{std::lock_guard<std::mutex> lock(sampleMutex);if(layer<0||layer>=4||samplePaths[layer].isEmpty())return {};return samplePaths[layer];}
   cosmos::Engine engine;
   struct MultiVoice{
-    cosmos::Engine synth{false};cosmos::Patch patch;cosmos::FxAlignment align;std::array<std::unique_ptr<cosmos::FxSlotState>,8> effects;cosmos::ArpEngine arp;bool running=false,wasPlaying=false,preparedSynthUnused=false;int lastChannel=-1,lastPattern=-1;
-    explicit MultiVoice(const cosmos::Patch& q):patch(q){align.prepare(65536);}
+    cosmos::Engine synth{false};cosmos::Patch patch;int rackDelay=0;cosmos::FxAlignment align;std::array<std::unique_ptr<cosmos::FxSlotState>,8> effects;cosmos::ArpEngine arp;bool running=false,wasPlaying=false,preparedSynthUnused=false;int lastChannel=-1,lastPattern=-1;
+    explicit MultiVoice(const cosmos::Patch& q):patch(q),rackDelay(cosmos::rackLatency(q.fx[4])){align.prepare(65536);}
+    // Rack mutations and reads are serialized by multiMutex. Keep the derived latency exact.
+    void setRackSlot(int slot,const cosmos::FxParams& params){patch.fx[4].slots[slot]=params;rackDelay=cosmos::rackLatency(patch.fx[4]);}
     void prepare(double rate){synth.prepareDry(rate);for(auto& fx:effects)if(fx)fx->prepare(rate);align.reset();arp=cosmos::ArpEngine{};running=false;wasPlaying=false;lastChannel=-1;lastPattern=-1;preparedSynthUnused=true;}
   };
   static constexpr int multiOscFields=28;
@@ -277,15 +276,15 @@ public:
   void restoreMultiArp(int j,const juce::ValueTree& v){clearMultiArpEdits(multi[j]);auto a=v.getChildWithName("ARP_EDIT");if(!a.isValid())return;int n=int(a.getProperty("length",0));if(n>0)writeMultiArpLength(j,n);float groove=float(a.getProperty("groove",-1)),amount=float(a.getProperty("grooveAmount",-1));if(groove>=0)writeMultiGroove(j,false,groove);if(amount>=0)writeMultiGroove(j,true,amount);for(int i=0;i<a.getNumChildren();++i){auto step=a.getChild(i);if(!step.hasType("STEP"))continue;int index=int(step.getProperty("index",-1));for(int f=0;f<multiArpFields;++f)if(step.hasProperty(multiArpKeys[f]))writeMultiArpStep(j,index,f,float(step.getProperty(multiArpKeys[f])));}}
   bool writeMultiFile(const juce::File& f){juce::MemoryBlock data;getStateInformation(data);return f.replaceWithData(data.getData(),data.getSize());}
   bool readMultiFile(const juce::File& f){if(f.getSize()<=0||f.getSize()>32*1024*1024)return false;juce::MemoryBlock data;if(!f.loadFileAsData(data))return false;auto xml=getXmlFromBinary(data.getData(),int(data.getSize()));if(!xml)return false;auto t=juce::ValueTree::fromXml(*xml);if(!t.hasType(state.state.getType())||!t.getChildWithName("COSMOS_MULTI").isValid()||int(t.getProperty("schema",0))>36)return false;setStateInformation(data.getData(),int(data.getSize()));return true;}
-  void updateMultiLatencyLocked(){int n=0;for(int j=1;j<8;++j)if(multi[j].voice&&multi[j].enabled.load())n=std::max(n,cosmos::rackLatency(multi[j].voice->patch.fx[4]));multiExtraLatency.store(n,std::memory_order_relaxed);}
+  void updateMultiLatencyLocked(){int n=0;for(int j=1;j<8;++j)if(multi[j].voice&&multi[j].enabled.load())n=std::max(n,multi[j].voice->rackDelay);multiExtraLatency.store(n,std::memory_order_relaxed);}
   cosmos::FxParams readMultiFx(int part,int slot){std::lock_guard<std::mutex> lock(multiMutex);if(part<1||part>=8||slot<0||slot>=8||!multi[part].voice)return {};return multi[part].voice->patch.fx[4].slots[slot];}
   bool writeMultiFx(int part,int slot,cosmos::FxParams q){
     if(part<1||part>=8||slot<0||slot>=8||!multi[part].loaded.load())return false;
     q.type=std::clamp(q.type,0,cosmos::fxTypes-1);q.enabled=q.type>0&&q.enabled;auto safe=[](float v,float lo,float hi,float fallback){return std::isfinite(v)?std::clamp(v,lo,hi):fallback;};q.mix=safe(q.mix,0,1,1);q.a=safe(q.a,0,1,.5f);q.b=safe(q.b,0,1,.5f);q.input=safe(q.input,0,2,1);q.output=safe(q.output,0,2,1);q.quality=std::clamp(q.quality,0,4);q.fftQuality=std::clamp(q.fftQuality,0,3);
     std::unique_ptr<cosmos::FxSlotState> prepared;double rate=48000;MultiVoice* owner=nullptr;
-    {std::lock_guard<std::mutex> lock(multiMutex);owner=multi[part].voice.get();if(!owner)return false;if(!q.enabled||owner->effects[slot]){owner->patch.fx[4].slots[slot]=q;updateMultiLatencyLocked();return true;}rate=multiRate;}
+    {std::lock_guard<std::mutex> lock(multiMutex);owner=multi[part].voice.get();if(!owner)return false;if(!q.enabled||owner->effects[slot]){owner->setRackSlot(slot,q);updateMultiLatencyLocked();return true;}rate=multiRate;}
     prepared=std::make_unique<cosmos::FxSlotState>();prepared->prepare(rate);
-    {std::lock_guard<std::mutex> lock(multiMutex);auto* v=multi[part].voice.get();if(!v||v!=owner||rate!=multiRate)return false;if(!v->effects[slot])v->effects[slot]=std::move(prepared);v->patch.fx[4].slots[slot]=q;updateMultiLatencyLocked();}return true;
+    {std::lock_guard<std::mutex> lock(multiMutex);auto* v=multi[part].voice.get();if(!v||v!=owner||rate!=multiRate)return false;if(!v->effects[slot])v->effects[slot]=std::move(prepared);v->setRackSlot(slot,q);updateMultiLatencyLocked();}return true;
   }
   void resetMultiEffects(MultiVoice& v){for(auto& fx:v.effects)if(fx)fx->reset();}
   static void saveMultiFx(juce::ValueTree& part,const cosmos::FxRack& rack){for(int j=0;j<8;++j){const auto& f=rack.slots[j];juce::ValueTree v("FX");v.setProperty("slot",j,nullptr);v.setProperty("type",f.type,nullptr);v.setProperty("enabled",f.enabled,nullptr);v.setProperty("mix",f.mix,nullptr);v.setProperty("a",f.a,nullptr);v.setProperty("b",f.b,nullptr);v.setProperty("input",f.input,nullptr);v.setProperty("output",f.output,nullptr);v.setProperty("quality",f.quality,nullptr);v.setProperty("fft",f.fftQuality,nullptr);part.addChild(v,-1,nullptr);}}
@@ -371,7 +370,7 @@ public:
        if(m.isNoteOn()){if(config.enabled)v->arp.noteOn(ch,m.getNoteNumber(),m.getFloatVelocity());else v->synth.noteOn(ch,m.getNoteNumber(),m.getFloatVelocity());}else if(m.isNoteOff()){if(config.enabled)v->arp.noteOff(ch,m.getNoteNumber(),emit);else v->synth.noteOff(ch,m.getNoteNumber());}else if(m.isPitchWheel())v->synth.pitch(ch,m.getPitchWheelValue());else if(m.isAllSoundOff()){v->arp.clear(emit);v->synth.allOff(ch,true);}else if(m.isAllNotesOff()){v->arp.clear(emit);v->synth.allOff(ch,false);}else if(m.isController()){v->synth.controller(ch,m.getControllerNumber(),m.getControllerValue());if(m.getControllerNumber()==64){if(config.enabled)v->arp.sustain(ch,m.getControllerValue()>=64,emit);else v->synth.sustain(ch,m.getControllerValue()>=64);}}else if(m.isChannelPressure())v->synth.pressure(ch,m.getChannelPressureValue());else if(m.isAftertouch())v->synth.polyAftertouch(ch,m.getNoteNumber(),m.getAfterTouchValue());
       }render(n);
       auto g=gains(j);if(!multiAudible(j))g={0,0};auto& ramp=multiGainRamp[j];ramp[0].set(g[0],rampSamples);ramp[1].set(g[1],rampSamples);float peak=0;
-      int ownLatency=cosmos::rackLatency(q.fx[4]);for(auto& fx:q.fx[4].slots)fx.bpm=bpm;
+      const int ownLatency=v->rackDelay;for(auto& fx:q.fx[4].slots)fx.bpm=bpm;
       if(std::none_of(v->effects.begin(),v->effects.end(),[](const auto& fx){return bool(fx);})){
         for(int i=0;i<n;++i){float x=a[i],y=z[i];x=std::tanh(x);y=std::tanh(y);v->align.tick(x,y,totalLatency-ownLatency);x*=ramp[0].tick();y*=ramp[1].tick();a[i]=x;z[i]=y;peak=std::max(peak,std::max(std::abs(x),std::abs(y)));}
       }else{
@@ -1907,13 +1906,6 @@ bool cosmosTestAssets(juce::AudioProcessor& p,bool expected){auto& x=static_cast
 bool cosmosTestLayout(juce::AudioProcessor& p,const juce::File& dir){auto& processor=static_cast<Processor&>(p);bool multiOk=processor.qualifyMulti();bool performanceOk=processor.qualifyMultiPerformance();bool factoryOk=processor.qualifyMultiFactory();bool parallelOk=processor.qualifyMultiParallel();std::unique_ptr<juce::AudioProcessorEditor> editor(p.createEditor());auto& e=static_cast<Editor&>(*editor);bool ui=e.qualifyModulationUI(dir);juce::Logger::writeToLog(ui?"Modulation drop target and halo: passed":"Modulation drop target and halo: FAILED");return e.qualifyLayout(dir)&&ui&&multiOk&&performanceOk&&factoryOk&&parallelOk;}
 bool cosmosTestRealtimeEnduranceAH12(juce::AudioProcessor& p){
   using Clock=std::chrono::steady_clock;
-#if JUCE_MAC
-  // Use the native monotonic deadline timer, rather than a coalescible relative sleep.
-  mach_timebase_info_data_t timebase{};
-  if(mach_timebase_info(&timebase)!=KERN_SUCCESS||timebase.numer==0||timebase.denom==0)return false;
-  // Match a latency-sensitive audio-host thread, without requesting privileged scheduling.
-  if(pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE,0)!=0)return false;
-#endif
   auto& x=static_cast<Processor&>(p);
   auto layout=x.getBusesLayout();
   for(int j=0;j<8;++j)layout.outputBuses.set(j,juce::AudioChannelSet::stereo());
@@ -1949,9 +1941,6 @@ bool cosmosTestRealtimeEnduranceAH12(juce::AudioProcessor& p){
     std::mutex workerMutex;std::condition_variable workerWake;
     double workerPeak=0.;int rssSamples=0;
     std::thread worker([&]{
-#if JUCE_MAC
-      if(pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED,0)!=0)workerOK.store(false);
-#endif
       int done=0;auto nextRss=Clock::now();
       for(;;){
         {
@@ -1978,21 +1967,9 @@ bool cosmosTestRealtimeEnduranceAH12(juce::AudioProcessor& p){
     const auto start=Clock::now();
     auto at=[&](int slot){return start+std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(double(slot)*frames/rate));};
     for(int slot=0;slot<expected;){
-      // Absolute callback deadlines are unchanged on both platforms.
-      const auto target=at(slot);
-#if JUCE_MAC
-      const auto guard=std::chrono::microseconds(250);
-      const auto beforeWait=Clock::now();
-      if(beforeWait+guard<target){
-        const auto ns=std::chrono::duration_cast<std::chrono::nanoseconds>(target-guard-beforeWait).count();
-        const auto ticks=static_cast<uint64_t>(ns)*timebase.denom/timebase.numer;
-        const auto deadline=mach_absolute_time()+ticks;
-        if(mach_wait_until(deadline)!=KERN_SUCCESS)std::this_thread::sleep_until(target-guard);
-      }
-#else
-      const auto guard=std::chrono::milliseconds(2);
+      // Restore the original pacing after the native timer trial regressed callback delivery.
+      const auto target=at(slot);const auto guard=std::chrono::milliseconds(2);
       if(Clock::now()+guard<target)std::this_thread::sleep_until(target-guard);
-#endif
       while(Clock::now()<target){}
       auto now=Clock::now();wakePeak=std::max(wakePeak,std::chrono::duration<double,std::micro>(now-target).count());
       if(now>=at(slot+1)){
