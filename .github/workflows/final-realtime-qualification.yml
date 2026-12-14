@@ -28,6 +28,21 @@ jobs:
         run: cmake -S . -B build ${{ matrix.args }}
       - name: Build processor QA
         run: cmake --build build --config Release --target CosmosPresetQA --parallel 3
+      - name: Record qualification environment
+        shell: bash
+        run: |
+          {
+            echo "Commit: $(git rev-parse HEAD)"
+            echo "Runner: $RUNNER_OS / $RUNNER_ARCH"
+            echo "Image: ${ImageOS:-unknown} / ${ImageVersion:-unknown}"
+            uname -a
+            if [[ "$RUNNER_OS" == "macOS" ]]; then
+              sysctl hw.logicalcpu hw.physicalcpu hw.memsize || true
+            elif [[ "$RUNNER_OS" == "Windows" ]]; then
+              echo "Logical processors: ${NUMBER_OF_PROCESSORS:-unknown}"
+              echo "Processor: ${PROCESSOR_IDENTIFIER:-unknown}"
+            fi
+          } | tee cosmos-realtime-environment.txt
       - name: Instrumented paced 60-minute matrix (strict zero-miss diagnostic)
         shell: bash
         run: |
@@ -59,6 +74,7 @@ jobs:
                 if (!(k in expected) || seen[k]++ || NF != columns || $3 != 100) bad=1;
                 if ($2 <= 0 || $5 != int($1*100/$2) || $6+$7 != $5 || $8>$6 || $9>$6 || $24>$6) bad=1;
                 skipped+=$7; late+=$8; overruns+=$9; lockMisses+=$23;
+                rateSkipped[$1]+=$7; rateLate[$1]+=$8; rateOverruns[$1]+=$9; ratePassed[$1]+=($21==1);
                 if ($21 == 1) {
                   passed++;
                   if ($7 != 0 || $8 != 0 || $9 != 0 || $23 != 0 || $24 != 0 ||
@@ -70,6 +86,10 @@ jobs:
                 for (k in expected) if (!(k in seen)) bad=1;
                 printf "Strict qualification: %d/36 passed; %d/36 recorded\n", passed, NR-1;
                 printf "Skipped callbacks: %.0f; late callbacks: %.0f; DSP overruns: %.0f; lock misses: %.0f\n", skipped, late, overruns, lockMisses;
+                for (i=1; i<=6; i++) {
+                  rate=rates[i];
+                  printf "%s Hz: %d/6 strict pass; skipped %.0f; late %.0f; DSP overruns %.0f\n", rate, ratePassed[rate], rateSkipped[rate], rateLate[rate], rateOverruns[rate];
+                }
                 if (NR != 37 || bad || passed != 36) exit 1;
               }' cosmos-ah12-realtime.csv
           else
@@ -80,5 +100,7 @@ jobs:
         if: always()
         with:
           name: Final-realtime-${{ matrix.name }}
-          path: cosmos-ah12-realtime.csv
+          path: |
+            cosmos-ah12-realtime.csv
+            cosmos-realtime-environment.txt
           if-no-files-found: warn
