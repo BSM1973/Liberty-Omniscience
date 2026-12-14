@@ -42,6 +42,23 @@ jobs:
         run: |
           if [[ -f cosmos-ah12-realtime.csv ]]; then
             cat cosmos-ah12-realtime.csv
+            awk -F, '
+              BEGIN {
+                split("44100 48000 88200 96000 176400 192000", rates, " ");
+                split("32 64 128 256 512 1024", frames, " ");
+                for (i in rates) for (j in frames) expected[rates[i] SUBSEP frames[j]]=1;
+              }
+              NR == 1 { columns=NF; if ($1 != "rate" || $2 != "frames" || $30 != "verification_deadline_misses") bad=1; next }
+              {
+                k=$1 SUBSEP $2;
+                if (!(k in expected) || seen[k]++ || NF != columns || $3 != 100) bad=1;
+                if ($21 == 1) passed++;
+              }
+              END {
+                for (k in expected) if (!(k in seen)) bad=1;
+                printf "Strict qualification: %d/36 passed; %d/36 recorded\n", passed, NR-1;
+                if (NR != 37 || bad || passed != 36) exit 1;
+              }' cosmos-ah12-realtime.csv
           else
             echo 'Realtime qualification CSV missing'
             exit 1
