@@ -119,7 +119,7 @@ struct MultiParameterRamp {
     float advance(int samples)noexcept{int n=std::min(samples,remaining);if(n>0){current+=step*float(n);remaining-=n;if(!remaining)current=target;}return current;}
 };
 struct Voice {
-    bool active=false, held=false;
+    bool active=false, held=false, resetReady=false;
     int note=0, channel=0; float velocity=0;bool browserPreview=false;
     std::uint64_t age=0;
     std::array<double,layers> phase{};
@@ -129,7 +129,7 @@ struct Voice {
     std::array<LfoState,lfoCount> lfo{};std::array<ModEnvState,modEnvCount> modEnv{};
     std::array<float,matrixCount> routeSmooth{},routeView{};std::array<bool,matrixCount> routeInit{};std::array<float,lfoCount> lfoFeedback{},lfoPhaseView{};
     std::array<std::array<HybridVoice,oscillatorCount>,layers> hybrid{};
-    void reset() noexcept {active=held=false;browserPreview=false;note=channel=0;velocity=0;age=0;phase={};low={};lowR={};env={};filterEnv={};lfo={};modEnv={};routeSmooth={};routeView={};routeInit={};lfoFeedback={};lfoPhaseView={};hybrid={};for(auto& pair:filters)for(auto& f:pair)f.reset();for(auto& pair:filtersR)for(auto& f:pair)f.reset();}
+    void reset() noexcept {active=held=false;browserPreview=false;note=channel=0;velocity=0;age=0;phase={};low={};lowR={};env={};filterEnv={};lfo={};modEnv={};routeSmooth={};routeView={};routeInit={};lfoFeedback={};lfoPhaseView={};hybrid={};for(auto& pair:filters)for(auto& f:pair)f.reset();for(auto& pair:filtersR)for(auto& f:pair)f.reset();resetReady=true;}
     void stop() noexcept {held=false;for(auto& e:env)e.stop();for(auto& e:filterEnv)e.stop();for(auto& e:modEnv)e.stop();}
 };
 class Engine {
@@ -159,7 +159,10 @@ public:
       for(auto& a:v)if(!a.active){w=&a;break;}
       if(!w&&preview)return;
       if(!w)w=&*std::min_element(v.begin(),v.end(),[](const Voice& a,const Voice& b){if(a.held!=b.held)return !a.held;return a.age<b.age;});
-      if(!preview&&note>=0&&note<128)midiTables[1][ch][note]=0;w->reset();w->browserPreview=preview; w->active=w->held=true;w->note=note;w->channel=ch;w->velocity=std::clamp(velocity,0.f,1.f);w->age=++counter;
+      if(!preview&&note>=0&&note<128)midiTables[1][ch][note]=0;
+      // A prepared or immediately silenced voice already has a fully reset state.
+      // Naturally released and stolen voices still require the complete reset.
+      if(!w->resetReady)w->reset();w->resetReady=false;w->browserPreview=preview; w->active=w->held=true;w->note=note;w->channel=ch;w->velocity=std::clamp(velocity,0.f,1.f);w->age=++counter;
       for(auto& e:w->env)e.start();for(auto& e:w->filterEnv)e.start();for(auto& e:w->modEnv)e.start();
       for(int k=0;k<layers;++k)for(int o=0;o<oscillatorCount;++o)w->hybrid[k][o].seed(o,k,note,w->age);
     }
