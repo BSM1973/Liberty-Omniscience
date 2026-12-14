@@ -20,6 +20,9 @@
 #endif
 #if defined(COSMOS_PRESET_QA) && JUCE_MAC
 #include <mach/mach.h>
+#include <mach/mach_time.h>
+#include <pthread.h>
+#include <pthread/qos.h>
 #elif defined(COSMOS_PRESET_QA) && JUCE_WINDOWS
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -1904,6 +1907,13 @@ bool cosmosTestAssets(juce::AudioProcessor& p,bool expected){auto& x=static_cast
 bool cosmosTestLayout(juce::AudioProcessor& p,const juce::File& dir){auto& processor=static_cast<Processor&>(p);bool multiOk=processor.qualifyMulti();bool performanceOk=processor.qualifyMultiPerformance();bool factoryOk=processor.qualifyMultiFactory();bool parallelOk=processor.qualifyMultiParallel();std::unique_ptr<juce::AudioProcessorEditor> editor(p.createEditor());auto& e=static_cast<Editor&>(*editor);bool ui=e.qualifyModulationUI(dir);juce::Logger::writeToLog(ui?"Modulation drop target and halo: passed":"Modulation drop target and halo: FAILED");return e.qualifyLayout(dir)&&ui&&multiOk&&performanceOk&&factoryOk&&parallelOk;}
 bool cosmosTestRealtimeEnduranceAH12(juce::AudioProcessor& p){
   using Clock=std::chrono::steady_clock;
+#if JUCE_MAC
+  // Use the native monotonic deadline timer, rather than a coalescible relative sleep.
+  mach_timebase_info_data_t timebase{};
+  if(mach_timebase_info(&timebase)!=KERN_SUCCESS||timebase.numer==0||timebase.denom==0)return false;
+  // Match a latency-sensitive audio-host thread, without requesting privileged scheduling.
+  if(pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE,0)!=0)return false;
+#endif
   auto& x=static_cast<Processor&>(p);
   auto layout=x.getBusesLayout();
   for(int j=0;j<8;++j)layout.outputBuses.set(j,juce::AudioChannelSet::stereo());
@@ -1925,7 +1935,8 @@ bool cosmosTestRealtimeEnduranceAH12(juce::AudioProcessor& p){
     x.multiOn.store(true);
     juce::AudioBuffer<float> audio(16,frames);juce::MidiBuffer midi;midi.ensureSize(4096);
     const int expected=rate*100/frames;
-    std::vector<double> timings;timings.reserve(size_t(expected));
+    // Allocate and touch measurement storage before starting the deadline clock.
+    std::vector<double> timings(static_cast<size_t>(expected),0.);size_t rendered=0;
     std::array<double,8> energy{};
     const auto rssStart=x.multiResidentBytes();auto rssPeak=rssStart;
     int skipped=0,late=0,overruns=0,preLate=0,edits=0,presets=0,lastNote=-1,lastEdit=-1,lastPreset=0,lastCompleted=0;
@@ -1938,6 +1949,9 @@ bool cosmosTestRealtimeEnduranceAH12(juce::AudioProcessor& p){
     std::mutex workerMutex;std::condition_variable workerWake;
     double workerPeak=0.;int rssSamples=0;
     std::thread worker([&]{
+#if JUCE_MAC
+      if(pthread_set_qos_class_self_np(QOS_CLASS_USER_INITIATED,0)!=0)workerOK.store(false);
+#endif
       int done=0;auto nextRss=Clock::now();
       for(;;){
         {
@@ -1964,9 +1978,21 @@ bool cosmosTestRealtimeEnduranceAH12(juce::AudioProcessor& p){
     const auto start=Clock::now();
     auto at=[&](int slot){return start+std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(double(slot)*frames/rate));};
     for(int slot=0;slot<expected;){
-      // AH12.2 hybrid wait: coarse sleep followed by a bounded final spin.
-      const auto target=at(slot);const auto guard=std::chrono::milliseconds(2);
+      // Absolute callback deadlines are unchanged on both platforms.
+      const auto target=at(slot);
+#if JUCE_MAC
+      const auto guard=std::chrono::microseconds(250);
+      const auto beforeWait=Clock::now();
+      if(beforeWait+guard<target){
+        const auto ns=std::chrono::duration_cast<std::chrono::nanoseconds>(target-guard-beforeWait).count();
+        const auto ticks=static_cast<uint64_t>(ns)*timebase.denom/timebase.numer;
+        const auto deadline=mach_absolute_time()+ticks;
+        if(mach_wait_until(deadline)!=KERN_SUCCESS)std::this_thread::sleep_until(target-guard);
+      }
+#else
+      const auto guard=std::chrono::milliseconds(2);
       if(Clock::now()+guard<target)std::this_thread::sleep_until(target-guard);
+#endif
       while(Clock::now()<target){}
       auto now=Clock::now();wakePeak=std::max(wakePeak,std::chrono::duration<double,std::micro>(now-target).count());
       if(now>=at(slot+1)){
@@ -1983,7 +2009,7 @@ bool cosmosTestRealtimeEnduranceAH12(juce::AudioProcessor& p){
       const auto begin=Clock::now();prepPeak=std::max(prepPeak,std::chrono::duration<double,std::micro>(begin-now).count());preLate+=begin>at(slot+1);x.processBlock(audio,midi);const auto finish=Clock::now();
       const double budget=100.*std::chrono::duration<double>(finish-begin).count()*rate/frames;
       if(!std::isfinite(budget)||budget<0)finite=false;
-      timings.push_back(budget);sum+=budget;peak=std::max(peak,budget);overruns+=budget>100.;late+=finish>at(slot+1);
+      timings[rendered++]=budget;sum+=budget;peak=std::max(peak,budget);overruns+=budget>100.;late+=finish>at(slot+1);
       for(int ch=0;ch<16;++ch)for(int i=0;i<frames;++i){const float f=audio.getSample(ch,i);finite&=std::isfinite(f);energy[ch/2]+=double(f)*f;}
       const auto verified=Clock::now();verifyPeak=std::max(verifyPeak,std::chrono::duration<double,std::micro>(verified-finish).count());verifyMisses+=finish<=at(slot+1)&&verified>at(slot+1);
       ++slot;
@@ -1993,7 +2019,7 @@ bool cosmosTestRealtimeEnduranceAH12(juce::AudioProcessor& p){
     const int finishedBeforeStop=completed.load();
     stopWorker.store(true);workerWake.notify_one();worker.join();setup=setup&&workerOK.load();
     const auto rssEnd=x.multiResidentBytes();rssPeak=std::max(rssPeak,rssEnd);
-    std::sort(timings.begin(),timings.end());
+    timings.resize(rendered);std::sort(timings.begin(),timings.end());
     auto pct=[&](double q){return timings.empty()?0.:timings[size_t(q*(timings.size()-1))];};
     const bool audible=std::all_of(energy.begin(),energy.end(),[](double e){return std::isfinite(e)&&e>1.e-8;});
     const bool strict=setup&&finite&&audible&&rssStart>0&&rssEnd>0&&edits>0&&presets==4&&finishedBeforeStop==4&&rssSamples>0&&skipped==0&&late==0&&overruns==0&&preLate==0&&x.qaAH12MultiLockMisses==0&&int(timings.size())==expected;
