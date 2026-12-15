@@ -128,6 +128,7 @@ bool qualifyImports(){
     std::cout<<"Personal WAV/AIFF/table import and repeated restore: "<<(ok?"passed":"FAILED")<<'\n';
     return ok;
 }
+bool cosmosTestMultiContinuity(juce::AudioProcessor&);
 bool cosmosTestRealtimeEnduranceAH12(juce::AudioProcessor&);
 #if JUCE_MAC
 bool cosmosTestRealtimeMac(juce::AudioProcessor&);
@@ -141,6 +142,12 @@ int main(int argc,char** argv){
 #else
         return cosmosTestRealtimeEnduranceAH12(*p)?0:1;
 #endif
+    }
+    {
+        auto p=std::unique_ptr<juce::AudioProcessor>(createPluginFilter());
+        const bool ok=cosmosTestMultiContinuity(*p);
+        std::cout<<"MULTI held notes, note-off and concurrent preset changes: "<<(ok?"passed":"FAILED")<<std::endl;
+        if(!ok)return 1;
     }
     auto a=std::unique_ptr<juce::AudioProcessor>(createPluginFilter()),b=std::unique_ptr<juce::AudioProcessor>(createPluginFilter());
     auto master=[](juce::AudioProcessor& p)->juce::AudioProcessorParameter*{

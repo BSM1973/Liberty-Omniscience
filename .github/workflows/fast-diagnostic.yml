@@ -44,6 +44,8 @@ jobs:
           ASAN_OPTIONS=halt_on_error=1:abort_on_error=1 ./build/CosmosReclaimGateASan | tee build/cosmos-reclaim-asan.txt
           clang++ -std=c++20 -O1 -g -fsanitize=address -fno-omit-frame-pointer -pthread -ISource tests/CosmosAuditEpochQA.cpp -o build/CosmosAuditEpochASan
           ASAN_OPTIONS=halt_on_error=1:abort_on_error=1 ./build/CosmosAuditEpochASan | tee build/cosmos-epoch-asan.txt
+          clang++ -std=c++20 -O1 -g -fsanitize=address -fno-omit-frame-pointer -pthread -ISource tests/MultiRenderExchangeQA.cpp -o build/MultiRenderExchangeASan
+          ASAN_OPTIONS=halt_on_error=1:abort_on_error=1 ./build/MultiRenderExchangeASan | tee build/multi-exchange-asan.txt
       - uses: actions/upload-artifact@v4
         if: runner.os == 'macOS'
         with:
@@ -51,6 +53,7 @@ jobs:
           path: |
             build/cosmos-reclaim-asan.txt
             build/cosmos-epoch-asan.txt
+            build/multi-exchange-asan.txt
           if-no-files-found: error
       - name: Export granular A/B timing reports
         shell: bash

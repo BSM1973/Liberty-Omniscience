@@ -34,7 +34,7 @@ class StudioLook final:public Theme{
 public:
  void drawRotarySlider(juce::Graphics& g,int x,int y,int w,int h,float pos,float start,float end,juce::Slider& s)override{
   auto b=juce::Rectangle<float>(float(x),float(y),float(w),float(h));auto c=b.getCentre();float radius=std::max(3.f,std::min(b.getWidth(),b.getHeight())*.34f);
-  const int model=int(s.getProperties().getWithDefault("signatureFX",0));const int finish=int(s.getProperties().getWithDefault("signatureFinish",0));auto colour=juce::Colour(unsigned(int64_t(s.getProperties().getWithDefault("signatureTrim",juce::var(juce::int64(0xff4fcce8u))))));
+  const int model=int(s.getProperties().getWithDefault("signatureFX",0));const int finish=int(s.getProperties().getWithDefault("signatureFinish",0));auto colour=juce::Colour(unsigned(juce::int64(s.getProperties().getWithDefault("signatureTrim",juce::var(juce::int64(0xff4fcce8u))))));
   const int ticks=model>0?(finish==1?12:finish==2?20:16):16;
   for(int j=0;j<=ticks;++j){float a=start+(end-start)*j/float(ticks);float rr=radius+5.f;g.setColour(juce::Colour(0xff9ca5b3).withAlpha(j%4==0?.8f:.43f));g.drawLine(c.x+std::sin(a)*rr,c.y-std::cos(a)*rr,c.x+std::sin(a)*(rr+2.5f),c.y-std::cos(a)*(rr+2.5f),1.f);}
   auto rim=juce::Rectangle<float>(radius*2,radius*2).withCentre(c);
