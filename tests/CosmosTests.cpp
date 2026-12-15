@@ -527,7 +527,75 @@ float referenceBlockEQA(GrainVoice& v,const GrainParams& p,const Sample* s,doubl
     float normal=float(plan?plan->normal:std::max(1.,overlap*.55));const float left=out/normal;if(right)*right=stereo?outR/normal:left;return left;
 }
 }
+static void checkAnalogBlocks(){
+  using namespace cosmos;
+  Engine reference(false),fast(false);
+  SampleData sample;
+  for(int i=0;i<8192;++i){
+    sample.mono.push_back(float(std::sin(i*.07)));
+    sample.right.push_back(float(std::cos(i*.11)));
+  }
+  for(int rate:{44100,48000,176400,192000})for(bool prepared:{false,true}){
+    reference.prepareDry(rate);fast.prepareDry(rate);
+    Patch p;
+    p.experimentalEnv=p.experimentalAnalog=prepared;
+    p.experimentalGrouped=p.experimentalTiled=true;
+    for(int k=0;k<layers;++k){
+      auto& l=p.layer[k];l.wave=k;l.tune=k*3.1f;l.pan=-.6f+.4f*k;
+      l.gain=.15f+.05f*k;l.cutoff=1600.f+900.f*k;l.filterTrim=.8f+.1f*k;
+      l.attack=.0005f;l.release=.0004f*(k+1);l.sample=&sample;
+      l.osc[0].level=k==0?1.f:.4f;l.osc[0].tune=k==2?.31f:0.f;
+      l.osc[0].ratio=1.3f+k;l.osc[0].detune=13.f;
+    }
+    auto compare=[&](int n){
+      std::array<float,1025> l{},r{},fl{},fr{};
+      l[0]=fl[0]=.125f;r[0]=fr[0]=-.25f;
+      p.experimentalMatrixFast=false;reference.renderSynth(l.data(),r.data(),n,p);
+      p.experimentalMatrixFast=true;fast.renderSynth(fl.data(),fr.data(),n,p);
+      check(l==fl&&r==fr,"analog block stereo mismatch");
+      check(reference.lfoPhases()==fast.lfoPhases()&&reference.matrixValues()==fast.matrixValues(),
+            "analog block stale modulation");
+      check(reference.referencesSample(&sample)==fast.referencesSample(&sample),"analog sample history");
+      for(int j=0;j<voices;++j)check(reference.voiceActive(j)==fast.voiceActive(j),"analog release length");
+    };
+    for(auto* e:{&reference,&fast}){e->noteOn(0,59,.73f);e->noteOn(2,81,.56f);}
+    for(int n:{1,31,32,63,64,127,256,1025})compare(n);
+    auto& a=p.layer[0].osc[0];
+    a.level=.4f;p.layer[1].enabled=false;
+    reference.pitch(0,9876);fast.pitch(0,9876);compare(127);
+    a.sync=true;a.ring=true;compare(1025);
+    a.sync=a.ring=false;p.layer[1].enabled=true;compare(33);
+    for(auto mode:{OscMode::fm,OscMode::sample,OscMode::wavetable,OscMode::analog}){
+      a.mode=mode;a.depth=.7f;compare(19);compare(1025);
+    }
+    compare(255); // independent filter histories after the stereo source
+    p.layer[1].osc[2].level=.2f;compare(65);p.layer[1].osc[2].level=0;
+    p.layer[2].filterDepth=2.f;compare(129);p.layer[2].filterDepth=0;
+    p.lfo[0].destination=5;p.lfo[0].depth=.3f;compare(17);p.lfo[0].depth=0;
+    p.modEnv[0].destination=4;p.modEnv[0].depth=.4f;compare(64);p.modEnv[0].depth=0;
+    p.matrix[0]={true,21,13,0,0,.7f};compare(32);p.matrix[0].enabled=false;compare(37);
+    p.lfo[0].depth=.2f;compare(48);p.lfo[0].depth=0;
+    p.nexus.enabled=true;p.nexus.smooth=0;compare(32);p.nexus.enabled=false;compare(1);
+    for(auto* e:{&reference,&fast})e->noteOff(0,59);
+    compare(13);compare(511);
+    for(auto* e:{&reference,&fast})e->noteOff(2,81);
+    compare(1025);check(!fast.voiceActive(0)&&!fast.voiceActive(1),"analog voices still active");
+
+    // Same note ages, but only one engine used the secondary oscillators before all-sound-off.
+    for(auto* e:{&reference,&fast}){e->reset();e->noteOn(0,60,.8f);}
+    auto& aux=p.layer[1].osc[2];aux.mode=OscMode::sample;aux.level=.6f;
+    std::array<float,128> l{},r{};
+    fast.renderSynth(l.data(),r.data(),128,p);
+    check(fast.referencesSample(&sample),"sample prior to retrigger");
+    aux.mode=OscMode::granular;fast.renderSynth(l.data(),r.data(),128,p);
+    for(auto* e:{&reference,&fast}){e->allOff(0,true);e->noteOn(0,67,.7f);}
+    check(!fast.referencesSample(&sample),"retired sample survived retrigger");
+    aux.level=0;compare(257);aux.level=.6f;compare(1025);
+    aux.mode=OscMode::wavetable;compare(1025);compare(37);
+  }
+}
 int main(){
+ checkAnalogBlocks();
  {
    using Clock=std::chrono::steady_clock;
    auto analog=[](int,double phase,double){return float(std::sin(2*cosmos::hpi*phase));};

@@ -129,9 +129,19 @@ bool qualifyImports(){
     return ok;
 }
 bool cosmosTestRealtimeEnduranceAH12(juce::AudioProcessor&);
+#if JUCE_MAC
+bool cosmosTestRealtimeMac(juce::AudioProcessor&);
+#endif
 int main(int argc,char** argv){
     juce::ScopedJuceInitialiser_GUI gui;
-    if(argc==2&&std::string(argv[1])=="--ah12-realtime"){auto p=std::unique_ptr<juce::AudioProcessor>(createPluginFilter());return cosmosTestRealtimeEnduranceAH12(*p)?0:1;}
+    if(argc==2&&std::string(argv[1])=="--ah12-realtime"){
+        auto p=std::unique_ptr<juce::AudioProcessor>(createPluginFilter());
+#if JUCE_MAC
+        return cosmosTestRealtimeMac(*p)?0:1;
+#else
+        return cosmosTestRealtimeEnduranceAH12(*p)?0:1;
+#endif
+    }
     auto a=std::unique_ptr<juce::AudioProcessor>(createPluginFilter()),b=std::unique_ptr<juce::AudioProcessor>(createPluginFilter());
     auto master=[](juce::AudioProcessor& p)->juce::AudioProcessorParameter*{
         for(auto* x:p.getParameters())if(auto* id=dynamic_cast<juce::AudioProcessorParameterWithID*>(x))if(id->paramID=="master")return x;

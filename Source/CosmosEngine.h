@@ -129,7 +129,17 @@ struct Voice {
     std::array<LfoState,lfoCount> lfo{};std::array<ModEnvState,modEnvCount> modEnv{};
     std::array<float,matrixCount> routeSmooth{},routeView{};std::array<bool,matrixCount> routeInit{};std::array<float,lfoCount> lfoFeedback{},lfoPhaseView{};
     std::array<std::array<HybridVoice,oscillatorCount>,layers> hybrid{};
-    void reset() noexcept {active=held=false;browserPreview=false;note=channel=0;velocity=0;age=0;phase={};low={};lowR={};env={};filterEnv={};lfo={};modEnv={};routeSmooth={};routeView={};routeInit={};lfoFeedback={};lfoPhaseView={};hybrid={};for(auto& pair:filters)for(auto& f:pair)f.reset();for(auto& pair:filtersR)for(auto& f:pair)f.reset();resetReady=true;}
+    void reset() noexcept {
+        active=held=false;browserPreview=false;note=channel=0;velocity=0;age=0;
+        phase={};low={};lowR={};env={};filterEnv={};lfo={};modEnv={};
+        routeSmooth={};routeView={};routeInit={};lfoFeedback={};lfoPhaseView={};
+        // Every rendered oscillator records its mode, including tiled reads and fades.
+        // Untouched oscillators only have seed data, overwritten by the next noteOn.
+        for(auto& row:hybrid)for(auto& osc:row)if(osc.modeSeen)osc=HybridVoice{};
+        for(auto& pair:filters)for(auto& f:pair)f.reset();
+        for(auto& pair:filtersR)for(auto& f:pair)f.reset();
+        resetReady=true;
+    }
     void stop() noexcept {held=false;for(auto& e:env)e.stop();for(auto& e:filterEnv)e.stop();for(auto& e:modEnv)e.stop();}
 };
 class Engine {
@@ -254,6 +264,67 @@ public:
         float g=p.enabled?p.gain:0.f;gl[k]=g*float(std::cos(angle));gr[k]=g*float(std::sin(angle));
       }
       const auto nxTarget=nexusTarget(patch.nexus,patch.macros,nexusCC);const float nxStep=patch.nexus.smooth<=0?1.f:float(1-std::exp(-1000./(sr*patch.nexus.smooth)));const bool nxActive=patch.nexus.enabled||nexusMotion.mix>1e-7f||needed[163]||needed[164];
+      // With no routing, one stable analog oscillator and the one-pole filter,
+      // the matrix and hybrid dispatch are constant for this whole render range.
+      bool simpleAnalog=patch.experimentalMatrixFast&&!buses&&!nxActive&&
+                        routeCount==0&&activeCount==0&&envCount==0;
+      for(int k=0;k<layers&&simpleAnalog;++k){
+        const auto& p=patch.layer[k];const auto& o=p.osc[0];
+        simpleAnalog=!modulated[k]&&p.filter1.model==0&&p.filter2.model==1&&
+                     o.mode==OscMode::analog&&o.unison==1&&o.level>0&&
+                     o.drift==0&&o.drive==0&&!o.sync&&!o.ring&&
+                     std::none_of(p.osc.begin()+1,p.osc.end(),[](const auto& other){return other.level>0;});
+      }
+      auto renderSimpleAnalog=[&](Voice& a,const std::array<double,layers>& dt) noexcept {
+        struct Lane {
+          double phase,base,sync,mod,modStep;
+          float last=0;
+          bool direct=false,rendered=false;
+        };
+        std::array<Lane,layers> lane{};
+        a.lfoFeedback={};
+        const float gain=a.velocity*.12f*patch.master;
+        for(int i=0;i<n;++i){
+          float l=0,r=0;bool alive=false;
+          for(int k=0;k<layers;++k){
+            const auto& p=patch.layer[k];auto& e=a.env[k];auto& z=lane[k];
+            a.filterEnv[k].tickPrepared(filterEnvelopes[k]);
+            const float env=patch.experimentalEnv?e.tickPrepared(envelopes[k]):e.tick(p,sr);
+            if(e.stage==Env::off)continue;
+            alive=true;
+            if(!z.rendered){
+              const auto& o=prepared[k][0];auto& h=a.hybrid[k][0];
+              z.direct=legacy(o);
+              z.phase=z.direct?a.phase[k]:h.phase[0];
+              z.base=z.direct?dt[k]:cachedBase(h,o,dt[k]);
+              z.sync=h.syncPhase;z.mod=h.mod[0];z.modStep=std::min(.45,z.base*double(o.ratio));
+              z.rendered=true;
+            }
+            float x=analog(p.wave,z.phase,z.base);
+            // Legacy unity gain deliberately leaves the sync and modulator clocks alone.
+            if(z.direct){
+              z.phase+=dt[k];if(z.phase>=1.)z.phase-=1.;
+            }else{
+              z.sync+=dt[k];if(z.sync>=1.)z.sync-=1.;
+              z.phase=wrap(z.phase+z.base);z.mod=wrap(z.mod+z.modStep);
+              x=(0.f+x)*p.osc[0].level;
+            }
+            z.last=x;
+            a.low[k]+=alpha[k]*(x-a.low[k]);a.lowR[k]+=alpha[k]*(x-a.lowR[k]);
+            const float sl=a.low[k]*p.filterTrim*env*gl[k],srOut=a.lowR[k]*p.filterTrim*env*gr[k];
+            l+=sl;r+=srOut;
+          }
+          if(!alive){a.active=false;break;}
+          left[i]+=l*gain;right[i]+=r*gain;
+        }
+        // A subsequent mode change needs the final audible sample and the exact clocks.
+        // An envelope may have ended before this range produced a single sample.
+        for(int k=0;k<layers;++k)if(lane[k].rendered){
+          auto& h=a.hybrid[k][0];const auto& z=lane[k];
+          a.phase[k]=h.phase[0]=z.phase;h.syncPhase=z.sync;h.mod[0]=z.mod;
+          h.observeMode(prepared[k][0],sources[k][0],z.last,z.last);
+        }
+      };
       // Shared values have no voice-dependent state. Keep the original path for A/B and oversized host blocks.
       constexpr int sharedCapacity=1024;const bool shared=patch.experimentalNexusShared&&n<=sharedCapacity;
       std::array<std::array<float,4>,sharedCapacity> sharedGains;std::array<std::array<float,2>,sharedCapacity> sharedXY;
@@ -265,8 +336,13 @@ public:
         auto nx=nexusMotion;
         std::array<float,matrixCount> staticValues;std::array<bool,matrixCount> staticRoute{};if(shared)for(int j=0;j<routeCount;++j){int ri=routes[j];const auto& m=patch.matrix[ri];if(m.source<21||m.source>162||smoothStep[ri]>0)continue;float raw=0;if(m.source==21)raw=a.velocity;else if(m.source==22)raw=std::clamp(a.note/127.f,0.f,1.f);else if(m.source==23)raw=midiTables[0][a.channel][1];else if(m.source==24)raw=channelPressure[a.channel];else if(m.source==25)raw=midiTables[1][a.channel][std::clamp(a.note,0,127)];else if(m.source==26)raw=std::clamp(.5f+bend[a.channel]*.25f,0.f,1.f);else if(m.source<=154)raw=midiTables[0][a.channel][m.source-27];else raw=patch.macros[m.source-155];staticRoute[ri]=true;staticValues[ri]=matrixValue(raw,m);a.routeInit[ri]=false;}
         a.lfoPhaseView.fill(-1);for(int ri=0;ri<matrixCount;++ri)if(!validRoute(patch.matrix[ri])){a.routeView[ri]=0;a.routeInit[ri]=false;}
-        std::array<double,layers> dt{};auto voiceFilters=filters;auto voiceAlpha=alpha;std::array<float,layers> lastRatio{},lastRatioB{},lastResA{},lastResB{};lastResA.fill(-1);lastResB.fill(-1);
+        std::array<double,layers> dt{};
         for(int k=0;k<layers;++k)dt[k]=std::clamp(440.*std::exp2((a.note-69+patch.layer[k].tune+bend[a.channel])/12.)/sr,0.,.45);
+        if(simpleAnalog&&std::all_of(a.hybrid.begin(),a.hybrid.end(),[](const auto& row){return row[0].modeStable(OscMode::analog);})){
+          renderSimpleAnalog(a,dt);
+          continue;
+        }
+        auto voiceFilters=filters;auto voiceAlpha=alpha;std::array<float,layers> lastRatio{},lastRatioB{},lastResA{},lastResB{};lastResA.fill(-1);lastResB.fill(-1);
         constexpr int tileSize=32;
         std::array<std::array<std::array<float,tileSize>,oscillatorCount>,layers> tile{};
         for(int offset=0;offset<n&&a.active;offset+=tileSize){

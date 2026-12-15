@@ -74,6 +74,15 @@ jobs:
                 if (!(k in expected) || seen[k]++ || NF != columns || $3 != 100) bad=1;
                 if ($2 <= 0 || $5 != int($1*100/$2) || $6+$7 != $5 || $8>$6 || $9>$6 || $24>$6) bad=1;
                 skipped+=$7; late+=$8; overruns+=$9; lockMisses+=$23;
+                if ($27 > maxWake) maxWake=$27;
+                if ($9 == 0 && ($7 > 0 || $8 > 0)) {
+                  missedWithoutOverrun++;
+                  skippedWithoutOverrun+=$7;
+                  lateWithoutOverrun+=$8;
+                }
+                if ($19 == 1 && $20 == 1) audioOK++;
+                if ($1 >= 176400 && $2 <= 64)
+                  printf "%s Hz / %s frames: mean %.2f%%, p99 %.2f%%, peak wake delay %.1f us\n", $1, $2, $10, $12, $27;
                 rateSkipped[$1]+=$7; rateLate[$1]+=$8; rateOverruns[$1]+=$9; ratePassed[$1]+=($21==1);
                 if ($21 == 1) {
                   passed++;
@@ -86,6 +95,8 @@ jobs:
                 for (k in expected) if (!(k in seen)) bad=1;
                 printf "Strict qualification: %d/36 passed; %d/36 recorded\n", passed, NR-1;
                 printf "Skipped callbacks: %.0f; late callbacks: %.0f; DSP overruns: %.0f; lock misses: %.0f\n", skipped, late, overruns, lockMisses;
+                printf "Finite audio on all buses with nonzero energy: %d/36. Maximum wake delay: %.1f us\n", audioOK, maxWake;
+                printf "Cases with misses but no DSP overrun: %d/36 (%.0f skipped, %.0f late)\n", missedWithoutOverrun, skippedWithoutOverrun, lateWithoutOverrun;
                 for (i=1; i<=6; i++) {
                   rate=rates[i];
                   printf "%s Hz: %d/6 strict pass; skipped %.0f; late %.0f; DSP overruns %.0f\n", rate, ratePassed[rate], rateSkipped[rate], rateLate[rate], rateOverruns[rate];
