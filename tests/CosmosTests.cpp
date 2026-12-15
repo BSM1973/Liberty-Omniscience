@@ -1,4 +1,5 @@
 #include "CosmosEngine.h"
+#include "CosmosRealtimeClock.h"
 #include "CosmosArp.h"
 #include "CosmosMotion.h"
 #include "CosmosTrajectory.h"
@@ -527,6 +528,24 @@ float referenceBlockEQA(GrainVoice& v,const GrainParams& p,const Sample* s,doubl
     float normal=float(plan?plan->normal:std::max(1.,overlap*.55));const float left=out/normal;if(right)*right=stereo?outR/normal:left;return left;
 }
 }
+static void checkRealtimeClock(){
+  using Pacer=cosmos::qa::RealtimeClock;
+  using Clock=Pacer::Clock;
+  for(int rate:{44100,48000,88200,96000,176400,192000})for(int frames:{32,64,128,256,512,1024}){
+    const Pacer timer{rate,frames,Clock::time_point{}};
+    const int expected=rate*100/frames;
+    for(int slot=0;slot<expected;++slot){
+      auto offset=std::chrono::duration<double>(double(slot)*frames/rate);
+      check(timer.at(slot)==timer.start+std::chrono::duration_cast<Clock::duration>(offset),
+            "AH12 absolute deadline drift");
+      auto wake=timer.at(slot+1)+std::chrono::microseconds((slot%511)*71);
+      auto elapsed=std::chrono::duration<double>(wake-timer.start).count();
+      const int next=std::min(expected,std::max(slot+1,int(elapsed*rate/frames)));
+      check(timer.nextSlot(slot,expected,wake)==next,"AH12 lost skipped slot");
+    }
+    check(timer.nextSlot(0,expected,timer.at(expected+1))==expected,"AH12 end cap");
+  }
+}
 static void checkAnalogBlocks(){
   using namespace cosmos;
   Engine reference(false),fast(false);
@@ -595,6 +614,7 @@ static void checkAnalogBlocks(){
   }
 }
 int main(){
+ checkRealtimeClock();
  checkAnalogBlocks();
  {
    using Clock=std::chrono::steady_clock;

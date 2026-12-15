@@ -17,6 +17,7 @@
 #include <functional>
 #include <chrono>
 #include "SampleAuditEpoch.h"
+#include "CosmosRealtimeClock.h"
 #endif
 #if defined(COSMOS_PRESET_QA) && JUCE_MAC
 #include <mach/mach.h>
@@ -1905,7 +1906,29 @@ bool cosmosTestImport(juce::AudioProcessor& p,const juce::File& f,bool table){au
 bool cosmosTestAssets(juce::AudioProcessor& p,bool expected){auto& x=static_cast<Processor&>(p);return (x.samples[0].load()!=nullptr)==expected&&(x.tables[0].load()!=nullptr)==expected;}
 bool cosmosTestLayout(juce::AudioProcessor& p,const juce::File& dir){auto& processor=static_cast<Processor&>(p);bool multiOk=processor.qualifyMulti();bool performanceOk=processor.qualifyMultiPerformance();bool factoryOk=processor.qualifyMultiFactory();bool parallelOk=processor.qualifyMultiParallel();std::unique_ptr<juce::AudioProcessorEditor> editor(p.createEditor());auto& e=static_cast<Editor&>(*editor);bool ui=e.qualifyModulationUI(dir);juce::Logger::writeToLog(ui?"Modulation drop target and halo: passed":"Modulation drop target and halo: FAILED");return e.qualifyLayout(dir)&&ui&&multiOk&&performanceOk&&factoryOk&&parallelOk;}
 bool cosmosTestRealtimeEnduranceAH12(juce::AudioProcessor& p){
-  using Clock=std::chrono::steady_clock;
+  using Pacer=cosmos::qa::RealtimeClock;
+  using Clock=Pacer::Clock;
+  // The macOS runner lost entire periods when sleeping for larger buffers.
+  // Restrict active waiting to this standalone test. Windows keeps its usual guard.
+#if JUCE_MAC
+  constexpr auto mode=Pacer::Mode::poll;
+#else
+  constexpr auto mode=Pacer::Mode::guardedSleep;
+#endif
+  juce::String control="rate,frames,wait_mode,seconds,expected,delivered,skipped,peak_wake_us,used_in_matrix\n";
+  for(int rate:{48000,192000})for(int frames:{32,128,256,1024}){
+    for(auto candidate:{Pacer::Mode::guardedSleep,Pacer::Mode::poll}){
+      const auto data=Pacer::probe(rate,frames,candidate,2);
+      auto line=juce::String(rate)+","+juce::String(frames)+","+
+          (candidate==Pacer::Mode::poll?"poll":"sleep")+",2,"+juce::String(data.expected)+","+
+          juce::String(data.delivered)+","+juce::String(data.skipped)+","+juce::String(data.peakUs,3)+","+
+          juce::String(int(candidate==mode));
+      control+=line+"\n";
+      juce::Logger::writeToLog("AH12 CLOCK,"+line);
+    }
+  }
+  if(!juce::File::getCurrentWorkingDirectory().getChildFile("cosmos-ah12-clock.csv").replaceWithText(control))
+    juce::Logger::writeToLog("Cannot save the clock control CSV");
   auto& x=static_cast<Processor&>(p);
   auto layout=x.getBusesLayout();
   for(int j=0;j<8;++j)layout.outputBuses.set(j,juce::AudioChannelSet::stereo());
@@ -1964,16 +1987,15 @@ bool cosmosTestRealtimeEnduranceAH12(juce::AudioProcessor& p){
         }
       }
     });
-    const auto start=Clock::now();
-    auto at=[&](int slot){return start+std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(double(slot)*frames/rate));};
+    const Pacer timer{rate,frames};
+    const auto start=timer.start;
+    auto at=[&](int slot){return timer.at(slot);};
     for(int slot=0;slot<expected;){
-      // Restore the original pacing after the native timer trial regressed callback delivery.
-      const auto target=at(slot);const auto guard=std::chrono::milliseconds(2);
-      if(Clock::now()+guard<target)std::this_thread::sleep_until(target-guard);
-      while(Clock::now()<target){}
-      auto now=Clock::now();wakePeak=std::max(wakePeak,std::chrono::duration<double,std::micro>(now-target).count());
+      const auto target=at(slot);
+      const auto now=Pacer::wait(target,mode);
+      wakePeak=std::max(wakePeak,std::chrono::duration<double,std::micro>(now-target).count());
       if(now>=at(slot+1)){
-        const int next=std::min(expected,std::max(slot+1,int(std::chrono::duration<double>(now-start).count()*rate/frames)));
+        const int next=timer.nextSlot(slot,expected,now);
         skipped+=next-slot;slot=next;continue;
       }
       const auto offset=std::int64_t(slot)*frames;

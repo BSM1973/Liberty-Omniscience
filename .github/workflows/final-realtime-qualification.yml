@@ -107,11 +107,22 @@ jobs:
             echo 'Realtime qualification CSV missing'
             exit 1
           fi
+      - name: Save runnable qualification tool for dedicated machines
+        if: always()
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            tar -czf CosmosPresetQA.tar.gz -C build/Release CosmosPresetQA.exe
+          else
+            tar -czf CosmosPresetQA.tar.gz -C build CosmosPresetQA
+          fi
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: Final-realtime-${{ matrix.name }}
           path: |
+            CosmosPresetQA.tar.gz
+            cosmos-ah12-clock.csv
             cosmos-ah12-realtime.csv
             cosmos-realtime-environment.txt
           if-no-files-found: warn
