@@ -328,6 +328,22 @@ public:
   bool writeMultiFile(const juce::File& f){juce::MemoryBlock data;getStateInformation(data);return f.replaceWithData(data.getData(),data.getSize());}
   bool readMultiFile(const juce::File& f){if(f.getSize()<=0||f.getSize()>32*1024*1024)return false;juce::MemoryBlock data;if(!f.loadFileAsData(data))return false;auto xml=getXmlFromBinary(data.getData(),int(data.getSize()));if(!xml)return false;auto t=juce::ValueTree::fromXml(*xml);if(!t.hasType(state.state.getType())||!t.getChildWithName("COSMOS_MULTI").isValid()||int(t.getProperty("schema",0))>36)return false;setStateInformation(data.getData(),int(data.getSize()));return true;}
   void updateMultiLatencyLocked(){int n=0;for(int j=1;j<8;++j)if(multi[j].voice&&multi[j].enabled.load())n=std::max(n,multi[j].voice->rackDelay);multiExtraLatency.store(n,std::memory_order_relaxed);}
+  static void retireMultiBank(MultiBank& bank,RetiredVoices& retired){
+    for(int j=1;j<8;++j)if(bank[j].owner){
+      retired[j]=std::move(bank[j].owner);
+      bank[j].effects={};
+      bank[j].rackDelay=0;
+    }
+  }
+  // Message thread. No new edit is needed to retire a bank after the last
+  // block using it. Destructors run only after releasing the control lock.
+  void collectReturnedMulti(){
+    if(factoryOnly)return;
+    RetiredVoices retired;
+    std::lock_guard<std::mutex> lock(multiMutex);
+    if(auto* returned=multiRender.returnedBank())retireMultiBank(*returned,retired);
+    if(multiOn.load())updateMultiLatencyLocked();
+  }
   // The caller holds multiMutex, and keeps retired alive until after unlocking.
   void publishMultiLocked(RetiredVoices& retired){
     auto& next=multiRender.staging();
@@ -340,9 +356,15 @@ public:
       view.rackDelay=v->rackDelay;
       for(int k=0;k<8;++k)view.effects[k]=v->effects[k].get();
     }
-    auto& old=multiRender.publish();
-    for(int j=1;j<8;++j)retired[j]=std::move(old[j].owner);
+    retireMultiBank(multiRender.publish(),retired);
     updateMultiLatencyLocked();
+  }
+  // Only from prepareToPlay/releaseResources with no audio work in flight.
+  // Leave the latest parts pending, so replacing them before the next block
+  // does not retain an entire previous setup in the stopped reader.
+  void refreshStoppedMultiLocked(RetiredVoices& pinned,RetiredVoices& mailbox){
+    retireMultiBank(multiRender.stoppedReader(),pinned);
+    publishMultiLocked(mailbox);
   }
   cosmos::FxParams readMultiFx(int part,int slot){std::lock_guard<std::mutex> lock(multiMutex);if(part<1||part>=8||slot<0||slot>=8||!multi[part].voice)return {};return multi[part].voice->rack.slots[slot];}
   bool writeMultiFx(int part,int slot,cosmos::FxParams q){
@@ -429,7 +451,29 @@ public:
     setStateInformation(before.getData(),int(before.getSize()));ok&=setBusesLayout(layout);timerCallback();juce::Logger::writeToLog(ok?"MULTI factory 100 unique configurations / 2 and 8 part load and state: passed":"MULTI factory qualification FAILED");return ok;
   }
   bool multiAudible(int j)const{if(!multi[j].enabled.load()||multi[j].mute.load())return false;bool solo=false;for(const auto& slot:multi)solo|=slot.enabled.load()&&slot.solo.load();return !solo||multi[j].solo.load();}
-  void prepareMulti(double rate,int block){if(factoryOnly)return;std::lock_guard<std::mutex> lock(multiMutex);multiRate=rate;for(auto& part:multiGainRamp)for(auto& r:part)r.reset();for(auto& part:multiCutoffRamp)for(auto& r:part)r.reset();multiCapacity=std::max(8192,block);for(int j=1;j<8;++j)multiScratch[j-1].setSize(2,multiCapacity);multiMainAlign.prepare(65536);for(int j=1;j<8;++j)if(multi[j].voice)multi[j].voice->prepare(rate);updateMultiLatencyLocked();multiWasOn=false;multiLastChannel=0;}
+  void prepareMulti(double rate,int block){
+    if(factoryOnly)return;
+    RetiredVoices pinned,mailbox;
+    std::lock_guard<std::mutex> lock(multiMutex);
+    multiRate=rate;
+    for(auto& part:multiGainRamp)for(auto& r:part)r.reset();
+    for(auto& part:multiCutoffRamp)for(auto& r:part)r.reset();
+    multiCapacity=std::max(8192,block);
+    for(int j=1;j<8;++j)multiScratch[j-1].setSize(2,multiCapacity);
+    multiMainAlign.prepare(65536);
+    for(int j=1;j<8;++j)if(multi[j].voice)multi[j].voice->prepare(rate);
+    refreshStoppedMultiLocked(pinned,mailbox);
+    multiWasOn=false;multiLastChannel=0;
+  }
+  void releaseMulti(){
+    if(factoryOnly)return;
+    RetiredVoices pinned,mailbox;
+    std::lock_guard<std::mutex> lock(multiMutex);
+    for(int j=1;j<8;++j)if(auto* v=multi[j].voice.get()){
+      v->synth.reset();v->running=false;v->arp=cosmos::ArpEngine{};
+    }
+    refreshStoppedMultiLocked(pinned,mailbox);
+  }
   void mixMulti(juce::AudioBuffer<float>& b,const juce::MidiBuffer& midi,double bpm,double ppq,bool valid,int latency,bool on,bool hostPlaying){
     if(factoryOnly)return;
     int n=b.getNumSamples();auto* l=b.getWritePointer(0);auto* r=b.getWritePointer(1);
@@ -571,7 +615,7 @@ public:
     snapshotActive.store(i);snapshotStarted=juce::Time::getMillisecondCounterHiRes();snapshotDuration=1000.*snapshotParams[0]->load();snapshotProgress.store(0);if(snapshotDuration<=10.1)advanceSnapshot(1);return true;}
   void advanceSnapshot(float t){for(auto& c:snapshotChanges){if(c.parameter->isDiscrete()&&t<1)continue;float v=std::lerp(c.from,c.to,t);if(c.parameter->getValue()!=v)c.parameter->setValueNotifyingHost(v);}snapshotProgress.store(t);if(t>=1)snapshotChanges.clear();}
   void timerCallback()override{
-    if(multiOn.load()){std::lock_guard<std::mutex> lock(multiMutex);updateMultiLatencyLocked();}
+    collectReturnedMulti();
     int wantedLatency=0,layerLatency=0;for(int k=0;k<5;++k){int rack=0;bool parallel=fxRoute[k]->load()>.5f;for(int j=0;j<8;++j){const auto& x=fxParams[k][j];cosmos::FxParams f;f.enabled=x[1]->load()>.5f;f.type=int(x[0]->load());f.quality=int(x[10]->load());f.fftQuality=int(x[17]->load());int n=cosmos::fxLatency(f);rack=parallel?std::max(rack,n):rack+n;}if(k<4)layerLatency=std::max(layerLatency,rack);else wantedLatency=layerLatency+rack;}if(multiOn.load())wantedLatency=std::max(wantedLatency,multiExtraLatency.load());if(wantedLatency!=getLatencySamples())setLatencySamples(wantedLatency);
     int learned=fxLearnResult.exchange(-1);if(learned>=0&&learned<40*128){int k=(learned/128)/8,j=(learned/128)%8;if(auto* par=state.getParameter(fxid(k,j,"cc")))par->setValueNotifyingHost(par->convertTo0to1(float(learned%128)));}
     int epoch=snapshotEpoch.load();if(epoch!=seenSnapshotEpoch){seenSnapshotEpoch=epoch;snapshotChanges.clear();lastMacroSlot=-1;lastMacroSource=0;}
@@ -804,7 +848,7 @@ public:
   double getTailLengthSeconds()const override{return 10;}
   bool isBusesLayoutSupported(const BusesLayout& l)const override{if(l.getMainOutputChannelSet()!=juce::AudioChannelSet::stereo())return false;for(const auto& x:l.outputBuses)if(!x.isDisabled()&&x!=juce::AudioChannelSet::stereo())return false;return l.inputBuses.isEmpty();}
   void prepareToPlay(double sr,int block)override{prepareMulti(sr,block);if(arpCapture.recording){arpCapture.stop();arpCaptureCount.store(arpCapture.size);arpCaptureStatus.store(2,std::memory_order_release);}arp=cosmos::ArpEngine{};arpPreview=cosmos::ArpEngine{};arpPreviewSamples=0;arpPreviewActive.store(false);arpPreviewRequest.store(-2);arpWasPlaying=false;arpPlayStep.store(-1);previewSamplesLeft=0;browserPreviewRequest.store(-2);engine.prepare(sr);setLatencySamples(std::max(cosmos::Engine::latency(patch()),multiOn.load()?multiExtraLatency.load():0));}
-  void releaseResources()override{if(arpCapture.recording){arpCapture.stop();arpCaptureCount.store(arpCapture.size);arpCaptureStatus.store(2,std::memory_order_release);}arpCaptureRequest.store(0);arp=cosmos::ArpEngine{};arpPreview=cosmos::ArpEngine{};arpPreviewSamples=0;arpPreviewActive.store(false);arpPreviewRequest.store(-2);arpWasPlaying=false;arpPlayStep.store(-1);previewSamplesLeft=0;browserPreviewRequest.store(-2);engine.reset();{std::lock_guard<std::mutex> lock(multiMutex);for(int j=1;j<8;++j)if(auto* v=multi[j].voice.get()){v->synth.reset();v->running=false;v->arp=cosmos::ArpEngine{};}}reclaimSamplesAtQuiescence();}
+  void releaseResources()override{if(arpCapture.recording){arpCapture.stop();arpCaptureCount.store(arpCapture.size);arpCaptureStatus.store(2,std::memory_order_release);}arpCaptureRequest.store(0);arp=cosmos::ArpEngine{};arpPreview=cosmos::ArpEngine{};arpPreviewSamples=0;arpPreviewActive.store(false);arpPreviewRequest.store(-2);arpWasPlaying=false;arpPlayStep.store(-1);previewSamplesLeft=0;browserPreviewRequest.store(-2);engine.reset();releaseMulti();reclaimSamplesAtQuiescence();}
   bool referenceDSPForQA=false;
   cosmos::Patch patch() const {
     cosmos::Patch p;p.master=master->load();for(int k=0;k<5;++k){p.fx[k].parallel=fxRoute[k]->load()>.5f;for(int j=0;j<8;++j){const auto& x=fxParams[k][j];p.fx[k].slots[j]={int(x[0]->load()),x[1]->load()>.5f,x[2]->load(),x[3]->load(),x[4]->load(),x[5]->load(),x[6]->load(),int(x[7]->load()),x[8]->load(),x[9]->load()>.5f,int(x[10]->load()),int(x[11]->load()),-1};auto& f=p.fx[k].slots[j];if(f.cc>=0&&f.cc<128)f.ccValue=fxCCValue[f.cc].load();f.sync=x[12]->load()>.5f;f.stereo=x[13]->load();f.delayFeedbackR=x[14]->load();f.delayTone=x[15]->load();f.delayFreeze=x[16]->load()>.5f;f.fftQuality=int(x[17]->load());}}p.morph.enabled=morphParams[0]->load()>.5f;p.morph.amount=morphParams[1]->load();p.morph.curve=int(morphParams[2]->load());for(int j=0;j<5;++j)p.morph.family[j]=morphParams[3+j]->load()>.5f;p.morph.protectTune=morphParams[8]->load()>.5f;p.morph.protectGain=morphParams[9]->load()>.5f;const auto& z=nexusParams;p.nexus={z[0]->load()>.5f,z[1]->load(),z[2]->load(),z[3]->load()>.5f,z[4]->load(),z[5]->load()>.5f,z[6]->load()>.5f,z[7]->load()>.5f,z[8]->load()>.5f,z[9]->load()>.5f,int(z[10]->load()),int(z[11]->load()),int(z[12]->load()),int(z[13]->load())};
@@ -2023,6 +2067,7 @@ bool cosmosTestMultiContinuity(juce::AudioProcessor& processor){
       if(!x.loadMultiPreset(1,0))return false;
       x.prepareToPlay(rate,frames);
       x.qaAH12CompleteBlocks=0;
+      std::weak_ptr<Processor::MultiVoice> previous=x.multi[1].voice;
       bool ok=true,ready=false,release=false,timedOut=false;
       std::mutex gate;std::condition_variable cv;std::thread holder;
       auto unlock=[&]{
@@ -2048,6 +2093,8 @@ bool cosmosTestMultiContinuity(juce::AudioProcessor& processor){
             std::thread publisher([&]{
               ok=x.loadMultiPreset(1,7)&&ok;
               ok=x.loadMultiPreset(1,21)&&ok;
+              x.collectReturnedMulti();
+              ok&=!previous.expired();
             });
             publisher.join();
           };
@@ -2059,6 +2106,10 @@ bool cosmosTestMultiContinuity(juce::AudioProcessor& processor){
         if(block==10)midi.addEvent(juce::MidiMessage::noteOn(2,64,.55f),1);
         x.processBlock(audio,midi);
         x.multiAfterAcquireForQA={};
+        if(contend&&block==9){
+          x.collectReturnedMulti();
+          ok&=previous.expired();
+        }
         for(int ch=0;ch<16;++ch){
           if(!contend)reference.copyFrom(ch,block*frames,audio,ch,0,frames);
           for(int i=0;i<frames;++i){
@@ -2079,6 +2130,19 @@ bool cosmosTestMultiContinuity(juce::AudioProcessor& processor){
       ok&=x.qaAH12CompleteBlocks==blocks;
       x.releaseResources();
       if(!ok)return false;
+    }
+  }
+  // A stopped host can replace all seven parts before its next callback.
+  // No old synth may remain pinned, even without a timer or another edit.
+  for(bool viaRelease:{false,true}){
+    x.prepareToPlay(48000,64);
+    juce::AudioBuffer<float> audio(16,64);
+    juce::MidiBuffer midi;audio.clear();
+    x.processBlock(audio,midi);
+    if(viaRelease)x.releaseResources();else x.prepareToPlay(96000,128);
+    for(int j=1;j<8;++j){
+      std::weak_ptr<Processor::MultiVoice> previous=x.multi[j].voice;
+      if(!x.loadMultiPreset(j,j+1)||!previous.expired())return false;
     }
   }
   return true;

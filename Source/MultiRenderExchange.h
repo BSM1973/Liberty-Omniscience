@@ -25,6 +25,19 @@ public:
         return banks[writing];
     }
 
+    // Publisher only, serialized with publish(). A mailbox without pending
+    // was relinquished by the reader. The reader cannot take it back: only
+    // the publisher can set pending, and doing that installs a different bank.
+    // Do not retain the pointer beyond the publisher's critical section.
+    Bank* returnedBank() noexcept {
+        const auto index = mailbox.load(std::memory_order_acquire);
+        return (index & pending) ? nullptr : &banks[index];
+    }
+
+    // Host lifecycle only, with callbacks and workers stopped. Clear the last
+    // pin and publish a fresh view before allowing the reader to resume.
+    Bank& stoppedReader() noexcept { return banks[reading]; }
+
     // The returned view remains pinned until the next block. Finish all reads
     // (including any offline workers) before calling this again. No refcount
     // operations, retry loops or object destruction on the audio thread.
