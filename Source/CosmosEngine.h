@@ -335,7 +335,7 @@ public:
         auto& a=v[size_t(voiceIndex)];if(!a.active)continue;
         auto nx=nexusMotion;
         std::array<float,matrixCount> staticValues;std::array<bool,matrixCount> staticRoute{};if(shared)for(int j=0;j<routeCount;++j){int ri=routes[j];const auto& m=patch.matrix[ri];if(m.source<21||m.source>162||smoothStep[ri]>0)continue;float raw=0;if(m.source==21)raw=a.velocity;else if(m.source==22)raw=std::clamp(a.note/127.f,0.f,1.f);else if(m.source==23)raw=midiTables[0][a.channel][1];else if(m.source==24)raw=channelPressure[a.channel];else if(m.source==25)raw=midiTables[1][a.channel][std::clamp(a.note,0,127)];else if(m.source==26)raw=std::clamp(.5f+bend[a.channel]*.25f,0.f,1.f);else if(m.source<=154)raw=midiTables[0][a.channel][m.source-27];else raw=patch.macros[m.source-155];staticRoute[ri]=true;staticValues[ri]=matrixValue(raw,m);a.routeInit[ri]=false;}
-        a.lfoPhaseView.fill(-1);for(int ri=0;ri<matrixCount;++ri)if(!validRoute(patch.matrix[ri])){a.routeView[ri]=0;a.routeInit[ri]=false;}
+        a.lfoPhaseView.fill(-1);if(routeCount==0){a.routeView.fill(0.f);a.routeInit.fill(false);}else for(int ri=0;ri<matrixCount;++ri)if(!validRoute(patch.matrix[ri])){a.routeView[ri]=0;a.routeInit[ri]=false;}
         std::array<double,layers> dt{};
         for(int k=0;k<layers;++k)dt[k]=std::clamp(440.*std::exp2((a.note-69+patch.layer[k].tune+bend[a.channel])/12.)/sr,0.,.45);
         if(simpleAnalog&&std::all_of(a.hybrid.begin(),a.hybrid.end(),[](const auto& row){return row[0].modeStable(OscMode::analog);})){
