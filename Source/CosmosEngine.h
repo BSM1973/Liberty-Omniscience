@@ -259,7 +259,8 @@ public:
           if(o==0)x.wave=p.wave;
           sources[k][o]=x.mode==OscMode::granular&&x.grain.source>0&&x.grain.source<=4?&factoryGrains()[size_t(x.grain.source-1)]:p.sample;
         }
-        alpha[k]=float(1-std::exp(-2*pi*std::clamp(double(p.cutoff),20.,sr*.45)/sr));
+        // FilterPlan already computes the identical legacy coefficient at this cutoff and rate.
+        alpha[k]=filters[k][0].legacyAlpha;
         double angle=(std::clamp(p.pan,-1.f,1.f)+1)*pi*.25;
         float g=p.enabled?p.gain:0.f;gl[k]=g*float(std::cos(angle));gr[k]=g*float(std::sin(angle));
       }
