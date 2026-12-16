@@ -43,7 +43,7 @@ jobs:
               echo "Processor: ${PROCESSOR_IDENTIFIER:-unknown}"
             fi
           } | tee cosmos-realtime-environment.txt
-      - name: Instrumented paced 60-minute matrix (strict zero-miss diagnostic)
+      - name: v0.9.6 final paced 60-minute matrix (strict zero-miss diagnostic)
         shell: bash
         run: |
           if [[ "$RUNNER_OS" == "Windows" ]]; then
