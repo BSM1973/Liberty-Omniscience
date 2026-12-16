@@ -2185,6 +2185,9 @@ bool cosmosTestRealtimeEnduranceAH12(juce::AudioProcessor& p){
   auto file=juce::File::getCurrentWorkingDirectory().getChildFile("cosmos-ah12-realtime.csv");
   if(!file.replaceWithText(report))return false;
   bool all=true;
+  // Reuse the QA measurement allocation across the matrix; no audio-path allocation.
+  std::vector<double> timings;
+  timings.reserve(192000*100/32);
   for(int rate:{44100,48000,88200,96000,176400,192000})for(int frames:{32,64,128,256,512,1024}){
     x.releaseResources();x.setCurrentProgram(0);x.prepareToPlay(rate,frames);
     bool setup=true;for(int j=1;j<8;++j)setup=x.loadMultiPreset(j,0)&&setup;
@@ -2193,7 +2196,7 @@ bool cosmosTestRealtimeEnduranceAH12(juce::AudioProcessor& p){
     juce::AudioBuffer<float> audio(16,frames);juce::MidiBuffer midi;midi.ensureSize(4096);
     const int expected=rate*100/frames;
     // Allocate and touch measurement storage before starting the deadline clock.
-    std::vector<double> timings(static_cast<size_t>(expected),0.);size_t rendered=0;
+    timings.assign(static_cast<size_t>(expected),0.);size_t rendered=0;
     std::array<double,8> energy{};
     const auto rssStart=x.multiResidentBytes();auto rssPeak=rssStart;
     int skipped=0,late=0,overruns=0,preLate=0,edits=0,presets=0,lastNote=-1,lastEdit=-1,lastPreset=0,lastCompleted=0;
