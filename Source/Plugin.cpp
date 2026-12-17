@@ -1118,6 +1118,23 @@ public:
     juce::LookAndFeel_V4::getIdealPopupMenuItemSize(text,separator,standardHeight,w,h);
     if(!separator){h=std::max(h,32);w+=24;}
   }
+  void drawPopupMenuItem(juce::Graphics& g,const juce::Rectangle<int>& area,bool separator,bool active,bool highlighted,bool ticked,bool submenu,const juce::String& text,const juce::String& shortcut,const juce::Drawable* icon,const juce::Colour* textColour) override {
+    auto r=area.reduced(5,2);
+    if(separator){g.setColour(juce::Colour(0xff34485d));g.drawHorizontalLine(area.getCentreY(),float(area.getX()+14),float(area.getRight()-14));return;}
+    if(active&&highlighted){g.setColour(juce::Colour(0xff28485c));g.fillRoundedRectangle(r.toFloat(),5.f);}
+    if(ticked){g.setColour(cyan.withAlpha(active?1.f:.4f));g.fillRoundedRectangle(float(r.getX()),float(r.getY()+4),3.f,float(std::max(1,r.getHeight()-8)),1.5f);}
+    auto content=r.reduced(9,0);auto leading=content.removeFromLeft(22);
+    if(icon)icon->drawWithin(g,leading.toFloat().reduced(3),juce::RectanglePlacement::centred,active?1.f:.4f);
+    else if(ticked){juce::Path check;float x=float(leading.getCentreX()),y=float(leading.getCentreY());check.startNewSubPath(x-5,y);check.lineTo(x-1,y+4);check.lineTo(x+6,y-4);g.setColour(cyan);g.strokePath(check,juce::PathStrokeType(1.7f));}
+    auto trailing=content.removeFromRight(18);
+    if(submenu){juce::Path arrow;float x=float(trailing.getCentreX()),y=float(trailing.getCentreY());arrow.startNewSubPath(x-3,y-5);arrow.lineTo(x+2,y);arrow.lineTo(x-3,y+5);g.setColour(light.withAlpha(active?1.f:.4f));g.strokePath(arrow,juce::PathStrokeType(1.5f));}
+    g.setFont(getPopupMenuFont());g.setColour((textColour?*textColour:light).withMultipliedAlpha(active?1.f:.45f));
+    if(shortcut.isNotEmpty()){auto keys=content.removeFromRight(std::min(content.getWidth()/2,juce::roundToInt(g.getCurrentFont().getStringWidthFloat(shortcut))+12));g.drawFittedText(shortcut,keys,juce::Justification::centredRight,1);}
+    g.drawFittedText(text,content,juce::Justification::centredLeft,1);
+  }
+  void drawPopupMenuSectionHeader(juce::Graphics& g,const juce::Rectangle<int>& area,const juce::String& text) override {
+    g.setColour(cyan.withAlpha(.85f));g.setFont(juce::Font(juce::FontOptions(13.f,juce::Font::bold)));g.drawFittedText(text,area.reduced(14,0),juce::Justification::centredLeft,1);
+  }
   void drawComboBox(juce::Graphics& g,int w,int h,bool down,int,int,int,int,juce::ComboBox& box) override {
     auto r=juce::Rectangle<float>(0,0,float(w),float(h)).reduced(.75f);
     g.setColour(juce::Colour(down?0xff253b4e:0xff182635));g.fillRoundedRectangle(r,5.f);
@@ -1514,7 +1531,7 @@ class Editor final:public juce::AudioProcessorEditor,public juce::DragAndDropCon
   void configure(juce::Slider& s){s.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);s.setTextBoxStyle(juce::Slider::TextBoxBelow,false,85,22);add(s);}
   void filter(){visible.clear();auto q=search.getText();for(int i=0;i<370;++i)if(presetName(i).containsIgnoreCase(q))visible.push_back(i);browser.deselectAllRows();browser.updateContent();}
   int getNumRows()override{return int(visible.size());}
-  void paintListBoxItem(int row,juce::Graphics& g,int w,int h,bool sel)override{if(row<0||row>=int(visible.size()))return;g.fillAll(sel?juce::Colour(0xff294b67):(row%2?ink:juce::Colour(0xff17202d)));g.setColour(light);g.setFont(14);g.drawText(presetName(visible[size_t(row)]),8,0,w-12,h,juce::Justification::centredLeft,true);}
+  void paintListBoxItem(int row,juce::Graphics& g,int w,int h,bool sel)override{if(row<0||row>=int(visible.size()))return;g.fillAll(ink);auto tile=juce::Rectangle<float>(3.f,2.f,float(std::max(1,w-6)),float(std::max(1,h-4)));g.setColour(sel?juce::Colour(0xff28485c):juce::Colour(0xff172331));g.fillRoundedRectangle(tile,5.f);if(sel){g.setColour(cyan);g.fillRoundedRectangle(4.f,5.f,3.f,float(std::max(1,h-10)),1.5f);}g.setColour(light);g.setFont(juce::Font(juce::FontOptions(14.f)));g.drawFittedText(presetName(visible[size_t(row)]),juce::Rectangle<int>(14,0,std::max(1,w-24),h),juce::Justification::centredLeft,1);}
   void selectedRowsChanged(int row)override{if(row>=0&&row<int(visible.size()))p.setCurrentProgram(visible[size_t(row)]);}
   void timerCallback()override{
     patchLabel.setText(p.getProgramName(p.getCurrentProgram()),juce::dontSendNotification);
