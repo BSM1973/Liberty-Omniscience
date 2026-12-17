@@ -1672,7 +1672,27 @@ public:
     selectLayer(2);setOscPage(true);bindOsc(3);oscKnobs[5].itemDropped(drop);patch=p.patch();ok&=patch.matrix[2].layer==3&&patch.matrix[2].oscillator==4&&patch.matrix[2].destination==6;
     p.setCurrentProgram(0);selectLayer(0);setLfoPage(false);return ok;
   }
+  bool qualifyPremiumMenus(const juce::File& folder){
+    const auto expected=juce::String::fromUTF8("Fréquence, Résonance, Vélocité, Relâchement, Carrée");
+    bool ok=id(0,"Fréquence")==juce::String::fromUTF8("A_Fréquence");
+    ok&=lfoShapes.contains(juce::String::fromUTF8("Carrée"));
+    ok&=lfoDest.contains(juce::String::fromUTF8("Fréquence filtre A"));
+    ok&=matrixSources.contains(juce::String::fromUTF8("Vélocité"));
+    int w=0,h=0;theme.getIdealPopupMenuItemSize(expected,false,0,w,h);ok&=h>=32&&w>0;
+    juce::Image image(juce::Image::RGB,std::max(480,w+20),180,true);
+    juce::Graphics g(image);theme.drawPopupMenuBackground(g,image.getWidth(),image.getHeight());
+    theme.drawPopupMenuSectionHeader(g,{0,0,image.getWidth(),30},juce::String::fromUTF8("Réglages"));
+    theme.drawPopupMenuItem(g,{0,30,image.getWidth(),36},false,true,true,true,false,expected,{},nullptr,nullptr);
+    theme.drawPopupMenuItem(g,{0,66,image.getWidth(),36},false,true,false,false,true,"Modulation",{},nullptr,nullptr);
+    theme.drawPopupMenuItem(g,{0,102,image.getWidth(),36},false,false,false,false,false,juce::String::fromUTF8("Désactivé"),{},nullptr,nullptr);
+    theme.drawPopupMenuItem(g,{0,138,image.getWidth(),12},true,true,false,false,false,{}, {},nullptr,nullptr);
+    juce::FileOutputStream out(folder.getChildFile("premium-menu-regression.png"));juce::PNGImageFormat png;
+    ok&=out.openedOk()&&png.writeImageToStream(image,out);
+    juce::Logger::writeToLog(ok?"Premium menu UTF-8 and rendering smoke test: passed":"Premium menu UTF-8 and rendering smoke test: FAILED");
+    return ok;
+  }
   bool qualifyLayout(const juce::File& folder){
+    const bool premiumOk=qualifyPremiumMenus(folder);
     bool ok=true;{const bool old=p.browserFavorites[0].load();p.browserFavorites[0].store(true);juce::MemoryBlock saved;p.getStateInformation(saved);p.browserFavorites[0].store(false);p.setStateInformation(saved.getData(),int(saved.getSize()));ok&=p.browserFavorites[0].load();p.browserFavorites[0].store(old);}if(studio){canvas.setVisible(false);studio->setVisible(true);for(int width:{900,1024,1200,1800}){setSize(width,int(width*760./1200.));ok&=studio->qualify(folder,width);}studio->setVisible(false);canvas.setVisible(true);}const bool studioOk=ok;ok=true;p.setCurrentProgram(0);auto* cutoff=p.state.getParameter(id(0,"cutoff"));if(!cutoff)return false;for(int j=0;j<16;++j){cutoff->setValueNotifyingHost(.2f+.03f*j);ok&=p.captureSnapshot(j,"QA "+juce::String(j+1),j%6);}
     auto tr=cosmos::factoryTrajectory(7);tr.x[0]=.123f;p.saveTrajectory(tr);juce::MemoryBlock saved;p.getStateInformation(saved);p.setCurrentProgram(1);p.setStateInformation(saved.getData(),int(saved.getSize()));for(int j=0;j<16;++j)ok&=p.snapshotMetadata(j).first=="QA "+juce::String(j+1);ok&=std::abs(p.readTrajectory().x[0]-.123f)<1e-6f;ok&=p.startSnapshot(0);p.advanceSnapshot(1);ok&=std::abs(cutoff->getValue()-.2f)<1e-5f;
     p.nexusView[0].store(1);p.nexusView[1].store(1);p.updateSnapshotCorners();ok&=std::abs(cutoff->getValue()-.23f)<1e-5f;p.setCurrentProgram(0);
@@ -1686,7 +1706,7 @@ public:
       auto image=createComponentSnapshot(getLocalBounds());auto file=folder.getChildFile(juce::String(width)+"-page-"+juce::String(page)+".png");
       juce::FileOutputStream out(file);juce::PNGImageFormat png;ok&=out.openedOk()&&png.writeImageToStream(image,out);
     }
-    if(auto* par=p.state.getParameter(eid(0,"freeEnabled")))par->setValueNotifyingHost(0.f);return ok;
+    if(auto* par=p.state.getParameter(eid(0,"freeEnabled")))par->setValueNotifyingHost(0.f);return ok&&premiumOk;
   }
   #endif
   ~Editor()override{p.fxSpectrumSlot.store(-1);p.learnRow.store(-1);stopTimer();browser.setModel(nullptr);setLookAndFeel(nullptr);}
