@@ -88,7 +88,7 @@ juce::String fxroute(int rack){return "fxroute"+juce::String(rack+1);}
 static juce::String arpId(int step,const char* field){return "arpStep"+juce::String(step+1)+"_"+field;}
 State::ParameterLayout layout(){
   State::ParameterLayout p;
-  p.add(std::make_unique<F>(ID{"master",1},"Volume général",0.f,1.f,.7f));
+  p.add(std::make_unique<F>(ID{"master",1},juce::String::fromUTF8("Volume général"),0.f,1.f,.7f));
   p.add(std::make_unique<B>(ID{"arpEnabled",1},"ARP actif",false));p.add(std::make_unique<B>(ID{"arpLatch",1},"ARP Latch",false));p.add(std::make_unique<B>(ID{"arpHostSync",1},"ARP PPQ",false));p.add(std::make_unique<C>(ID{"arpGroove",1},"ARP Groove",juce::StringArray{"Straight","Pocket","Funk","Push Pull"},0));p.add(std::make_unique<F>(ID{"arpGrooveAmount",1},"ARP Groove amount",0.f,1.f,0.f));
   p.add(std::make_unique<C>(ID{"arpMode",1},"ARP Mode",juce::StringArray{"Up","Down","Up/Down","Random","As Played"},0));
   p.add(std::make_unique<C>(ID{"arpDivision",1},"ARP Division",juce::StringArray{"1/4","1/8","1/16","1/32","1/8T","1/16T","1/32T"},2));
@@ -100,13 +100,13 @@ State::ParameterLayout layout(){
       p.add(std::make_unique<F>(ID{id(k,key),1},id(k,name),juce::NormalisableRange<float>(lo,hi,0.f,skew),def));
     };
     p.add(std::make_unique<B>(ID{id(k,"enabled"),1},id(k,"Actif"),true));
-    p.add(std::make_unique<C>(ID{id(k,"wave"),1},id(k,"Onde"),juce::StringArray{"Sinus","Dent de scie","Carrée","Triangle"},k%4));
+    p.add(std::make_unique<C>(ID{id(k,"wave"),1},id(k,"Onde"),juce::StringArray{"Sinus","Dent de scie",juce::String::fromUTF8("Carrée"),"Triangle"},k%4));
     add("gain","Volume",0,1,k==0?.5f:.17f);add("pan","Panoramique",-1,1,k==1?-.35f:k==2?.35f:0);
     add("tune","Accordage",-24,24,k==2?12.f:0.f);
     add("cutoff","Fréquence",20,20000,8000,.3f);
     p.add(std::make_unique<C>(ID{id(k,"fModel"),1},id(k,"Filtre 1"),filterNames,0));
     p.add(std::make_unique<C>(ID{id(k,"f2Model"),1},id(k,"Filtre 2"),filterNames,1));
-    p.add(std::make_unique<C>(ID{id(k,"fRoute"),1},id(k,"Routage"),juce::StringArray{"Série","Parallèle"},0));
+    p.add(std::make_unique<C>(ID{id(k,"fRoute"),1},id(k,"Routage"),juce::StringArray{juce::String::fromUTF8("Série"),juce::String::fromUTF8("Parallèle")},0));
     add("fRes","Résonance 1",0,1,0);add("fDrive","Saturation 1",0,1,0);add("f2Cutoff","Fréquence 2",20,20000,8000,.3f);
     add("f2Res","Résonance 2",0,1,0);add("f2Drive","Saturation 2",0,1,0);add("fMix","Balance",0,1,.5f);add("fTrim","Niveau filtres",0,2,1);
     p.add(std::make_unique<B>(ID{id(k,"fAuto"),1},id(k,"Compensation automatique"),false));
@@ -118,12 +118,12 @@ State::ParameterLayout layout(){
       auto key=[&](const char* n){return oid(k,o,n);};
       auto of=[&](const char* n,float lo,float hi,float def,float step=0.f){p.add(std::make_unique<F>(ID{key(n),1},key(n),juce::NormalisableRange<float>(lo,hi,step),def));};
       p.add(std::make_unique<C>(ID{key("mode"),1},key("mode"),juce::StringArray{"Analogique","Wavetable HD","FM / PM","AM","Sample","Granulaire"},0));
-      if(o!=0)p.add(std::make_unique<C>(ID{key("wave"),1},key("wave"),juce::StringArray{"Sinus","Dent de scie","Carrée","Triangle"},1));
+      if(o!=0)p.add(std::make_unique<C>(ID{key("wave"),1},key("wave"),juce::StringArray{"Sinus","Dent de scie",juce::String::fromUTF8("Carrée"),"Triangle"},1));
       of("level",0,1,o==0?1.f:0.f);of("tune",-24,24,0);of("unison",1,16,1,1);of("detune",0,100,0);of("drift",0,35,0);of("morph",0,1,0);of("ratio",.125f,16,2);of("depth",0,1,0);of("drive",0,1,0);
       p.add(std::make_unique<C>(ID{key("tableSource"),1},key("tableSource"),juce::StringArray{"Historique 16","Factory HD 256","WAV personnel"},0));
       of("gSize",5,500,100);of("gDensity",1,80,20);of("gPosition",0,1,.5f);of("gSpread",0,1,.12f);of("gStretch",.125f,8,1);of("gPitch",0,1200,0);of("gBlur",0,1,0);of("gStart",0,1,0);of("gEnd",0,1,1);
       for(auto flag:grainFlags)p.add(std::make_unique<B>(ID{key(flag),1},key(flag),false));
-      p.add(std::make_unique<C>(ID{key("gWindow"),1},key("gWindow"),juce::StringArray{"Hann","Triangle","Trapèze"},0));
+      p.add(std::make_unique<C>(ID{key("gWindow"),1},key("gWindow"),juce::StringArray{"Hann","Triangle",juce::String::fromUTF8("Trapèze")},0));
       p.add(std::make_unique<C>(ID{key("gSource"),1},key("gSource"),juce::StringArray{"Sample personnel","Cosmic Analog","Metal Resonance","Nebula Noise","Crystal Bell"},0));
       p.add(std::make_unique<B>(ID{key("sync"),1},key("sync"),false));p.add(std::make_unique<B>(ID{key("ring"),1},key("ring"),false));
     }
@@ -155,22 +155,22 @@ State::ParameterLayout layout(){
   for(int j:{10,11})p.add(std::make_unique<C>(ID{nexusKeys[j],1},nexusKeys[j],nexusMacroChoices,0));
   for(int j:{12,13})p.add(std::make_unique<F>(ID{nexusKeys[j],1},nexusKeys[j],juce::NormalisableRange<float>(-1,127,1),-1));
   p.add(std::make_unique<B>(ID{morphKeys[0],1},morphKeys[0],false));p.add(std::make_unique<F>(ID{morphKeys[1],1},morphKeys[1],0.f,1.f,1.f));p.add(std::make_unique<C>(ID{morphKeys[2],1},morphKeys[2],morphCurves,0));for(int j=3;j<10;++j)p.add(std::make_unique<B>(ID{morphKeys[j],1},morphKeys[j],true));
-  p.add(std::make_unique<B>(ID{motionKeys[0],1},"Motion lecture",false));p.add(std::make_unique<B>(ID{motionKeys[1],1},"Motion synchro",true));p.add(std::make_unique<C>(ID{motionKeys[2],1},"Motion mesures",motionBars,2));p.add(std::make_unique<C>(ID{motionKeys[3],1},"Motion mode",motionModes,1));p.add(std::make_unique<F>(ID{motionKeys[4],1},"Motion vitesse",.25f,4.f,1.f));p.add(std::make_unique<F>(ID{motionKeys[5],1},"Motion intensité",0.f,1.f,1.f));p.add(std::make_unique<F>(ID{motionKeys[6],1},"Motion rotation",-180.f,180.f,0.f));p.add(std::make_unique<F>(ID{motionKeys[7],1},"Motion secondes",1.f,120.f,8.f));
+  p.add(std::make_unique<B>(ID{motionKeys[0],1},"Motion lecture",false));p.add(std::make_unique<B>(ID{motionKeys[1],1},"Motion synchro",true));p.add(std::make_unique<C>(ID{motionKeys[2],1},"Motion mesures",motionBars,2));p.add(std::make_unique<C>(ID{motionKeys[3],1},"Motion mode",motionModes,1));p.add(std::make_unique<F>(ID{motionKeys[4],1},"Motion vitesse",.25f,4.f,1.f));p.add(std::make_unique<F>(ID{motionKeys[5],1},juce::String::fromUTF8("Motion intensité"),0.f,1.f,1.f));p.add(std::make_unique<F>(ID{motionKeys[6],1},"Motion rotation",-180.f,180.f,0.f));p.add(std::make_unique<F>(ID{motionKeys[7],1},"Motion secondes",1.f,120.f,8.f));
   p.add(std::make_unique<B>(ID{trajectoryKeys[0],1},"Trajectoire active",false));
   for(int j=1;j<=2;++j)p.add(std::make_unique<F>(ID{trajectoryKeys[j],1},trajectoryKeys[j],0.f,2.f,1.f));
   for(int j=3;j<=4;++j)p.add(std::make_unique<F>(ID{trajectoryKeys[j],1},trajectoryKeys[j],0.f,1.f,.5f));
-  p.add(std::make_unique<C>(ID{trajectoryKeys[5],1},"Trajectoire vitesse",juce::StringArray{"Constante","Accélérer","Ralentir","Lissée"},0));
+  p.add(std::make_unique<C>(ID{trajectoryKeys[5],1},"Trajectoire vitesse",juce::StringArray{"Constante",juce::String::fromUTF8("Accélérer"),"Ralentir",juce::String::fromUTF8("Lissée")},0));
   p.add(std::make_unique<F>(ID{trajectoryKeys[6],1},"Trajectoire variation",0.f,1.f,0.f));p.add(std::make_unique<C>(ID{trajectoryKeys[7],1},"Trajectoire macro",nexusMacroChoices,0));
   p.add(std::make_unique<F>(ID{snapshotKeys[0],1},"Transition snapshot (s)",juce::NormalisableRange<float>(.01f,60.f,0.f,.3f),.01f));
   for(int j=1;j<=3;++j)p.add(std::make_unique<B>(ID{snapshotKeys[j],1},snapshotKeys[j],j!=3));
   p.add(std::make_unique<C>(ID{snapshotKeys[4],1},"Macro snapshots",nexusMacroChoices,0));
-  p.add(std::make_unique<C>(ID{mutationKeys[0],1},"Mutation mode",mutationModes,1));p.add(std::make_unique<F>(ID{mutationKeys[1],1},"Mutation intensité",0.f,1.f,.35f));p.add(std::make_unique<F>(ID{mutationKeys[2],1},"Mutation graine",juce::NormalisableRange<float>(1.f,16777215.f,1.f),12345.f));for(int j=3;j<13;++j)p.add(std::make_unique<B>(ID{mutationKeys[j],1},mutationKeys[j],true));
+  p.add(std::make_unique<C>(ID{mutationKeys[0],1},"Mutation mode",mutationModes,1));p.add(std::make_unique<F>(ID{mutationKeys[1],1},juce::String::fromUTF8("Mutation intensité"),0.f,1.f,.35f));p.add(std::make_unique<F>(ID{mutationKeys[2],1},"Mutation graine",juce::NormalisableRange<float>(1.f,16777215.f,1.f),12345.f));for(int j=3;j<13;++j)p.add(std::make_unique<B>(ID{mutationKeys[j],1},mutationKeys[j],true));
   p.add(std::make_unique<B>(ID{qcKeys[0],1},"Morphing snapshots XY",false));
   juce::StringArray corners{"Vide"};for(int j=1;j<=16;++j)corners.add("S"+juce::String(j));
   for(int j=1;j<=4;++j)p.add(std::make_unique<C>(ID{qcKeys[j],1},qcKeys[j],corners,j));
   p.add(std::make_unique<B>(ID{qcKeys[5],1},"Motion overdub",false));
   p.add(std::make_unique<C>(ID{qcKeys[6],1},"Motion quantification",juce::StringArray{"Libre","1/4","1/8","1/16","1/32"},0));
-  for(int k=0;k<cosmos::fxRacks;++k){p.add(std::make_unique<B>(ID{fxroute(k),1},"FX parallèle",false));for(int j=0;j<cosmos::fxSlots;++j){auto key=[&](int i){return ID{fxid(k,j,fxKeys[i]),1};};p.add(std::make_unique<C>(key(0),"FX type",fxNames,0));p.add(std::make_unique<B>(key(1),"FX actif",false));p.add(std::make_unique<F>(key(2),"FX Dry/Wet",0.f,1.f,1.f));p.add(std::make_unique<F>(key(3),"FX entrée",0.f,2.f,1.f));p.add(std::make_unique<F>(key(4),"FX sortie",0.f,2.f,1.f));p.add(std::make_unique<F>(key(5),"FX A",0.f,1.f,.5f));p.add(std::make_unique<F>(key(6),"FX B",0.f,1.f,.5f));p.add(std::make_unique<C>(key(7),"FX macro",nexusMacroChoices,0));p.add(std::make_unique<F>(key(8),"FX profondeur",-1.f,1.f,0.f));p.add(std::make_unique<B>(key(9),"FX compensation",false));p.add(std::make_unique<C>(key(10),"FX sous-échantillons",juce::StringArray{"1x","2x","4x","8x","16x"},0));p.add(std::make_unique<F>(key(11),"FX CC",juce::NormalisableRange<float>(-1.f,127.f,1.f),-1.f));p.add(std::make_unique<B>(key(12),"FX tempo",false));p.add(std::make_unique<F>(key(13),"FX phase stéréo",0.f,1.f,.5f));p.add(std::make_unique<F>(key(14),"Feedback droit",0.f,1.f,.5f));p.add(std::make_unique<F>(key(15),"Filtre feedback",0.f,1.f,.75f));p.add(std::make_unique<B>(key(16),"Freeze délai",false));p.add(std::make_unique<C>(key(17),"Résolution FFT",juce::StringArray{"512","1024","2048","4096"},0));}}
+  for(int k=0;k<cosmos::fxRacks;++k){p.add(std::make_unique<B>(ID{fxroute(k),1},juce::String::fromUTF8("FX parallèle"),false));for(int j=0;j<cosmos::fxSlots;++j){auto key=[&](int i){return ID{fxid(k,j,fxKeys[i]),1};};p.add(std::make_unique<C>(key(0),"FX type",fxNames,0));p.add(std::make_unique<B>(key(1),"FX actif",false));p.add(std::make_unique<F>(key(2),"FX Dry/Wet",0.f,1.f,1.f));p.add(std::make_unique<F>(key(3),juce::String::fromUTF8("FX entrée"),0.f,2.f,1.f));p.add(std::make_unique<F>(key(4),"FX sortie",0.f,2.f,1.f));p.add(std::make_unique<F>(key(5),"FX A",0.f,1.f,.5f));p.add(std::make_unique<F>(key(6),"FX B",0.f,1.f,.5f));p.add(std::make_unique<C>(key(7),"FX macro",nexusMacroChoices,0));p.add(std::make_unique<F>(key(8),"FX profondeur",-1.f,1.f,0.f));p.add(std::make_unique<B>(key(9),"FX compensation",false));p.add(std::make_unique<C>(key(10),juce::String::fromUTF8("FX sous-échantillons"),juce::StringArray{"1x","2x","4x","8x","16x"},0));p.add(std::make_unique<F>(key(11),"FX CC",juce::NormalisableRange<float>(-1.f,127.f,1.f),-1.f));p.add(std::make_unique<B>(key(12),"FX tempo",false));p.add(std::make_unique<F>(key(13),juce::String::fromUTF8("FX phase stéréo"),0.f,1.f,.5f));p.add(std::make_unique<F>(key(14),"Feedback droit",0.f,1.f,.5f));p.add(std::make_unique<F>(key(15),"Filtre feedback",0.f,1.f,.75f));p.add(std::make_unique<B>(key(16),juce::String::fromUTF8("Freeze délai"),false));p.add(std::make_unique<C>(key(17),juce::String::fromUTF8("Résolution FFT"),juce::StringArray{"512","1024","2048","4096"},0));}}
   return p;
 }
 class Processor final:public juce::AudioProcessor,private juce::Timer {
