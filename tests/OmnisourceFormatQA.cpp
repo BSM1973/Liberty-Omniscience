@@ -1,6 +1,7 @@
 #include "OmnisourceFormat.h"
 #include "OmnisourceSfz.h"
 #include "OmnisourceMetadata.h"
+#include "OmnisourceIntegrity.h"
 #include <iostream>
 #include <sstream>
 using namespace cosmos::omnisource;
@@ -48,5 +49,18 @@ int main(){
  std::array<uint8_t,33> png{137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,4,0,0,0,3,0};
  uint32_t w=0,h=0;if(!pngDimensions(png,w,h)||w!=1024||h!=768)return 24;
  png[16]=255;if(pngDimensions(png,w,h))return 25;
- std::cout<<"Omnisource format, SFZ and metadata regression passed\n";
+ const std::array<uint8_t,9> known{'1','2','3','4','5','6','7','8','9'};
+ if((crc32Update(0xffffffffu,known)^0xffffffffu)!=0xcbf43926u)return 26;
+ payloads[2].id=3;
+ std::stringstream sealed(std::ios::in|std::ios::out|std::ios::binary);
+ if(!writeVerified(sealed,payloads)||!openVerified(sealed,out)||out.size()!=3)return 27;
+ auto original=sealed.str();
+ for(size_t i=0;i<original.size();++i){auto changed=original;changed[i]^=1;std::istringstream bad(changed,std::ios::binary);if(openVerified(bad,out)||!out.empty())return 28;}
+ for(size_t i=0;i<original.size();++i){std::istringstream bad(original.substr(0,i),std::ios::binary);if(openVerified(bad,out)||!out.empty())return 29;}
+ std::istringstream appended(original+"x",std::ios::binary);if(openVerified(appended,out))return 30;
+ std::istringstream legacy(stream.str(),std::ios::binary);if(openVerified(legacy,out))return 31;
+ std::vector<uint8_t> large(200000,123);payloads[2].bytes=large;
+ std::stringstream big(std::ios::in|std::ios::out|std::ios::binary);
+ if(!writeVerified(big,payloads)||!openVerified(big,out))return 32;
+ std::cout<<"Omnisource format, SFZ, metadata and integrity regression passed\n";
 }
