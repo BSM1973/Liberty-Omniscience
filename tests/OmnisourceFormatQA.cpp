@@ -1,5 +1,6 @@
 #include "OmnisourceFormat.h"
 #include "OmnisourceSfz.h"
+#include "OmnisourceMetadata.h"
 #include <iostream>
 #include <sstream>
 using namespace cosmos::omnisource;
@@ -36,5 +37,16 @@ int main(){
  if(!sfzMapping("<global> lovel=1 <group> hivel=80 <region> sample=Samples/Grand Piano C4.wav lokey=C3 hikey=B4 pitch_keycenter=C4 <region> sample=Samples/D5.wav key=D5",regions,error)||regions.size()!=2)return 16;
  if(regions[0].sample!="Samples/Grand Piano C4.wav"||regions[0].low!=48||regions[0].high!=71||regions[0].root!=60||regions[0].lowVel!=1||regions[0].highVel!=80||regions[1].root!=74||regions[1].low!=74||regions[1].high!=74)return 17;
  for(auto bad:{"<region> sample=../bad.wav","<region> sample=C:/bad.wav","<region> sample=a.wav lokey=90 hikey=20","<region> sample=a.wav lovel=128","<region> sample=a.wav loop_mode=loop_continuous","<region> key=60","<region> sample=a.wav key=C#","<region> sample=a.wav key=128"})if(sfzMapping(bad,regions,error)||!regions.empty()||error.empty())return 18;
- std::cout<<"Omnisource index, container round-trip and SFZ mapping passed\n";
+ Metadata meta{"Violon électrique","Cordes","Liberty Music Software","Préécoute réaliste",4,5},decoded;
+ std::vector<uint8_t> encoded;
+ if(!encodeMetadata(meta,encoded)||!decodeMetadata(encoded,decoded)||decoded.name!=meta.name||decoded.description!=meta.description||decoded.imageId!=4||decoded.previewId!=5)return 19;
+ std::array<Entry,2> refs{{{Kind::image,4,0,33},{Kind::preview,5,33,8}}};
+ if(!metadataReferences(decoded,refs))return 20;
+ refs[0].kind=Kind::audio;if(metadataReferences(decoded,refs))return 21;
+ encoded.pop_back();if(decodeMetadata(encoded,decoded))return 22;
+ meta.name=std::string(1,char(0xff));if(encodeMetadata(meta,encoded))return 23;
+ std::array<uint8_t,33> png{137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,4,0,0,0,3,0};
+ uint32_t w=0,h=0;if(!pngDimensions(png,w,h)||w!=1024||h!=768)return 24;
+ png[16]=255;if(pngDimensions(png,w,h))return 25;
+ std::cout<<"Omnisource format, SFZ and metadata regression passed\n";
 }
