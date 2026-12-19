@@ -20,13 +20,13 @@ struct MultisampleVoice {
   sample=s;step=double(s.rate)/outputRate*std::exp2(double(note-root)/12.0);active=true;return true;
  }
  void stop(){active=false;}
- void next(float& left,float& right){
+ void next(float& left,float& right,double pitchRatio=1){
   left=right=0;if(!active)return;
   auto frames=sample.pcm.size()/sample.channels;
   if(position>=double(frames)){active=false;return;}
   auto a=size_t(position),b=std::min(a+1,frames-1);float t=float(position-double(a));
   auto read=[&](unsigned ch){auto x=sample.pcm[a*sample.channels+ch],y=sample.pcm[b*sample.channels+ch];return std::isfinite(x)&&std::isfinite(y)?float(double(x)+(double(y)-x)*t):0.f;};
-  left=read(0);right=sample.channels==2?read(1):left;position+=step;if(position>=double(frames))active=false;
+  left=read(0);right=sample.channels==2?read(1):left;position+=step*(std::isfinite(pitchRatio)?std::clamp(pitchRatio,1./256.,256.):1.);if(position>=double(frames))active=false;
  }
 };
 }

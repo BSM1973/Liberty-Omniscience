@@ -28,7 +28,7 @@ inline bool writeVerified(std::ostream& out,std::span<const Payload> payloads){
  uint32_t crc=state^0xffffffffu;std::array<uint8_t,12> footer{};std::copy(integrityMagic.begin(),integrityMagic.end(),footer.begin());for(unsigned i=0;i<4;++i)footer[8+i]=uint8_t(crc>>(8*i));
  return bool(out.write(reinterpret_cast<const char*>(footer.data()),12).flush());
 }
-inline bool openVerified(std::istream& in,std::vector<Entry>& out){
+inline bool openVerified(std::istream& in,std::vector<Entry>& out,uint32_t* checksum=nullptr){
  out.clear();in.seekg(0,std::ios::end);auto end=in.tellg();if(end<std::streampos(28))return false;
  uint64_t length=uint64_t(end)-12;in.seekg(std::streamoff(length));std::array<uint8_t,12> footer{};
  if(!in.read(reinterpret_cast<char*>(footer.data()),12)||!std::equal(integrityMagic.begin(),integrityMagic.end(),footer.begin()))return false;
@@ -38,6 +38,6 @@ inline bool openVerified(std::istream& in,std::vector<Entry>& out){
  for(auto& e:entries){if(e.offset!=cursor||cursor>length||e.size>length-cursor)return false;cursor+=e.size;}
  if(cursor!=length)return false;
  uint32_t actual=0;if(!containerChecksum(in,length,actual)||actual!=expected)return false;
- out.swap(entries);return true;
+ if(checksum)*checksum=actual;out.swap(entries);return true;
 }
 }

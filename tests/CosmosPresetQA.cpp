@@ -14,6 +14,7 @@ juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter();
 void cosmosSetReferenceDSP(juce::AudioProcessor&,bool);
 bool cosmosTestMidiLearn(juce::AudioProcessor&);
 bool cosmosTestOmnisourceRecall(juce::AudioProcessor&,juce::AudioProcessor&);
+bool cosmosTestNativeOmnisource(juce::AudioProcessor&,juce::AudioProcessor&);
 constexpr int block=128, blocks=375, frames=block*blocks;
 constexpr double sr=48000.;
 struct Render {std::vector<float> data;double rms=0;float peak=0;bool finite=true;};
@@ -158,6 +159,9 @@ int main(int argc,char** argv){
     const bool sourceRecall=cosmosTestOmnisourceRecall(*a,*b);
     std::cout<<"OMNISOURCE 20 slot reference recall (not audio): "<<(sourceRecall?"passed":"FAILED")<<std::endl;
     if(!sourceRecall)return 1;
+    const bool nativeSource=cosmosTestNativeOmnisource(*a,*b);
+    std::cout<<"OMNISOURCE native processBlock and project audio recall: "<<(nativeSource?"passed":"FAILED")<<std::endl;
+    if(!nativeSource)return 1;
     cosmosSetReferenceDSP(*b,true);
     auto* ma=master(*a);auto* mb=master(*b);if(!ma||!mb||a->getNumPrograms()!=370||b->getNumPrograms()!=370)return 1;
     std::filesystem::create_directories("cosmos-preset-audio");
