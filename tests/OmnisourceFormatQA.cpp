@@ -4,6 +4,7 @@
 #include "OmnisourceIntegrity.h"
 #include "OmnisourceVoice.h"
 #include "OmnisourceWave.h"
+#include "OmnisourceLoader.h"
 #include <iostream>
 #include <sstream>
 using namespace cosmos::omnisource;
@@ -120,5 +121,17 @@ int main(){
  if(!decodeWave(floatWav,wave)||wave.channels!=2||wave.pcm[0]!=.5f||wave.pcm[1]!=-.5f)return 58;
  auto nanWav=wavFixture(3,32,1,{0,0,192,127});if(decodeWave(nanWav,wave))return 59;
  auto invalidWav=wavFixture(1,16,3,{0,0,0,0,0,0});if(decodeWave(invalidWav,wave))return 60;
- std::cout<<"Omnisource format, multisample voice and WAV decoder regression passed\n";
+ const std::string twoRegions="<region> sample=3.wav key=60 <region> sample=3.wav key=72 pitch_keycenter=60";
+ std::vector<uint8_t> twoMapping(twoRegions.begin(),twoRegions.end());
+ full[1].bytes=twoMapping;full[2].bytes=floatWav;
+ std::stringstream playable(std::ios::in|std::ios::out|std::ios::binary);
+ LoadedInstrument loaded;
+ if(!writeVerified(playable,full)||!loadInstrument(playable,loaded)||loaded.samples.size()!=1||loaded.regions.size()!=2||loaded.regionSamples[0]!=loaded.regionSamples[1])return 61;
+ if(!startInstrumentVoice(loaded,60,100,48000,voice))return 62;
+ voice.next(l,r);if(l!=.5f||r!=-.5f)return 63;
+ if(startInstrumentVoice(loaded,61,100,48000,voice)||voice.active)return 64;
+ if(loadInstrument(playable,loaded,1)||!loaded.samples.empty())return 65;
+ full[2].id=6;std::stringstream missing(std::ios::in|std::ios::out|std::ios::binary);
+ if(!writeVerified(missing,full)||loadInstrument(missing,loaded)||!loaded.samples.empty())return 66;
+ std::cout<<"Omnisource verified instrument loader regression passed\n";
 }
