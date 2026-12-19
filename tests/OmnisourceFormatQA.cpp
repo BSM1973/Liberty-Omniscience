@@ -62,5 +62,23 @@ int main(){
  std::vector<uint8_t> large(200000,123);payloads[2].bytes=large;
  std::stringstream big(std::ios::in|std::ios::out|std::ios::binary);
  if(!writeVerified(big,payloads)||!openVerified(big,out))return 32;
- std::cout<<"Omnisource format, SFZ, metadata and integrity regression passed\n";
+ // End-to-end sealed instrument fixture, using numeric resource filenames.
+ Metadata instrument{"Guitare acoustique","Guitares","Liberty Music Software","Source de qualification",4,5};
+ std::vector<uint8_t> manifestBytes;
+ if(!encodeMetadata(instrument,manifestBytes))return 33;
+ const std::string sfz="<region> sample=3.wav lokey=48 hikey=72 pitch_keycenter=60 lovel=1 hivel=127";
+ std::vector<uint8_t> mappingBytes(sfz.begin(),sfz.end());
+ png[16]=0;
+ std::array<Payload,5> full{{{Kind::manifest,1,manifestBytes},{Kind::mapping,2,mappingBytes},{Kind::audio,3,audio},{Kind::image,4,png},{Kind::preview,5,audio}}};
+ std::stringstream bank(std::ios::in|std::ios::out|std::ios::binary);
+ if(!writeVerified(bank,full)||!openVerified(bank,out)||out.size()!=5)return 34;
+ std::vector<uint8_t> readManifest(manifestBytes.size()),readMapping(mappingBytes.size());
+ if(!readSlice(bank,out[0],0,readManifest)||!decodeMetadata(readManifest,decoded)||decoded.name!=instrument.name||!metadataReferences(decoded,out))return 35;
+ if(!readSlice(bank,out[1],0,readMapping)||!sfzMapping(std::string(readMapping.begin(),readMapping.end()),regions,error)||regions.size()!=1)return 36;
+ if(regions[0].sample!="3.wav"||regions[0].root!=60||regions[0].low!=48||regions[0].high!=72||out[2].id!=3||out[2].kind!=Kind::audio)return 37;
+ if(!readSlice(bank,out[2],0,got)||got!=audio)return 38;
+ std::array<uint8_t,33> imageHeader{};
+ if(!readSlice(bank,out[3],0,imageHeader)||!pngDimensions(imageHeader,w,h)||w!=1024||h!=768)return 39;
+ if(!readSlice(bank,out[4],0,got)||got!=audio)return 40;
+ std::cout<<"Omnisource integrated sealed instrument fixture passed\n";
 }
