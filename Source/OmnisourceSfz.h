@@ -11,7 +11,7 @@ struct SfzRegion { std::string sample; int low=0,high=127,root=60,lowVel=0,highV
 inline bool sfzMapping(std::string_view input,std::vector<SfzRegion>& out,std::string& error){
  out.clear();error.clear();std::vector<SfzRegion> result;
  using Fields=std::map<std::string,std::string>;
- Fields global,group,region;Fields* active=nullptr;bool pending=false;
+ Fields global,group,region;Fields* active=nullptr;bool pending=false, groupActive=false;
  auto fail=[&](const char* msg){error=msg;return false;};
  auto note=[](const std::string& s,int& n){
    auto p=std::from_chars(s.data(),s.data()+s.size(),n);
@@ -41,9 +41,9 @@ inline bool sfzMapping(std::string_view input,std::vector<SfzRegion>& out,std::s
    if(ws(p)){++p;continue;}
    if(input.substr(p,2)=="//"){auto e=input.find('\n',p);p=e==input.npos?input.size():e+1;continue;}
    if(input[p]=='<'){if(!finish())return fail("Invalid region");auto e=input.find('>',p);if(e==input.npos)return fail("Unclosed header");auto tag=input.substr(p+1,e-p-1);p=e+1;
-     if(tag=="global"){global.clear();group.clear();active=&global;}
-     else if(tag=="group"){group=global;active=&group;}
-     else if(tag=="region"){region=active==&global?global:group;active=&region;pending=true;}
+     if(tag=="global"){global.clear();group.clear();groupActive=false;active=&global;}
+     else if(tag=="group"){group=global;groupActive=true;active=&group;}
+     else if(tag=="region"){region=groupActive?group:global;active=&region;pending=true;}
      else return fail("Unsupported SFZ header");
      continue;
    }

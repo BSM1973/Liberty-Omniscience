@@ -151,5 +151,60 @@ int main(){
  if(!poly.noteOn(1,60,127)||!poly.noteOn(1,60,0))return 73;
  for(int i=0;i<481;++i)poly.next(l,r);if(poly.activeCount()!=0)return 74;
  poly.unbind();if(poly.noteOn(1,60,127))return 75;
+ // Final multisample regression: inherited defaults must survive consecutive
+ // regions, including a new global section after a group.
+ if(!sfzMapping("<global> lovel=20 hivel=90 <region> sample=3.wav key=60 <region> sample=4.wav key=61 <group> lovel=40 <region> sample=3.wav key=62 <region> sample=4.wav key=63 <global> hivel=110 <region> sample=3.wav key=64 <region> sample=4.wav key=65",regions,error)||regions.size()!=6)return 76;
+ for(size_t i=0;i<6;++i){
+  const int low=i<2?20:i<4?40:0,high=i<4?90:110;
+  if(regions[i].lowVel!=low||regions[i].highVel!=high)return 77;
+ }
+ // Distinct bank samples selected at exact key/velocity boundaries.
+ const std::string layers="<region> sample=3.wav lokey=48 hikey=72 pitch_keycenter=60 lovel=1 hivel=63 <region> sample=6.wav lokey=48 hikey=72 pitch_keycenter=60 lovel=64 hivel=127";
+ std::vector<uint8_t> layerBytes(layers.begin(),layers.end());
+ auto soft=wavFixture(1,16,1,{0,32,0,32,0,32,0,32});
+ auto hard=wavFixture(1,16,2,{0,64,0,192,0,64,0,192,0,64,0,192,0,64,0,192});
+ std::array<Payload,4> layered{{{Kind::manifest,1,{},},{Kind::mapping,2,layerBytes},{Kind::audio,3,soft},{Kind::audio,6,hard}}};
+ Metadata simple{"Layered QA","QA","Liberty Music Software","Synthetic PCM fixture",0,0};
+ std::vector<uint8_t> simpleBytes;
+ if(!encodeMetadata(simple,simpleBytes))return 78;
+ layered[0].bytes=simpleBytes;
+ std::stringstream layeredBank(std::ios::in|std::ios::out|std::ios::binary);
+ if(!writeVerified(layeredBank,layered)||!loadInstrument(layeredBank,loaded,12)||loaded.samples.size()!=2)return 79;
+ for(int note:{48,60,72})for(int vel:{1,63,64,127}){
+  if(!startInstrumentVoice(loaded,note,vel,48000,voice))return 80;
+  voice.next(l,r);
+  if(l!=(vel<64?.25f:.5f)||r!=(vel<64?.25f:-.5f))return 81;
+ }
+ for(int note:{47,73})if(startInstrumentVoice(loaded,note,64,48000,voice)||voice.active)return 82;
+ if(loadInstrument(layeredBank,loaded,11)||!loaded.samples.empty()||!loaded.regions.empty())return 83;
+ // Full 64-slot pool, release isolation and deterministic reset across rates.
+ chord.samples[0].pcm.assign(262144,.125f);
+ for(double rate:{44100.,48000.,88200.,96000.,176400.,192000.,384000.}){
+  MultisamplePolyphony<64> pool;
+  if(!pool.bind(chord,rate))return 84;
+  for(int n=0;n<64;++n)if(!pool.noteOn(unsigned(n%2+1),32+n,127))return 85;
+  if(pool.activeCount()!=64)return 86;
+  pool.next(l,r);if(l!=8.f||r!=8.f)return 87;
+  if(pool.noteOn(0,60,127)||pool.noteOn(17,60,127)||pool.noteOn(1,128,127)||pool.noteOn(1,60,128)||pool.activeCount()!=64)return 88;
+  pool.allNotesOff(1);
+  // A new note steals a releasing voice, not an unrelated held note.
+  if(!pool.noteOn(3,60,127)||pool.activeCount()!=64)return 89;
+  for(int n=0;n<int(rate*.01)+8;++n){pool.next(l,r);if(!std::isfinite(l)||!std::isfinite(r))return 90;}
+  if(pool.activeCount()!=33||l!=4.125f||r!=4.125f)return 91;
+  pool.allNotesOff(2);pool.allNotesOff(3);
+  for(int n=0;n<int(rate*.01)+8;++n)pool.next(l,r);
+  if(pool.activeCount()!=0)return 92;
+  pool.next(l,r);if(l!=0||r!=0)return 93;
+  if(!pool.noteOn(1,60,127))return 94;
+  pool.reset();if(pool.activeCount()!=0)return 95;
+  pool.unbind();if(pool.noteOn(1,60,127))return 96;
+ }
+ // IEEE float WAV may contain finite samples far above nominal full scale.
+ // The pool must never emit infinity when simultaneous voices sum.
+ chord.samples[0].pcm.assign(4,std::numeric_limits<float>::max());
+ if(!poly.bind(chord,48000)||!poly.noteOn(1,60,127)||!poly.noteOn(2,60,127))return 97;
+ poly.next(l,r);if(!std::isfinite(l)||!std::isfinite(r)||l!=std::numeric_limits<float>::max()||r!=l)return 98;
+ poly.unbind();
+ std::cout<<"Omnisource final standalone regression passed: 64 voices, 7 sample rates, velocity layers, memory and finite output\n";
  std::cout<<"Omnisource polyphonic voice pool regression passed\n";
 }

@@ -1801,6 +1801,21 @@ juce::AudioProcessorEditor* Processor::createEditor(){return new Editor(*this);}
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter(){return new Processor();}
 
 #ifdef COSMOS_PRESET_QA
+// This qualifies persisted references only; it is not a multisample audio test.
+bool cosmosTestOmnisourceRecall(juce::AudioProcessor& source,juce::AudioProcessor& destination){
+  auto& a=static_cast<Processor&>(source);auto& b=static_cast<Processor&>(destination);
+  juce::MemoryBlock originalA,originalB,filled;
+  a.getStateInformation(originalA);b.getStateInformation(originalB);
+  auto path=[](int k,int o){return juce::String::fromUTF8("QA/Échantillons/source-")+juce::String(k)+"-"+juce::String(o)+".omnisource";};
+  for(int k=0;k<4;++k)for(int o=0;o<5;++o)a.rememberOmnisource(k,o,path(k,o));
+  a.getStateInformation(filled);b.setStateInformation(filled.getData(),int(filled.getSize()));
+  bool ok=true;
+  for(int k=0;k<4;++k)for(int o=0;o<5;++o)ok&=b.recalledOmnisource(k,o)==path(k,o);
+  b.setStateInformation(originalB.getData(),int(originalB.getSize()));
+  for(int k=0;k<4;++k)for(int o=0;o<5;++o)ok&=b.recalledOmnisource(k,o).isEmpty();
+  a.setStateInformation(originalA.getData(),int(originalA.getSize()));
+  return ok;
+}
 bool cosmosTestMidiLearn(juce::AudioProcessor& p){auto& x=static_cast<Processor&>(p);x.prepareToPlay(48000,128);x.learnRow.store(63);juce::AudioBuffer<float> b(2,128);juce::MidiBuffer midi;midi.addEvent(juce::MidiMessage::controllerEvent(1,74,100),17);x.processBlock(b,midi);bool matrix=x.consumeLearn()==63*128+74&&int(x.state.getRawParameterValue(mid(63,"source"))->load())==101;x.fxLearn.store(39);juce::MidiBuffer fxMidi;fxMidi.addEvent(juce::MidiMessage::controllerEvent(1,21,100),23);x.processBlock(b,fxMidi);x.timerCallback();bool fx=int(x.state.getRawParameterValue(fxid(4,7,"cc"))->load())==21;auto* type=x.state.getParameter(fxid(4,7,"type"));auto* enabled=x.state.getParameter(fxid(4,7,"enabled"));auto* quality=x.state.getParameter(fxid(4,7,"fftQuality"));type->setValueNotifyingHost(type->convertTo0to1(80.f));enabled->setValueNotifyingHost(1.f);quality->setValueNotifyingHost(quality->convertTo0to1(3.f));x.timerCallback();bool latency=x.getLatencySamples()==4096;x.resetFX();x.timerCallback();return matrix&&fx&&latency&&x.getLatencySamples()==0;}
 void cosmosSetReferenceDSP(juce::AudioProcessor& p,bool ref){static_cast<Processor&>(p).referenceDSPForQA=ref;}
 bool cosmosTestMultiImports(juce::AudioProcessor& p,const juce::File& wav,const juce::File& aiff){

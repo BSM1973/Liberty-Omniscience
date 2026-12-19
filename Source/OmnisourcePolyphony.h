@@ -25,10 +25,12 @@ public:
  void noteOff(unsigned channel,int note){for(auto& s:slots)if(s.voice.active&&s.channel==channel&&s.note==note)s.releasing=true;}
  void allNotesOff(unsigned channel){for(auto& s:slots)if(s.voice.active&&s.channel==channel)s.releasing=true;}
  void next(float& left,float& right){
-  left=right=0;const float decay=float(1.0/(rate*.01));
-  for(auto& s:slots){if(!s.voice.active)continue;float l=0,r=0;s.voice.next(l,r);left+=l*s.gain*s.release;right+=r*s.gain*s.release;
+  double sumL=0,sumR=0;const float decay=float(1.0/(rate*.01));
+  for(auto& s:slots){if(!s.voice.active)continue;float l=0,r=0;s.voice.next(l,r);sumL+=double(l)*s.gain*s.release;sumR+=double(r)*s.gain*s.release;
    if(s.releasing){s.release=std::max(0.f,s.release-decay);if(s.release==0)s.voice.stop();}
   }
+  constexpr double limit=std::numeric_limits<float>::max();
+  left=float(std::clamp(sumL,-limit,limit));right=float(std::clamp(sumR,-limit,limit));
  }
 };
 }
