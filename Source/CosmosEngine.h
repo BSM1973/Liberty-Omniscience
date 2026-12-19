@@ -132,11 +132,10 @@ struct Voice {
     std::array<LfoState,lfoCount> lfo{};std::array<ModEnvState,modEnvCount> modEnv{};
     std::array<float,matrixCount> routeSmooth{},routeView{};std::array<bool,matrixCount> routeInit{};std::array<float,lfoCount> lfoFeedback{},lfoPhaseView{};
     std::array<std::array<HybridVoice,oscillatorCount>,layers> hybrid{};
-    std::array<std::array<omnisource::MultisampleVoice,oscillatorCount>,layers> acousticVoice{};
-    std::array<std::array<const omnisource::LoadedInstrument*,oscillatorCount>,layers> acousticSeen{};
+    std::array<std::array<omnisource::AcousticPlayback,oscillatorCount>,layers> acousticVoice{};
     bool acousticHistory=false;
     void reset() noexcept {
-        acousticVoice={};acousticSeen={};acousticHistory=false;
+        acousticVoice={};acousticHistory=false;
         active=held=false;browserPreview=false;note=channel=0;velocity=0;age=0;
         phase={};low={};lowR={};env={};filterEnv={};lfo={};modEnv={};
         routeSmooth={};routeView={};routeInit={};lfoFeedback={};lfoPhaseView={};
@@ -259,12 +258,14 @@ public:
       auto analog=patch.experimentalAnalog?fastOscillator:oscillator;
       std::array<std::array<OscParams,oscillatorCount>,layers> prepared{};
       std::array<std::array<const SampleData*,oscillatorCount>,layers> sources{};
+      std::array<std::array<float,oscillatorCount>,layers> acousticDriveNorm{};
       for(int k=0;k<layers;++k){
         const auto& p=patch.layer[k];envelopes[k]=EnvPlan(p,sr);filterEnvelopes[k]=EnvPlan(p.filterAttack,p.filterDecay,p.filterSustain,p.filterRelease,sr);modulated[k]=p.filterKey!=0||p.filterVelocity!=0||p.filterDepth!=0;auto f=p.filter1;f.cutoff=p.cutoff;filters[k][0]=FilterPlan(f,sr);filters[k][1]=FilterPlan(p.filter2,sr);
         for(int o=0;o<oscillatorCount;++o){
           prepared[k][o]=p.osc[o];auto& x=prepared[k][o];x.experimentalGrouped=patch.experimentalGrouped;x.experimentalInterpolation=patch.experimentalInterpolation;x.grain.experimentalWindow=patch.experimentalGrainWindow;x.grain.experimentalPrepared=patch.experimentalGrainPrepared;
           if(o==0)x.wave=p.wave;
           sources[k][o]=x.mode==OscMode::granular&&x.grain.source>0&&x.grain.source<=4?&factoryGrains()[size_t(x.grain.source-1)]:p.sample;
+          if(p.acoustic[o]&&x.drive>0)acousticDriveNorm[k][o]=std::tanh(1.f+12.f*x.drive);
         }
         // FilterPlan already computes the identical legacy coefficient at this cutoff and rate.
         alpha[k]=filters[k][0].legacyAlpha;
@@ -347,7 +348,7 @@ public:
         a.lfoPhaseView.fill(-1);if(routeCount==0){a.routeView.fill(0.f);a.routeInit.fill(false);}else for(int ri=0;ri<matrixCount;++ri)if(!validRoute(patch.matrix[ri])){a.routeView[ri]=0;a.routeInit[ri]=false;}
         std::array<double,layers> dt{};
         for(int k=0;k<layers;++k)dt[k]=std::clamp(440.*std::exp2((a.note-69+patch.layer[k].tune+bend[a.channel])/12.)/sr,0.,.45);
-        if(a.acousticHistory){for(int k=0;k<layers;++k)for(int o=0;o<oscillatorCount;++o)if(!patch.layer[k].acoustic[o]){a.acousticSeen[k][o]=nullptr;a.acousticVoice[k][o].stop();}a.acousticHistory=hasAcoustic;}
+        if(a.acousticHistory){for(int k=0;k<layers;++k)for(int o=0;o<oscillatorCount;++o)if(!patch.layer[k].acoustic[o]&&a.acousticVoice[k][o].bank){a.acousticVoice[k][o].reset();}a.acousticHistory=hasAcoustic;}
         std::array<std::array<double,oscillatorCount>,layers> acousticPitch{};
         if(hasAcoustic)for(int k=0;k<layers;++k)for(int o=0;o<oscillatorCount;++o)if(patch.layer[k].acoustic[o])acousticPitch[k][o]=std::exp2(std::clamp(double(patch.layer[k].tune+prepared[k][o].tune+bend[a.channel])/12.,-8.,8.));
         if(simpleAnalog&&std::all_of(a.hybrid.begin(),a.hybrid.end(),[](const auto& row){return row[0].modeStable(OscMode::analog);})){
@@ -391,7 +392,7 @@ public:
             float x=0,xR=0;
             double pitchDt=dt[k];if(modulation[k][4]!=0)pitchDt=std::clamp(pitchDt*std::exp2(std::clamp(double(modulation[k][4]),-4.,4.)),0.,.45);
             auto pitchFor=[&](int o){float v=individualOsc[k]?oscMod[k][o][0]:0.f;return v==0?pitchDt:std::clamp(dt[k]*std::exp2(std::clamp(double(modulation[k][4]+v),-4.,4.)),0.,.45);};
-            auto renderOsc=[&](int o,float& right){const auto& base=prepared[k][o];if(auto* bank=p.acoustic[o]){a.acousticHistory=true;if(base.level<=0){right=0;return 0.f;}auto& voice=a.acousticVoice[k][o];if(a.acousticSeen[k][o]!=bank){a.acousticSeen[k][o]=bank;omnisource::startInstrumentVoice(*bank,a.note,std::clamp(int(std::lround(a.velocity*127)),1,127),sr,voice);}float left=0;double ratio=acousticPitch[k][o];if(lfoOsc[k])ratio*=std::exp2(std::clamp(double(modulation[k][4]+(individualOsc[k]?oscMod[k][o][0]:0.f)),-4.,4.));voice.next(left,right,ratio);right*=base.level;return left*base.level;}a.acousticSeen[k][o]=nullptr;if(tiled[k][o]){right=tile[k][o][j];a.hybrid[k][o].observeMode(base,sources[k][o],right,right);return right;}
+            auto renderOsc=[&](int o,float& right){const auto& base=prepared[k][o];if(auto* bank=p.acoustic[o]){a.acousticHistory=true;if(base.level<=0){right=0;return 0.f;}auto& voice=a.acousticVoice[k][o];if(voice.bank!=bank)voice.select(*bank,a.note,std::clamp(int(std::lround(a.velocity*127)),1,127),sr);float left=0;double ratio=acousticPitch[k][o];if(lfoOsc[k])ratio*=std::exp2(std::clamp(double(modulation[k][4]+(individualOsc[k]?oscMod[k][o][0]:0.f)),-4.,4.));voice.next(left,right,ratio);if(base.drive>0){const float d=1.f+12.f*base.drive,norm=acousticDriveNorm[k][o];left=std::tanh(d*left)/norm;right=std::tanh(d*right)/norm;}right*=base.level;return left*base.level;}if(tiled[k][o]){right=tile[k][o][j];a.hybrid[k][o].observeMode(base,sources[k][o],right,right);return right;}
               // No active oscillator modulation: preserve the exact prepared pitch and oscillator state.
               if(!lfoOsc[k])return renderHybrid(a.hybrid[k][o],base,sources[k][o],dt[k],sr,analog,patch.bpm,&right);
               auto mod=[&](int d){return modulation[k][d]+(individualOsc[k]?oscMod[k][o][d-4]:0.f);};

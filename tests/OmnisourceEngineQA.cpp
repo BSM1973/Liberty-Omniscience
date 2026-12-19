@@ -43,5 +43,21 @@ int main(){
  // An unavailable or unmapped bank must not fall through to an oscillator/WAV.
  LoadedInstrument missing;l.acoustic[0]=&missing;engine.reset();engine.noteOn(0,60,1);
  auto [silenceL,silenceR]=render(512);for(size_t i=0;i<silenceL.size();++i)if(silenceL[i]!=0||silenceR[i]!=0)return 10;
- std::cout<<"Native OMNISOURCE engine: lookup, 32 voices, stereo, velocity, pitch, release and missing bank passed\n";
+ // Native bank changes during sustained playback use a 5 ms bounded fade.
+ LoadedInstrument oldBank=bank,newBank=bank;
+ for(auto& x:oldBank.samples[1].pcm)x=.5f;
+ for(auto& x:newBank.samples[1].pcm)x=-.5f;
+ l.acoustic[0]=&oldBank;engine.prepareDry(48000);engine.noteOn(0,60,1);
+ auto [beforeL,beforeR]=render(512);l.acoustic[0]=&newBank;
+ auto [fadeL,fadeR]=render(240);
+ if(fadeL.front()!=beforeL.back()||fadeR.front()!=beforeR.back()||fadeL.back()>=0)return 11;
+ for(size_t i=1;i<fadeL.size();++i)if(std::abs(fadeL[i]-fadeL[i-1])>.001f||!std::isfinite(fadeR[i]))return 12;
+ // Interrupted transitions remain continuous and a missing bank fades to silence.
+ l.acoustic[0]=&oldBank;auto [partialL,partialR]=render(37);
+ l.acoustic[0]=&missing;auto [fadeMissingL,fadeMissingR]=render(240);
+ if(fadeMissingL.front()!=partialL.back()||fadeMissingR.front()!=partialR.back()||fadeMissingL.back()!=0||fadeMissingR.back()!=0)return 13;
+ l.acoustic[0]=&oldBank;engine.reset();engine.noteOn(0,60,1);auto [cleanL,cleanR]=render(512);
+ engine.reset();l.osc[0].drive=.5f;engine.noteOn(0,60,1);auto [driveL,driveR]=render(512);
+ if(driveL.back()<=cleanL.back()||!std::isfinite(driveR.back()))return 14;
+ std::cout<<"Native OMNISOURCE engine: lookup, 32 voices, stereo, velocity, pitch, release, missing bank, bounded bank transitions and drive passed\n";
 }

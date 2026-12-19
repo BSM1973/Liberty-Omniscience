@@ -57,4 +57,36 @@ inline bool startInstrumentVoice(const LoadedInstrument& bank,int note,int veloc
  auto sample=bank.regionSamples[size_t(region)];if(sample>=bank.samples.size())return false;
  return voice.start(bank.samples[sample].view(),bank.regions[size_t(region)].root,note,rate);
 }
+// Both PCM views are pinned by the processor cache until quiescent reset.
+// A rapid replacement during a fade uses the last rendered sample as its
+// starting point, bounding history to two voices and avoiding discontinuity.
+struct AcousticPlayback {
+ const LoadedInstrument* bank=nullptr;
+ MultisampleVoice current{},outgoing{};
+ float lastL=0,lastR=0,fromL=0,fromR=0;
+ int remaining=0,length=0;
+ bool liveOutgoing=false;
+ void reset(){*this={};}
+ void select(const LoadedInstrument& next,int note,int velocity,double rate){
+  if(bank==&next)return;
+  if(bank){
+   fromL=lastL;fromR=lastR;liveOutgoing=remaining==0;
+   outgoing=liveOutgoing?current:MultisampleVoice{};
+   length=std::max(2,int(rate*.005));remaining=length;
+  }
+  bank=&next;startInstrumentVoice(next,note,velocity,rate,current);
+ }
+ void next(float& l,float& r,double ratio=1){
+  current.next(l,r,ratio);
+  if(remaining>0){
+   float oldL=0,oldR=0;if(liveOutgoing)outgoing.next(oldL,oldR,ratio);
+   const float t=1.f-float(remaining-1)/float(length-1);
+   const bool live=liveOutgoing&&remaining!=length;
+   l=std::lerp(live?oldL:fromL,l,t);r=std::lerp(live?oldR:fromR,r,t);
+   if(--remaining==0){outgoing={};liveOutgoing=false;}
+  }
+  lastL=l;lastR=r;
+ }
+};
+
 }

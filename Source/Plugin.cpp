@@ -19,6 +19,7 @@
 #include <condition_variable>
 #include <functional>
 #include <chrono>
+#include <iostream>
 #include "SampleAuditEpoch.h"
 #include "CosmosRealtimeClock.h"
 #endif
@@ -200,9 +201,7 @@ public:
   }
   juce::String recalledOmnisource(int k,int o)const{if(k<0||k>=4||o<0||o>=5)return {};std::lock_guard<std::mutex> lock(omnisourceRecallMutex);return omnisourcePaths[k][o];}
   void clearOmnisources(){std::lock_guard<std::mutex> lock(omnisourceRecallMutex);omnisourcePaths={};for(auto& row:acousticChecksums)row.fill(-1);for(auto& row:acousticSlots)for(auto& slot:row)slot.store(nullptr,std::memory_order_release);}
-  juce::String loadOmnisource(int k,int o,const juce::File& file,juce::int64 expected=-1){
-    if(k<0||k>=4||o<0||o>=5)return "Oscillateur invalide.";
-    std::lock_guard<std::mutex> lock(omnisourceRecallMutex);
+  juce::String loadAcousticLocked(juce::String& targetPath,juce::int64& targetChecksum,std::atomic<const AcousticBank*>& targetSlot,const juce::File& file,juce::int64 expected){
     const auto path=file.getFullPathName();const auto size=file.getSize();const auto stamp=file.getLastModificationTime();
     if(!file.existsAsFile()||!path.endsWithIgnoreCase(".omnisource")||path.length()>4096||size<=0||size>juce::int64(acousticLimit))return juce::String::fromUTF8("Banque absente ou supérieure à 128 Mio.");
     try{
@@ -210,7 +209,7 @@ public:
       uint32_t identity=0;std::vector<cosmos::omnisource::Entry> index;
       if(!input||!cosmos::omnisource::openVerified(input,index,&identity)||(expected>=0&&juce::int64(identity)!=expected))
         return juce::String::fromUTF8("Banque corrompue ou différente du projet enregistré.");
-      for(const auto& e:acousticCache)if(e.path==path&&e.size==size&&e.checksum==identity){omnisourcePaths[k][o]=path;acousticChecksums[k][o]=identity;acousticSlots[k][o].store(e.bank.get(),std::memory_order_release);return {};}
+      for(const auto& e:acousticCache)if(e.path==path&&e.size==size&&e.checksum==identity){targetPath=path;targetChecksum=identity;targetSlot.store(e.bank.get(),std::memory_order_release);return {};}
       auto bank=std::make_unique<AcousticBank>();
       const size_t budget=(acousticLimit-acousticBytes)/sizeof(float);uint32_t decodedIdentity=0;
       if(!cosmos::omnisource::loadInstrument(input,*bank,std::min<size_t>(budget,16777216),&decodedIdentity)||decodedIdentity!=identity||!cosmos::omnisource::prepareMidiLookup(*bank))return juce::String::fromUTF8("Banque invalide, trop volumineuse ou mémoire insuffisante.");
@@ -220,13 +219,19 @@ public:
       for(auto& wave:bank->samples){bytes+=wave.pcm.capacity()*sizeof(float);for(auto& value:wave.pcm)value=std::clamp(value,-1.f,1.f);}
       if(bytes>acousticLimit-acousticBytes||file.getSize()!=size||file.getLastModificationTime()!=stamp)return juce::String::fromUTF8("Mémoire OMNISOURCE saturée ou fichier modifié.");
       const auto* ptr=bank.get();acousticCache.push_back({path,size,stamp,identity,bytes,std::move(bank)});acousticBytes+=bytes;
-      omnisourcePaths[k][o]=path;acousticChecksums[k][o]=identity;acousticSlots[k][o].store(ptr,std::memory_order_release);return {};
+      targetPath=path;targetChecksum=identity;targetSlot.store(ptr,std::memory_order_release);return {};
     }catch(const std::exception&){return juce::String::fromUTF8("Chargement OMNISOURCE impossible.");}
   }
+  juce::String loadOmnisource(int k,int o,const juce::File& file,juce::int64 expected=-1){
+    if(k<0||k>=4||o<0||o>=5)return "Oscillateur invalide.";
+    std::lock_guard<std::mutex> lock(omnisourceRecallMutex);
+    return loadAcousticLocked(omnisourcePaths[k][o],acousticChecksums[k][o],acousticSlots[k][o],file,expected);
+  }
   // Bank references are never reclaimed while a host callback can still own them.
-  void reclaimAcousticAtQuiescence(){std::lock_guard<std::mutex> lock(omnisourceRecallMutex);
+  void reclaimAcousticAtQuiescence(){std::lock_guard<std::mutex> partLock(multiMutex);std::lock_guard<std::mutex> lock(omnisourceRecallMutex);
     for(size_t i=acousticCache.size();i>0;){--i;auto* ptr=acousticCache[i].bank.get();bool used=false;
       for(const auto& row:acousticSlots)for(const auto& slot:row)used|=slot.load(std::memory_order_acquire)==ptr;
+      for(int j=1;j<8;++j)if(auto* v=multi[j].voice.get())for(const auto& row:v->acousticSlots)for(const auto& slot:row)used|=slot.load(std::memory_order_acquire)==ptr;
       if(!used){acousticBytes-=acousticCache[i].bytes;acousticCache.erase(acousticCache.begin()+i);}
     }
   }
@@ -255,6 +260,10 @@ public:
     const cosmos::Patch patch;
     std::array<std::array<std::atomic<float>,9>,4> layer{};
     std::array<std::array<std::array<std::atomic<float>,multiOscFields>,5>,4> osc{};
+    // Assignments travel with this pinned preset owner, not with a mutable global part.
+    std::array<std::array<std::atomic<const AcousticBank*>,5>,4> acousticSlots{};
+    std::array<std::array<juce::String,5>,4> acousticPaths{};
+    std::array<std::array<juce::int64,5>,4> acousticChecksums{};
     cosmos::FxAlignment align;
     cosmos::ArpEngine arp;
     bool running=false,wasPlaying=false,preparedSynthUnused=false;
@@ -265,7 +274,7 @@ public:
     int rackDelay;
     std::array<std::unique_ptr<cosmos::FxSlotState>,8> effects;
     explicit MultiVoice(const cosmos::Patch& q):patch(q),rack(q.fx[4]),rackDelay(cosmos::rackLatency(rack)){
-      align.prepare(65536);
+      align.prepare(65536);for(auto& row:acousticChecksums)row.fill(-1);
       for(int k=0;k<4;++k){
         auto values=multiLayerValues(q.layer[k]);
         for(int f=0;f<9;++f)layer[k][f].store(values[f],std::memory_order_relaxed);
@@ -307,6 +316,37 @@ public:
   MultiOfflinePool* multiOfflinePool=nullptr;unsigned multiOfflineDispatches=0;unsigned qaAH12CompleteBlocks=0;
   std::function<void()> multiAfterAcquireForQA;
 #endif
+  // Control side lock order is always multiMutex -> omnisourceRecallMutex.
+  juce::String loadMultiOmnisource(int j,int k,int o,const juce::File& file,juce::int64 expected=-1){
+    if(j==0)return loadOmnisource(k,o,file,expected);
+    if(j<1||j>=8||k<0||k>=4||o<0||o>=5)return "Oscillateur invalide.";
+    std::lock_guard<std::mutex> partLock(multiMutex);auto* v=multi[j].voice.get();
+    if(!v)return juce::String::fromUTF8("Partie non chargée.");
+    std::lock_guard<std::mutex> cacheLock(omnisourceRecallMutex);
+    return loadAcousticLocked(v->acousticPaths[k][o],v->acousticChecksums[k][o],v->acousticSlots[k][o],file,expected);
+  }
+  void rememberMultiOmnisource(int j,int k,int o,const juce::String& path,juce::int64 checksum=-1){
+    if(j==0){rememberOmnisource(k,o,path,checksum);return;}
+    if(j<1||j>=8||k<0||k>=4||o<0||o>=5)return;
+    std::lock_guard<std::mutex> lock(multiMutex);if(auto* v=multi[j].voice.get()){
+      v->acousticPaths[k][o]=path;v->acousticChecksums[k][o]=checksum;
+      v->acousticSlots[k][o].store(path.isEmpty()?nullptr:missingAcoustic(),std::memory_order_release);
+    }
+  }
+  juce::String recalledMultiOmnisource(int j,int k,int o)const{
+    if(j==0)return recalledOmnisource(k,o);
+    if(j<1||j>=8||k<0||k>=4||o<0||o>=5)return {};
+    std::lock_guard<std::mutex> lock(multiMutex);auto* v=multi[j].voice.get();return v?v->acousticPaths[k][o]:juce::String{};
+  }
+  juce::String multiOmnisourceName(int j,int k,int o)const{
+    if(j<0||j>=8||k<0||k>=4||o<0||o>=5)return {};
+    if(j==0)return omnisourceName(k,o);
+    std::lock_guard<std::mutex> lock(multiMutex);auto* v=multi[j].voice.get();if(!v)return {};
+    auto* bank=v->acousticSlots[k][o].load(std::memory_order_acquire);
+    if(!bank)return {};
+    if(bank==missingAcoustic())return juce::String::fromUTF8("OMNISOURCE — banque absente ou invalide");
+    return juce::String::fromUTF8("OMNISOURCE — ")+juce::String::fromUTF8(bank->metadata.name.c_str())+" / "+juce::String(int(bank->regions.size()))+" zones";
+  }
   double multiRate=48000.;int multiCapacity=0;bool multiWasOn=false;int multiLastChannel=0;const bool factoryOnly;
   static BusesProperties makeBuses(bool single){auto b=BusesProperties().withOutput("Output",juce::AudioChannelSet::stereo(),true);if(!single)for(int j=1;j<8;++j)b=b.withOutput("Part "+juce::String(j+1),juce::AudioChannelSet::stereo(),false);return b;}
   static constexpr const char* multiLayerKeys[]={"enabled","gain","pan","tune","cutoff","attack","decay","sustain","release"};
@@ -351,16 +391,22 @@ public:
   }
   static void applyMultiOsc(cosmos::Layer& l,const MultiVoice& slot,int k){
     for(int o=0;o<5;++o){const auto& a=slot.osc[k][o];auto r=[&](int f){return a[f].load(std::memory_order_relaxed);};auto& v=l.osc[o];auto& g=v.grain;
-      v.mode=cosmos::OscMode(int(r(0)));v.wave=int(r(1));if(o==0)l.wave=v.wave;
+      v.mode=cosmos::OscMode(int(r(0)));v.wave=int(r(1));if(o==0)l.wave=v.wave;l.acoustic[o]=v.mode==cosmos::OscMode::sample?slot.acousticSlots[k][o].load(std::memory_order_acquire):nullptr;
       v.level=r(2);v.tune=r(3);v.unison=int(r(4));v.detune=r(5);v.drift=r(6);v.morph=r(7);v.ratio=r(8);v.depth=r(9);v.drive=r(10);v.sync=r(11)>.5f;v.ring=r(12)>.5f;v.tableSource=int(r(13));
       g.size=r(14);g.density=r(15);g.position=r(16);g.spread=r(17);g.stretch=r(18);g.pitchJitter=r(19);g.blur=r(20);g.loopStart=r(21);g.loopEnd=r(22);g.freeze=r(23)>.5f;g.reverse=r(24)>.5f;g.sync=r(25)>.5f;g.window=int(r(26));g.source=int(r(27));
     }
   }
   static void saveMultiOsc(juce::ValueTree& layer,const MultiVoice& slot,int k){
-    for(int o=0;o<5;++o){juce::ValueTree node("OSC");node.setProperty("index",o,nullptr);for(int f=0;f<multiOscFields;++f)node.setProperty(multiOscKeys[f],slot.osc[k][o][f].load(),nullptr);layer.addChild(node,-1,nullptr);}
+    for(int o=0;o<5;++o){juce::ValueTree node("OSC");node.setProperty("index",o,nullptr);for(int f=0;f<multiOscFields;++f)node.setProperty(multiOscKeys[f],slot.osc[k][o][f].load(),nullptr);if(slot.acousticPaths[k][o].isNotEmpty()){node.setProperty("omnisourcePath",slot.acousticPaths[k][o],nullptr);if(slot.acousticChecksums[k][o]>=0)node.setProperty("omnisourceCRC",slot.acousticChecksums[k][o],nullptr);}layer.addChild(node,-1,nullptr);}
   }
   void restoreMultiOsc(int j,int k,const juce::ValueTree& layer){
-    for(int n=0;n<layer.getNumChildren();++n){auto node=layer.getChild(n);if(!node.hasType("OSC"))continue;int o=int(node.getProperty("index",-1));if(o<0||o>=5)continue;for(int f=0;f<multiOscFields;++f)if(node.hasProperty(multiOscKeys[f]))writeMultiOsc(j,k,o,f,float(node.getProperty(multiOscKeys[f])));}
+    for(int n=0;n<layer.getNumChildren();++n){auto node=layer.getChild(n);if(!node.hasType("OSC"))continue;int o=int(node.getProperty("index",-1));if(o<0||o>=5)continue;for(int f=0;f<multiOscFields;++f)if(node.hasProperty(multiOscKeys[f]))writeMultiOsc(j,k,o,f,float(node.getProperty(multiOscKeys[f])));
+      auto path=node.getProperty("omnisourcePath").toString();
+      if(path.isNotEmpty()&&path.length()<=4096&&path.endsWithIgnoreCase(".omnisource")){
+        auto crc=juce::int64(node.getProperty("omnisourceCRC",juce::int64(-1)));if(crc<0||crc>juce::int64(UINT32_MAX))crc=-1;
+        rememberMultiOmnisource(j,k,o,path,crc);if(juce::File::isAbsolutePath(path))loadMultiOmnisource(j,k,o,juce::File(path),crc);
+      }
+    }
   }
   static constexpr int multiArpFields=17;
   static constexpr const char* multiArpKeys[]={"on","velocity","gate","pitch","probability","ratchet","voices","pitch2","pitch3","pitch4","independent","velocity2","velocity3","velocity4","gate2","gate3","gate4"};
@@ -1931,6 +1977,56 @@ bool cosmosTestNativeOmnisource(juce::AudioProcessor& source,juce::AudioProcesso
   ok=a.loadOmnisource(0,2,file).isNotEmpty()&&a.patch().layer[0].acoustic[2]==bank&&ok;
   a.setStateInformation(originalA.getData(),int(originalA.getSize()));b.setStateInformation(originalB.getData(),int(originalB.getSize()));
   a.releaseResources();b.releaseResources();ok&=a.acousticBytes==0&&b.acousticBytes==0;
+  // Multitimbral qualification: eight independent MIDI channels and stereo buses,
+  // two immutable banks shared by four parts each, different layer/oscillator slots.
+  const auto originalLayout=a.getBusesLayout();auto eightBuses=originalLayout;
+  for(int j=0;j<8;++j)eightBuses.outputBuses.set(j,juce::AudioChannelSet::stereo());
+  ok=a.setBusesLayout(eightBuses)&&ok;
+  const auto alternate=folder.getChildFile("Alternate.omnisource");
+  hard=makeWave(2,16384,-16384);ok=writeBank()&&ok;
+  {auto primary=file;file=alternate;hard=makeWave(2,-16384,16384);ok=writeBank()&&ok;file=primary;}
+  a.setCurrentProgram(0);
+  for(int j=0;j<8;++j){
+    if(j)ok=a.loadMultiPreset(j,0)&&ok;
+    a.multi[j].enabled.store(true);a.multi[j].channel.store(j+1);a.multi[j].output.store(j);a.multi[j].gain.store(1);a.multi[j].pan.store(0);a.multi[j].mute.store(false);a.multi[j].solo.store(false);a.multi[j].arpPattern.store(-1);
+    const int k=j%4,o=(j+2)%5;
+    for(int layer=0;layer<4;++layer){a.writeMultiLayer(j,layer,0,layer==k?1.f:0.f);a.writeMultiLayer(j,layer,1,layer==k?1.f:0.f);for(int osc=0;osc<5;++osc)a.writeMultiOsc(j,layer,osc,2,0);}
+    a.writeMultiLayer(j,k,2,0);a.writeMultiLayer(j,k,3,0);a.writeMultiLayer(j,k,4,18000);
+    a.writeMultiLayer(j,k,5,.001f);a.writeMultiLayer(j,k,6,.01f);a.writeMultiLayer(j,k,7,1);a.writeMultiLayer(j,k,8,.01f);
+    a.writeMultiOsc(j,k,o,0,4);a.writeMultiOsc(j,k,o,2,1);a.writeMultiOsc(j,k,o,3,0);a.writeMultiOsc(j,k,o,10,0);
+    ok=a.loadMultiOmnisource(j,k,o,j%2?alternate:file).isEmpty()&&ok;
+  }
+  std::cout<<"OMNISOURCE MULTI assignment/cache: "<<(ok&&a.acousticCache.size()==2?"passed":"FAILED")<<std::endl;
+  ok&=a.acousticCache.size()==2;
+  a.multiOn.store(true);
+  auto renderMulti=[&](int onlyChannel){
+    a.releaseResources();a.prepareToPlay(48000,128);
+    std::array<double,8> energy{},balance{};
+    for(int block=0;block<8;++block){
+      juce::AudioBuffer<float> audio(16,128);juce::MidiBuffer midi;
+      if(!block)for(int j=0;j<8;++j)if(onlyChannel==0||onlyChannel==j+1)midi.addEvent(juce::MidiMessage::noteOn(j+1,60,juce::uint8(100)),31);
+      a.processBlock(audio,midi);
+      for(int j=0;j<8;++j)for(int n=0;n<128;++n){
+        const float l=audio.getSample(2*j,n),r=audio.getSample(2*j+1,n);
+        ok&=std::isfinite(l)&&std::isfinite(r);energy[j]+=double(l)*l+double(r)*r;balance[j]+=double(l)-r;
+      }
+    }return std::pair{energy,balance};
+  };
+  auto [eightE,eightLR]=renderMulti(0);for(int j=0;j<8;++j)ok&=eightE[j]>1e-8&&(j%2?eightLR[j]<0:eightLR[j]>0);
+  auto [soloE,soloLR]=renderMulti(8);for(int j=0;j<8;++j)ok&=j==7?soloE[j]>1e-8:soloE[j]<1e-12;
+  juce::MemoryBlock multiState;a.getStateInformation(multiState);
+  a.releaseResources();a.setStateInformation(multiState.getData(),int(multiState.getSize()));
+  for(int j=0;j<8;++j)ok&=a.recalledMultiOmnisource(j,j%4,(j+2)%5)==(j%2?alternate:file).getFullPathName();
+  auto [recallE,recallLR]=renderMulti(0);
+  for(int j=0;j<8;++j)ok&=std::abs(recallE[j]-eightE[j])<1e-5&&std::abs(recallLR[j]-eightLR[j])<1e-4;
+  a.releaseResources();ok=alternate.deleteFile()&&ok;a.setStateInformation(multiState.getData(),int(multiState.getSize()));
+  auto [missingE,missingLR]=renderMulti(0);for(int j=0;j<8;++j)ok&=j%2?missingE[j]<1e-12:missingE[j]>1e-8;
+  // Replacing a secondary preset clears only that owner's assignments.
+  a.releaseResources();ok=a.loadMultiPreset(1,0)&&ok;
+  ok&=a.recalledMultiOmnisource(1,1,3).isEmpty()&&a.recalledMultiOmnisource(2,2,4)==file.getFullPathName();
+  a.setStateInformation(originalA.getData(),int(originalA.getSize()));a.releaseResources();
+  ok&=a.acousticBytes==0;ok=a.setBusesLayout(originalLayout)&&ok;
+  std::cout<<"OMNISOURCE eight-channel/bus playback, recall, missing source and isolated reset: "<<(ok?"passed":"FAILED")<<std::endl;
   folder.deleteRecursively();return ok;
 }
 bool cosmosTestMidiLearn(juce::AudioProcessor& p){auto& x=static_cast<Processor&>(p);x.prepareToPlay(48000,128);x.learnRow.store(63);juce::AudioBuffer<float> b(2,128);juce::MidiBuffer midi;midi.addEvent(juce::MidiMessage::controllerEvent(1,74,100),17);x.processBlock(b,midi);bool matrix=x.consumeLearn()==63*128+74&&int(x.state.getRawParameterValue(mid(63,"source"))->load())==101;x.fxLearn.store(39);juce::MidiBuffer fxMidi;fxMidi.addEvent(juce::MidiMessage::controllerEvent(1,21,100),23);x.processBlock(b,fxMidi);x.timerCallback();bool fx=int(x.state.getRawParameterValue(fxid(4,7,"cc"))->load())==21;auto* type=x.state.getParameter(fxid(4,7,"type"));auto* enabled=x.state.getParameter(fxid(4,7,"enabled"));auto* quality=x.state.getParameter(fxid(4,7,"fftQuality"));type->setValueNotifyingHost(type->convertTo0to1(80.f));enabled->setValueNotifyingHost(1.f);quality->setValueNotifyingHost(quality->convertTo0to1(3.f));x.timerCallback();bool latency=x.getLatencySamples()==4096;x.resetFX();x.timerCallback();return matrix&&fx&&latency&&x.getLatencySamples()==0;}

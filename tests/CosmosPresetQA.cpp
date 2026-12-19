@@ -160,7 +160,7 @@ int main(int argc,char** argv){
     std::cout<<"OMNISOURCE 20 slot reference recall (not audio): "<<(sourceRecall?"passed":"FAILED")<<std::endl;
     if(!sourceRecall)return 1;
     const bool nativeSource=cosmosTestNativeOmnisource(*a,*b);
-    std::cout<<"OMNISOURCE native processBlock and project audio recall: "<<(nativeSource?"passed":"FAILED")<<std::endl;
+    std::cout<<"OMNISOURCE native and eight-part processBlock/project recall: "<<(nativeSource?"passed":"FAILED")<<std::endl;
     if(!nativeSource)return 1;
     cosmosSetReferenceDSP(*b,true);
     auto* ma=master(*a);auto* mb=master(*b);if(!ma||!mb||a->getNumPrograms()!=370||b->getNumPrograms()!=370)return 1;
