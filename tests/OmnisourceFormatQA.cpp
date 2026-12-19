@@ -2,6 +2,7 @@
 #include "OmnisourceSfz.h"
 #include "OmnisourceMetadata.h"
 #include "OmnisourceIntegrity.h"
+#include "OmnisourceVoice.h"
 #include <iostream>
 #include <sstream>
 using namespace cosmos::omnisource;
@@ -80,5 +81,20 @@ int main(){
  std::array<uint8_t,33> imageHeader{};
  if(!readSlice(bank,out[3],0,imageHeader)||!pngDimensions(imageHeader,w,h)||w!=1024||h!=768)return 39;
  if(!readSlice(bank,out[4],0,got)||got!=audio)return 40;
- std::cout<<"Omnisource integrated sealed instrument fixture passed\n";
+ std::array<float,4> mono{0.f,.25f,.5f,.75f};
+ MultisampleVoice voice;float l=0,r=0;
+ if(selectRegion(regions,60,100)!=0||selectRegion(regions,47,100)!=-1||selectRegion(regions,60,0)!=-1)return 41;
+ if(!voice.start({mono,1,48000},60,60,48000))return 42;
+ for(auto expected:mono){voice.next(l,r);if(l!=expected||r!=expected)return 43;}
+ voice.next(l,r);if(voice.active||l!=0||r!=0)return 44;
+ if(!voice.start({mono,1,48000},60,72,48000))return 45;
+ voice.next(l,r);voice.next(l,r);if(l!=.5f||voice.active)return 46;
+ if(!voice.start({mono,1,48000},60,60,96000))return 47;
+ voice.next(l,r);voice.next(l,r);if(l!=.125f)return 48;
+ std::array<float,4> stereo{.25f,-.25f,.5f,-.5f};
+ if(!voice.start({stereo,2,48000},60,60,48000))return 49;
+ voice.next(l,r);if(l!=.25f||r!=-.25f)return 50;
+ voice.stop();voice.next(l,r);if(l!=0||r!=0)return 51;
+ if(voice.start({mono,3,48000},60,60,48000)||voice.start({mono,1,0},60,60,48000))return 52;
+ std::cout<<"Omnisource format and multisample voice regression passed\n";
 }
