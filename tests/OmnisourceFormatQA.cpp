@@ -5,6 +5,7 @@
 #include "OmnisourceVoice.h"
 #include "OmnisourceWave.h"
 #include "OmnisourceLoader.h"
+#include "OmnisourcePolyphony.h"
 #include <iostream>
 #include <sstream>
 using namespace cosmos::omnisource;
@@ -133,5 +134,22 @@ int main(){
  if(loadInstrument(playable,loaded,1)||!loaded.samples.empty())return 65;
  full[2].id=6;std::stringstream missing(std::ios::in|std::ios::out|std::ios::binary);
  if(!writeVerified(missing,full)||loadInstrument(missing,loaded)||!loaded.samples.empty())return 66;
- std::cout<<"Omnisource verified instrument loader regression passed\n";
+ LoadedInstrument chord;
+ chord.regions.push_back(SfzRegion{"3.wav",0,127,60,1,127});
+ DecodedWave sustained;sustained.channels=1;sustained.rate=48000;sustained.pcm.assign(4096,.25f);
+ chord.samples.push_back(std::move(sustained));chord.regionSamples.push_back(0);
+ MultisamplePolyphony<2> poly;
+ if(!poly.bind(chord,48000)||!poly.noteOn(1,60,127)||!poly.noteOn(2,64,127)||poly.activeCount()!=2)return 67;
+ poly.next(l,r);if(l!=.5f||r!=.5f)return 68;
+ poly.noteOff(1,60);for(int i=0;i<481;++i)poly.next(l,r);
+ if(poly.activeCount()!=1||l!=.25f)return 69;
+ if(!poly.noteOn(1,67,127)||!poly.noteOn(1,69,127)||poly.activeCount()!=2)return 70;
+ poly.allNotesOff(2);for(int i=0;i<481;++i)poly.next(l,r);
+ if(poly.activeCount()!=2)return 71;
+ poly.allNotesOff(1);for(int i=0;i<481;++i)poly.next(l,r);
+ if(poly.activeCount()!=0)return 72;
+ if(!poly.noteOn(1,60,127)||!poly.noteOn(1,60,0))return 73;
+ for(int i=0;i<481;++i)poly.next(l,r);if(poly.activeCount()!=0)return 74;
+ poly.unbind();if(poly.noteOn(1,60,127))return 75;
+ std::cout<<"Omnisource polyphonic voice pool regression passed\n";
 }
