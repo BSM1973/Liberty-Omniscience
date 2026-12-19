@@ -12,6 +12,7 @@
 #include "CosmosMatrix.h"
 #include "CosmosNexus.h"
 #include "CosmosFX.h"
+#include "OmnisourceLoader.h"
 
 namespace cosmos {
 constexpr int layers = 4, voices = 32;
@@ -22,6 +23,8 @@ struct Layer {
     float gain=.45f, pan=0, tune=0, cutoff=12000, attack=.025f, decay=.35f, sustain=.8f, release=.5f;
     std::array<OscParams,oscillatorCount> osc{};
     const SampleData* sample=nullptr;
+    // Opt-in immutable bank pointers; caller pins banks until engine reset.
+    std::array<const omnisource::LoadedInstrument*,oscillatorCount> acoustic{};
     FilterParams filter1{},filter2{1,8000,0,0};
     bool filterParallel=false;float filterMix=.5f,filterTrim=1.f;
     float filterKey=0,filterVelocity=0,filterDepth=0,filterAttack=.02f,filterDecay=.3f,filterSustain=.5f,filterRelease=.4f;
@@ -129,7 +132,10 @@ struct Voice {
     std::array<LfoState,lfoCount> lfo{};std::array<ModEnvState,modEnvCount> modEnv{};
     std::array<float,matrixCount> routeSmooth{},routeView{};std::array<bool,matrixCount> routeInit{};std::array<float,lfoCount> lfoFeedback{},lfoPhaseView{};
     std::array<std::array<HybridVoice,oscillatorCount>,layers> hybrid{};
+    std::array<std::array<omnisource::MultisampleVoice,oscillatorCount>,layers> acousticVoice{};
+    std::array<std::array<const omnisource::LoadedInstrument*,oscillatorCount>,layers> acousticSeen{};
     void reset() noexcept {
+        acousticVoice={};acousticSeen={};
         active=held=false;browserPreview=false;note=channel=0;velocity=0;age=0;
         phase={};low={};lowR={};env={};filterEnv={};lfo={};modEnv={};
         routeSmooth={};routeView={};routeInit={};lfoFeedback={};lfoPhaseView={};
@@ -271,7 +277,7 @@ public:
                         routeCount==0&&activeCount==0&&envCount==0;
       for(int k=0;k<layers&&simpleAnalog;++k){
         const auto& p=patch.layer[k];const auto& o=p.osc[0];
-        simpleAnalog=!modulated[k]&&p.filter1.model==0&&p.filter2.model==1&&
+        simpleAnalog=std::none_of(p.acoustic.begin(),p.acoustic.end(),[](auto* b){return b!=nullptr;})&&!modulated[k]&&p.filter1.model==0&&p.filter2.model==1&&
                      o.mode==OscMode::analog&&o.unison==1&&o.level>0&&
                      o.drift==0&&o.drive==0&&!o.sync&&!o.ring&&
                      std::none_of(p.osc.begin()+1,p.osc.end(),[](const auto& other){return other.level>0;});
@@ -354,7 +360,7 @@ public:
               // Release can end mid-tile. Keep that path sample accurate.
               auto stage=a.env[k].stage;
               if(stage==Env::release||stage==Env::off||lfoOsc[k])continue;
-              for(int o=0;o<oscillatorCount;++o)if(canGroupTable(prepared[k][o])&&prepared[k][o].level>0&&a.hybrid[k][o].modeStable(prepared[k][o].mode)){
+              for(int o=0;o<oscillatorCount;++o)if(!patch.layer[k].acoustic[o]&&canGroupTable(prepared[k][o])&&prepared[k][o].level>0&&a.hybrid[k][o].modeStable(prepared[k][o].mode)){
                 tiled[k][o]=true;renderTableTile(a.hybrid[k][o],prepared[k][o],dt[k],tile[k][o].data(),count);
               }
             }
@@ -380,7 +386,7 @@ public:
             float x=0,xR=0;
             double pitchDt=dt[k];if(modulation[k][4]!=0)pitchDt=std::clamp(pitchDt*std::exp2(std::clamp(double(modulation[k][4]),-4.,4.)),0.,.45);
             auto pitchFor=[&](int o){float v=individualOsc[k]?oscMod[k][o][0]:0.f;return v==0?pitchDt:std::clamp(dt[k]*std::exp2(std::clamp(double(modulation[k][4]+v),-4.,4.)),0.,.45);};
-            auto renderOsc=[&](int o,float& right){const auto& base=prepared[k][o];if(tiled[k][o]){right=tile[k][o][j];a.hybrid[k][o].observeMode(base,sources[k][o],right,right);return right;}
+            auto renderOsc=[&](int o,float& right){const auto& base=prepared[k][o];if(auto* bank=p.acoustic[o]){auto& voice=a.acousticVoice[k][o];if(a.acousticSeen[k][o]!=bank){a.acousticSeen[k][o]=bank;omnisource::startInstrumentVoice(*bank,a.note,std::clamp(int(std::lround(a.velocity*127)),1,127),sr,voice);}float left=0;voice.next(left,right);right*=base.level;return left*base.level;}a.acousticSeen[k][o]=nullptr;if(tiled[k][o]){right=tile[k][o][j];a.hybrid[k][o].observeMode(base,sources[k][o],right,right);return right;}
               // No active oscillator modulation: preserve the exact prepared pitch and oscillator state.
               if(!lfoOsc[k])return renderHybrid(a.hybrid[k][o],base,sources[k][o],dt[k],sr,analog,patch.bpm,&right);
               auto mod=[&](int d){return modulation[k][d]+(individualOsc[k]?oscMod[k][o][d-4]:0.f);};
@@ -392,7 +398,7 @@ public:
               }
               return renderHybrid(a.hybrid[k][o],base,sources[k][o],localPitch,sr,analog,patch.bpm,&right);
             };
-            if(legacy(p.osc[0])&&a.hybrid[k][0].modeStable(OscMode::analog)){
+            if(!p.acoustic[0]&&legacy(p.osc[0])&&a.hybrid[k][0].modeStable(OscMode::analog)){
               double localPitch=pitchFor(0);x=analog(p.wave,a.phase[k],localPitch);xR=x;
               a.phase[k]+=localPitch;if(a.phase[k]>=1)a.phase[k]-=1;
               a.hybrid[k][0].phase[0]=a.phase[k];a.hybrid[k][0].observeMode(prepared[k][0],sources[k][0],x,x);
