@@ -1,3 +1,5 @@
+#include <fstream>
+#include <filesystem>
 #include <algorithm>
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "CosmosEngine.h"
@@ -1510,6 +1512,21 @@ class Editor final:public juce::AudioProcessorEditor,public juce::DragAndDropCon
       }
     });
   }
+  void inspectOmnisource(){
+    chooser=std::make_unique<juce::FileChooser>(juce::String::fromUTF8("Vérifier une banque OMNISOURCE"),juce::File{},"*.omnisource");
+    auto safe=juce::Component::SafePointer<Editor>(this);
+    chooser->launchAsync(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles,[safe](const juce::FileChooser& f){
+      if(!safe||f.getResult()==juce::File{})return;
+      auto file=f.getResult();
+      std::ifstream input(std::filesystem::u8path(file.getFullPathName().toStdString()),std::ios::binary);
+      cosmos::omnisource::LoadedInstrument bank;
+      if(!input||!cosmos::omnisource::loadInstrument(input,bank)){
+        juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,"OMNISOURCE",juce::String::fromUTF8("Banque invalide ou format non pris en charge."));return;
+      }
+      auto message=juce::String::fromUTF8(bank.metadata.name.c_str())+" / "+juce::String::fromUTF8(bank.metadata.category.c_str())+"\n"+juce::String(int(bank.regions.size()))+" zones MIDI, "+juce::String(int(bank.samples.size()))+" samples.\n"+juce::String::fromUTF8("Banque vérifiée. Lecture dans le plugin non activée.");
+      juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::InfoIcon,"OMNISOURCE",message);
+    });
+  }
   void importSample(){
     const int k=selected,o=selectedOsc;const bool importGranular=grainPage;
     chooser=std::make_unique<juce::FileChooser>("Importer une source audio",juce::File{},"*.wav;*.aif;*.aiff");
@@ -1570,7 +1587,8 @@ public:
     for(int o=0;o<5;++o){oscTabs[o].setButtonText("OSC "+juce::String(o+1));oscTabs[o].onClick=[this,o]{bindOsc(o);};add(oscTabs[o]);}
     oscMode.addItemList({"Analogique","Wavetable HD","FM / PM","AM","Sample","Granulaire"},1);add(oscMode);
     oscWave.addItemList({"Sinus","Dent de scie",juce::String::fromUTF8("Carrée"),"Triangle"},1);add(oscWave);
-    importButton.onClick=[this]{importSample();};add(importButton);label(sampleLabel,"Aucun sample",11);add(preview);
+    importButton.setButtonText("Sources audio...");
+    importButton.onClick=[this]{juce::PopupMenu menu;menu.setLookAndFeel(&theme);menu.addItem(1,"Importer WAV / AIFF");menu.addItem(2,juce::String::fromUTF8("Vérifier OMNISOURCE..."));auto safe=juce::Component::SafePointer<Editor>(this);menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&importButton),[safe](int choice){if(!safe)return;if(choice==1)safe->importSample();else if(choice==2)safe->inspectOmnisource();});};add(importButton);label(sampleLabel,"Aucun sample",11);add(preview);
     tableBox.addItemList({"Historique 16","Factory HD 256","WAV personnel"},1);add(tableBox);tableImport.onClick=[this]{importTable();};add(tableImport);
     preview.onLoopEdit=[this](int handle,float q,bool begin,bool end){
       auto* par=p.state.getParameter(oid(selected,selectedOsc,handle==1?"gStart":"gEnd"));if(!par)return;
