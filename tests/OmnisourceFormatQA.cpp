@@ -3,6 +3,7 @@
 #include "OmnisourceMetadata.h"
 #include "OmnisourceIntegrity.h"
 #include "OmnisourceVoice.h"
+#include "OmnisourceWave.h"
 #include <iostream>
 #include <sstream>
 using namespace cosmos::omnisource;
@@ -96,5 +97,28 @@ int main(){
  voice.next(l,r);if(l!=.25f||r!=-.25f)return 50;
  voice.stop();voice.next(l,r);if(l!=0||r!=0)return 51;
  if(voice.start({mono,3,48000},60,60,48000)||voice.start({mono,1,0},60,60,48000))return 52;
- std::cout<<"Omnisource format and multisample voice regression passed\n";
+ auto wavFixture=[](unsigned type,unsigned bits,unsigned ch,std::vector<uint8_t> data){
+  std::vector<uint8_t> w;
+  auto tag=[&](const char* s){w.insert(w.end(),s,s+4);};
+  auto put=[&](uint32_t v,unsigned n){for(unsigned i=0;i<n;++i)w.push_back(uint8_t(v>>(8*i)));};
+  tag("RIFF");put(uint32_t(36+data.size()+data.size()%2),4);tag("WAVE");tag("fmt ");put(16,4);
+  put(type,2);put(ch,2);put(48000,4);put(48000*ch*(bits/8),4);put(ch*(bits/8),2);put(bits,2);
+  tag("data");put(uint32_t(data.size()),4);w.insert(w.end(),data.begin(),data.end());if(data.size()%2)w.push_back(0);return w;
+ };
+ DecodedWave wave;
+ for(unsigned bits:{8u,16u,24u,32u}){
+  unsigned width=bits/8;std::vector<uint8_t> data(width*2);
+  if(bits==8){data[0]=0;data[1]=192;}else{data[width-1]=128;data[2*width-1]=64;}
+  auto wav=wavFixture(1,bits,1,data);
+  if(!decodeWave(wav,wave)||wave.pcm.size()!=2||wave.pcm[0]!=-1.f||wave.pcm[1]!=.5f)return 53;
+  if(!voice.start(wave.view(),60,60,48000))return 54;
+  voice.next(l,r);if(l!=-1.f||r!=-1.f)return 55;
+  if(decodeWave(wav,wave,1))return 56;
+  for(size_t i=0;i<wav.size();++i)if(decodeWave(std::span<const uint8_t>(wav).first(i),wave))return 57;
+ }
+ auto floatWav=wavFixture(3,32,2,{0,0,0,63,0,0,0,191});
+ if(!decodeWave(floatWav,wave)||wave.channels!=2||wave.pcm[0]!=.5f||wave.pcm[1]!=-.5f)return 58;
+ auto nanWav=wavFixture(3,32,1,{0,0,192,127});if(decodeWave(nanWav,wave))return 59;
+ auto invalidWav=wavFixture(1,16,3,{0,0,0,0,0,0});if(decodeWave(invalidWav,wave))return 60;
+ std::cout<<"Omnisource format, multisample voice and WAV decoder regression passed\n";
 }
