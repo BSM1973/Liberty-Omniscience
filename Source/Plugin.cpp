@@ -181,6 +181,11 @@ public:
   std::array<std::atomic<bool>,370> browserFavorites{};std::atomic<int> browserPreviewRequest{-2};int previewSamplesLeft=0;
   void requestBrowserPreview(int note)noexcept{browserPreviewRequest.store(note,std::memory_order_release);}
   juce::String sampleArtworkPath(int layer)const{std::lock_guard<std::mutex> lock(sampleMutex);if(layer<0||layer>=4||samplePaths[layer].isEmpty())return {};return samplePaths[layer];}
+  // Recall references only: no audio pointers published by the UI or state loader.
+  mutable std::mutex omnisourceRecallMutex;
+  std::array<std::array<juce::String,5>,4> omnisourcePaths{};
+  void rememberOmnisource(int k,int o,const juce::String& path){if(k<0||k>=4||o<0||o>=5)return;std::lock_guard<std::mutex> lock(omnisourceRecallMutex);omnisourcePaths[k][o]=path;}
+  juce::String recalledOmnisource(int k,int o)const{if(k<0||k>=4||o<0||o>=5)return {};std::lock_guard<std::mutex> lock(omnisourceRecallMutex);return omnisourcePaths[k][o];}
   cosmos::Engine engine;
   static constexpr int multiOscFields=28;
   // A preset and its editable synthesis controls share a lifetime. A block
@@ -984,10 +989,12 @@ public:
   void getStateInformation(juce::MemoryBlock& dest)override{
     auto tree=state.copyState();tree.setProperty("program",program.load(),nullptr);tree.setProperty("schema",36,nullptr);juce::String favPresets;for(auto& f:browserFavorites)favPresets+=f.load()?"1":"0";tree.setProperty("browserFavorites",favPresets,nullptr);juce::String favFX;for(auto& f:fxFav)favFX+=f.load()?"1":"0";tree.setProperty("fxFavorites",favFX,nullptr);{std::lock_guard<std::mutex> lock(snapshotMutex);if(auto old=tree.getChildWithName("COSMOS_SNAPSHOTS");old.isValid())tree.removeChild(old,nullptr);tree.addChild(snapshotBank.createCopy(),-1,nullptr);}auto tr=readTrajectory();juce::ValueTree geom("TRAJECTORY_GEOMETRY");geom.setProperty("closed",tr.closed,nullptr);geom.setProperty("curve",tr.curve,nullptr);for(int j=0;j<tr.count;++j){juce::ValueTree pt("P");pt.setProperty("x",tr.x[j],nullptr);pt.setProperty("y",tr.y[j],nullptr);geom.addChild(pt,-1,nullptr);}if(auto old=tree.getChildWithName("TRAJECTORY_GEOMETRY");old.isValid())tree.removeChild(old,nullptr);tree.addChild(geom,-1,nullptr);tree.setProperty("trajFactory",trajectoryFactory.load(),nullptr);tree.setProperty("trajClosed",trajectoryClosed.load(),nullptr);tree.setProperty("trajCurve",trajectoryCurve.load(),nullptr);juce::String fav;for(int j=0;j<50;++j)fav+=trajectoryFav[j].load()?"1":"0";tree.setProperty("trajFav",fav,nullptr);auto motion=readMotion();juce::ValueTree mt("NEXUS_MOTION");mt.setProperty("duration",motion.duration,nullptr);mt.setProperty("sync",motion.sync,nullptr);for(int j=0;j<motion.count;++j){juce::ValueTree point("P");point.setProperty("x",motion.x[j],nullptr);point.setProperty("y",motion.y[j],nullptr);mt.addChild(point,-1,nullptr);}if(auto old=tree.getChildWithName("NEXUS_MOTION");old.isValid())tree.removeChild(old,nullptr);tree.addChild(mt,-1,nullptr);
     {std::lock_guard<std::mutex> lock(sampleMutex);for(int k=0;k<4;++k){tree.setProperty(juce::Identifier("sample"+juce::String(k)),samplePaths[k],nullptr);tree.setProperty(juce::Identifier("table"+juce::String(k)),tablePaths[k],nullptr);}}
+    {std::lock_guard<std::mutex> lock(omnisourceRecallMutex);juce::ValueTree refs("OMNISOURCE_RECALL");for(int k=0;k<4;++k)for(int o=0;o<5;++o)if(omnisourcePaths[k][o].isNotEmpty()){juce::ValueTree ref("SOURCE");ref.setProperty("layer",k,nullptr);ref.setProperty("osc",o,nullptr);ref.setProperty("path",omnisourcePaths[k][o],nullptr);refs.addChild(ref,-1,nullptr);}if(auto old=tree.getChildWithName("OMNISOURCE_RECALL");old.isValid())tree.removeChild(old,nullptr);tree.addChild(refs,-1,nullptr);}
     {std::lock_guard<std::mutex> lock(multiMutex);saveMulti(tree);}if(auto xml=tree.createXml())copyXmlToBinary(*xml,dest);
   }
   void setStateInformation(const void* data,int size)override{
     if(auto xml=getXmlFromBinary(data,size)){auto t=juce::ValueTree::fromXml(*xml);if(t.hasType(state.state.getType())){
+      {std::lock_guard<std::mutex> lock(omnisourceRecallMutex);omnisourcePaths={};auto refs=t.getChildWithName("OMNISOURCE_RECALL");for(int i=0;i<std::min(20,refs.getNumChildren());++i){auto ref=refs.getChild(i);if(!ref.hasType("SOURCE"))continue;int k=int(ref.getProperty("layer",-1)),o=int(ref.getProperty("osc",-1));auto path=ref.getProperty("path").toString();if(k>=0&&k<4&&o>=0&&o<5&&path.length()<=4096&&path.endsWithIgnoreCase(".omnisource"))omnisourcePaths[k][o]=path;}}
       if(int(t.getProperty("schema",1))<2)resetOscillators();
       if(int(t.getProperty("schema",1))<3)for(int k=0;k<4;++k)for(int o=0;o<5;++o){
         auto reset=[&](const char* key){if(auto* par=state.getParameter(oid(k,o,key)))par->setValueNotifyingHost(par->getDefaultValue());};
@@ -1513,9 +1520,10 @@ class Editor final:public juce::AudioProcessorEditor,public juce::DragAndDropCon
     });
   }
   void inspectOmnisource(){
+    const int k=selected,o=selectedOsc;
     chooser=std::make_unique<juce::FileChooser>(juce::String::fromUTF8("Vérifier une banque OMNISOURCE"),juce::File{},"*.omnisource");
     auto safe=juce::Component::SafePointer<Editor>(this);
-    chooser->launchAsync(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles,[safe](const juce::FileChooser& f){
+    chooser->launchAsync(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles,[safe,k,o](const juce::FileChooser& f){
       if(!safe||f.getResult()==juce::File{})return;
       auto file=f.getResult();
       std::ifstream input(std::filesystem::u8path(file.getFullPathName().toStdString()),std::ios::binary);
@@ -1523,6 +1531,7 @@ class Editor final:public juce::AudioProcessorEditor,public juce::DragAndDropCon
       if(!input||!cosmos::omnisource::loadInstrument(input,bank)){
         juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,"OMNISOURCE",juce::String::fromUTF8("Banque invalide ou format non pris en charge."));return;
       }
+      safe->p.rememberOmnisource(k,o,file.getFullPathName());
       auto message=juce::String::fromUTF8(bank.metadata.name.c_str())+" / "+juce::String::fromUTF8(bank.metadata.category.c_str())+"\n"+juce::String(int(bank.regions.size()))+" zones MIDI, "+juce::String(int(bank.samples.size()))+" samples.\n"+juce::String::fromUTF8("Banque vérifiée. Lecture dans le plugin non activée.");
       juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::InfoIcon,"OMNISOURCE",message);
     });
