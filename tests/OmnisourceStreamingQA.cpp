@@ -64,6 +64,13 @@ int main(){
  std::atomic<bool> good{true};std::array<std::thread,4> readers;
  for(size_t t=0;t<readers.size();++t)readers[t]=std::thread([&,t]{for(uint64_t i=0;i<100;++i){uint64_t p=(100+t*113+i*7)%sample.wave.pages(),f=p*streamPageFrames+13;if(f>=frames)f=frames-1;if(!warm(f)){good=false;break;}}});
  for(auto& thread:readers)thread.join();if(!good||service->pagesRead()<100||service->failed())return 15;
+ // Reset only after all readers have joined: the directory must not retain
+ // stale entries, the pinned attack remains valid, and a cold page reloads.
+ constexpr uint64_t coldFrame=200*streamPageFrames+13;
+ if(!warm(coldFrame)||!service->clearCacheAtQuiescence())return 32;
+ if(!sample.frame(0,l,r)||l!=value(0)||r!=-l)return 33;
+ if(sample.frame(coldFrame,l,r)||!warm(coldFrame))return 34;
+
  // Native Cosmos render path, same PCM and envelopes when required pages
  // have been delivered. No UI, JUCE, or physical audio device is needed.
  Patch p;p.master=1;for(auto& x:p.layer){x.enabled=false;x.gain=0;x.osc[0].level=0;}

@@ -96,7 +96,7 @@ inline bool loadStreamedInstrument(std::ifstream&& file,const std::vector<Entry>
  auto reserve=[&](size_t n){if(n>budget)return false;budget-=n;return true;};
  for(size_t i=0;i<samples.size();++i){
   auto& p=preload[i];const auto& w=samples[i]->wave;std::sort(p.begin(),p.end());p.erase(std::unique(p.begin(),p.end()),p.end());
-  if(!reserve(size_t(w.pages())*sizeof(uint32_t)+sizeof(StreamedSample)))return false;
+  if(!reserve(size_t(w.pages())*(sizeof(uint32_t)+sizeof(std::atomic<uint16_t>))+sizeof(StreamedSample)))return false;
   for(auto page:p)if(!reserve(w.pageSamples(page)*sizeof(float)+sizeof(std::pair<uint64_t,std::vector<float>>)))return false;
  }
  for(size_t i=0;i<samples.size();++i){

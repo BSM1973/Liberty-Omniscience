@@ -9,11 +9,20 @@ on:
         options: ['1', '5', '10', '20']
         default: '1'
       dense:
-        description: Physically allocate the file (requires free disk space)
+        description: Write all fixture bytes (requires free disk space)
         type: boolean
         default: false
+      matrix:
+        description: Run all 36 rate and buffer combinations
+        type: boolean
+        default: true
+      seconds:
+        description: Paced seconds per combination
+        type: choice
+        options: ['1', '4', '15', '60']
+        default: '4'
       strict:
-        description: Fail on cache misses, urgent drops or callback overruns
+        description: Fail on cache misses, urgent drops, skipped callbacks or deadline misses
         type: boolean
         default: false
 permissions:
@@ -32,7 +41,7 @@ jobs:
             args: -A x64
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - name: Configure
@@ -45,9 +54,12 @@ jobs:
           SIZE_GB: ${{ inputs.size_gb }}
           DENSE: ${{ inputs.dense }}
           STRICT: ${{ inputs.strict }}
+          MATRIX: ${{ inputs.matrix }}
+          SECONDS_PER_CASE: ${{ inputs.seconds }}
         run: |
           set -euo pipefail
-          args=(--gb "$SIZE_GB" --directory "$RUNNER_TEMP" --seconds 4)
+          args=(--gb "$SIZE_GB" --directory "$RUNNER_TEMP" --seconds "$SECONDS_PER_CASE")
+          if [[ "$MATRIX" == "true" ]]; then args+=(--matrix); fi
           if [[ "$DENSE" == "true" ]]; then args+=(--dense); fi
           if [[ "$STRICT" == "true" ]]; then args+=(--strict); fi
           if [[ "$RUNNER_OS" == "Windows" ]]; then

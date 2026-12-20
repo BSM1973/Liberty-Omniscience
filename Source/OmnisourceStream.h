@@ -58,54 +58,59 @@ inline bool decodeStreamPage(const WaveLayout& w,std::span<const uint8_t> bytes,
  return true;
 }
 class DiskStreamer {
- static constexpr size_t sets=16,ways=8,requestCount=256;
+ static constexpr size_t slotCount=128,requestCount=256;
  static constexpr int writer=-1;
  struct Slot {
   std::atomic<int> readers{0};std::atomic<uint64_t> key{0};std::atomic<bool> recent{false};
   std::array<float,streamPageFrames*2> data{};
  };
- struct Resource {WaveLayout wave;std::vector<uint32_t> crc;};
+ // One directly addressed atomic slot number per page; zero means absent.
+ struct Resource {WaveLayout wave;std::vector<uint32_t> crc;std::unique_ptr<std::atomic<uint16_t>[]> directory;};
  std::ifstream input;
  std::vector<Resource> resources;
  std::unique_ptr<Slot[]> cache;
  using Queue=std::array<std::atomic<uint64_t>,requestCount>;
  Queue urgent{},speculative{};
- std::array<unsigned,sets> replacement{};
+ size_t replacement=0;
  std::thread worker;
  std::atomic<bool> stopping{false},broken{false};
  std::atomic<uint64_t> misses{0},reads{0},dropped{0},urgentDrops{0},evictions{0};
- static_assert(std::atomic<uint64_t>::is_always_lock_free&&std::atomic<int>::is_always_lock_free&&std::atomic<bool>::is_always_lock_free);
+ static_assert(std::atomic<uint16_t>::is_always_lock_free&&std::atomic<uint64_t>::is_always_lock_free&&std::atomic<int>::is_always_lock_free&&std::atomic<bool>::is_always_lock_free);
  static uint64_t key(size_t id,uint64_t page){return (uint64_t(id+1)<<32)|page;}
  static uint64_t hash(uint64_t x){x^=x>>33;x*=0xff51afd7ed558ccdull;x^=x>>33;return x;}
- size_t set(uint64_t k)const{return size_t(hash(k))%sets;}
- bool cached(uint64_t k,bool touch=false)const noexcept {auto i=set(k)*ways;for(size_t j=0;j<ways;++j)if(cache[i+j].key.load(std::memory_order_acquire)==k){if(touch)cache[i+j].recent.store(true,std::memory_order_relaxed);return true;}return false;}
+ std::atomic<uint16_t>& directoryFor(uint64_t k)const noexcept {return resources[size_t((k>>32)-1)].directory[uint32_t(k)];}
+ bool cached(uint64_t k,bool touch=false)const noexcept {
+  auto mark=directoryFor(k).load(std::memory_order_acquire);
+  if(!mark||cache[mark-1].key.load(std::memory_order_acquire)!=k)return false;
+  if(touch)cache[mark-1].recent.store(true,std::memory_order_relaxed);return true;
+ }
  bool readRaw(const WaveLayout& w,uint64_t page,std::span<uint8_t> raw){
   input.clear();return readSlice(input,w.entry,w.data+page*streamPageFrames*w.channels*w.width,raw);
  }
- Slot* acquireSlot(uint64_t k)noexcept{
-  auto index=set(k);
-  // Empty slots first. Then give recently used pages a second chance.
-  for(int pass=0;pass<3;++pass)for(size_t j=0;j<ways;++j){
-   auto i=(replacement[index]+j)%ways;auto& slot=cache[index*ways+i];
+ Slot* acquireSlot(uint64_t)noexcept{
+  // Global clock: no hash-set conflicts while unused pages are available.
+  for(int pass=0;pass<3;++pass)for(size_t j=0;j<slotCount;++j){
+   auto i=(replacement+j)%slotCount;auto& slot=cache[i];
    if(pass==0&&slot.key.load(std::memory_order_relaxed)!=0)continue;
    if(pass==1&&slot.recent.exchange(false,std::memory_order_relaxed))continue;
    int zero=0;if(!slot.readers.compare_exchange_strong(zero,writer,std::memory_order_acquire,std::memory_order_relaxed))continue;
-   if(slot.key.exchange(0,std::memory_order_acq_rel)!=0)evictions.fetch_add(1,std::memory_order_relaxed);
-   replacement[index]=unsigned((i+1)%ways);return &slot;
+   if(auto old=slot.key.exchange(0,std::memory_order_acq_rel)){directoryFor(old).store(0,std::memory_order_release);evictions.fetch_add(1,std::memory_order_relaxed);}
+   replacement=(i+1)%slotCount;return &slot;
   }
   return nullptr;
  }
  bool deliver(uint64_t k,bool priority,std::span<uint8_t> raw)noexcept{
-  if(!k||cached(k))return true;
+  if(!k)return true;
   const auto id=size_t((k>>32)-1);const auto page=uint64_t(uint32_t(k));
-  if(id>=resources.size()||page>=resources[id].wave.pages())return true;
+  if(id>=resources.size()||page>=resources[id].wave.pages()||cached(k))return true;
   auto& r=resources[id];auto* dest=acquireSlot(k);
   if(!dest){dropped.fetch_add(1,std::memory_order_relaxed);if(priority)urgentDrops.fetch_add(1,std::memory_order_relaxed);return true;}
   auto n=r.wave.pageSamples(page);auto bytes=raw.first(n*r.wave.width);
   bool ok=readRaw(r.wave,page,bytes)&&(crc32Update(0xffffffffu,bytes)^0xffffffffu)==r.crc[size_t(page)]&&decodeStreamPage(r.wave,bytes,std::span<float>(dest->data).first(n));
   if(ok){dest->recent.store(true,std::memory_order_relaxed);dest->key.store(k,std::memory_order_release);reads.fetch_add(1,std::memory_order_relaxed);}
   else broken.store(true,std::memory_order_release);
-  dest->readers.store(0,std::memory_order_release);return ok;
+  dest->readers.store(0,std::memory_order_release);
+  if(ok)directoryFor(k).store(uint16_t(dest-cache.get()+1),std::memory_order_release);return ok;
  }
  void run() noexcept {
   std::array<uint8_t,streamPageFrames*2*4> raw{};unsigned idle=0;size_t cursor=0;
@@ -117,17 +122,17 @@ class DiskStreamer {
     auto& q=speculative[cursor++%requestCount];auto k=q.exchange(0,std::memory_order_acq_rel);
     if(k){work=true;++delivered;if(!deliver(k,false,raw))return;}if(stopping.load(std::memory_order_relaxed))return;
    }
-   if(!work){idle=std::min(24u,idle+1);std::this_thread::sleep_for(std::chrono::milliseconds(1+idle/8));}else idle=0;
+   if(!work){idle=std::min(240u,idle+1);std::this_thread::sleep_for(std::chrono::milliseconds(1+idle/80));}else idle=0;
   }
  }
 public:
- explicit DiskStreamer(std::ifstream&& file):input(std::move(file)),cache(std::make_unique<Slot[]>(sets*ways)){}
+ explicit DiskStreamer(std::ifstream&& file):input(std::move(file)),cache(std::make_unique<Slot[]>(slotCount)){}
  ~DiskStreamer(){stopping.store(true,std::memory_order_release);if(worker.joinable())worker.join();}
  DiskStreamer(const DiskStreamer&)=delete;DiskStreamer& operator=(const DiskStreamer&)=delete;
- static constexpr size_t cacheBytes(){return sets*ways*sizeof(Slot)+sizeof(DiskStreamer);}
- size_t indexBytes()const{size_t n=resources.capacity()*sizeof(Resource);for(auto& r:resources)n+=r.crc.capacity()*sizeof(uint32_t);return n;}
+ static constexpr size_t cacheBytes(){return slotCount*sizeof(Slot)+sizeof(DiskStreamer);}
+ size_t indexBytes()const{size_t n=resources.capacity()*sizeof(Resource);for(auto& r:resources)n+=r.crc.capacity()*sizeof(uint32_t)+size_t(r.wave.pages())*sizeof(std::atomic<uint16_t>);return n;}
  std::istream& file(){return input;} // loader only, before start
- size_t addResource(WaveLayout wave){resources.push_back({wave,{}});return resources.size()-1;}
+ size_t addResource(WaveLayout wave){resources.push_back({wave,{},{}});return resources.size()-1;}
  using ResidentPages=std::vector<std::pair<uint64_t,std::vector<float>>>;
  // One sequential pass verifies the sealed bytes and fingerprints their exact
  // PCM pages. Metadata/mapping read during indexing must match that same pass.
@@ -158,7 +163,9 @@ public:
    }
    auto i=it->second;auto& r=resources[i];const auto& w=r.wave;
    if(!skip(w.data))return false;
-   r.crc.resize(size_t(w.pages()));resident[i]->reserve(preload[i].size());
+   r.crc.resize(size_t(w.pages()));r.directory=std::make_unique<std::atomic<uint16_t>[]>(size_t(w.pages()));
+   for(uint64_t page=0;page<w.pages();++page)r.directory[page].store(0,std::memory_order_relaxed);
+   resident[i]->reserve(preload[i].size());
    for(uint64_t page=0;page<w.pages();++page){
     auto n=w.pageSamples(page);auto bytes=std::span<uint8_t>(raw).first(n*w.width);
     if(!fetch(bytes))return false;r.crc[size_t(page)]=crc32Update(0xffffffffu,bytes)^0xffffffffu;
@@ -176,7 +183,21 @@ public:
   for(auto& r:resources){WaveLayout checkedWave;if(!indexWave(input,r.wave.entry,checkedWave)||checkedWave!=r.wave)return false;}
   return true;
  }
- void start(){worker=std::thread([this]{run();});}
+ void start(){stopping.store(false,std::memory_order_release);worker=std::thread([this]{run();});}
+ // Control/QA only: all render owners must be quiescent. No file reopen or
+ // verification bypass. Each new timing case starts with only pinned pages.
+ bool clearCacheAtQuiescence(){
+  if(failed())return false;
+  stopping.store(true,std::memory_order_release);if(worker.joinable())worker.join();
+  for(size_t i=0;i<slotCount;++i)if(cache[i].readers.load(std::memory_order_acquire)!=0)return false;
+  if(failed())return false;
+  for(size_t i=0;i<slotCount;++i){
+   auto& slot=cache[i];if(auto old=slot.key.exchange(0,std::memory_order_acq_rel))directoryFor(old).store(0,std::memory_order_release);
+   slot.recent.store(false,std::memory_order_relaxed);
+  }
+  for(auto& q:urgent)q.store(0,std::memory_order_relaxed);for(auto& q:speculative)q.store(0,std::memory_order_relaxed);
+  replacement=0;start();return true;
+ }
  bool failed()const noexcept{return broken.load(std::memory_order_acquire);}
  uint64_t underruns()const noexcept{return misses.load(std::memory_order_relaxed);}
  uint64_t pagesRead()const noexcept{return reads.load(std::memory_order_relaxed);}
@@ -194,15 +215,15 @@ public:
  bool frame(size_t id,uint64_t frame,float& l,float& r) noexcept {
   if(failed()||id>=resources.size()||frame>=resources[id].wave.frames)return false;
   const auto& w=resources[id].wave;auto page=frame/streamPageFrames,k=key(id,page);
-  auto base=set(k)*ways;
-  for(size_t j=0;j<ways;++j){
-   auto& s=cache[base+j];if(s.key.load(std::memory_order_acquire)!=k)continue;
-   int count=s.readers.load(std::memory_order_relaxed);bool pinned=false;
+  const auto mark=directoryFor(k).load(std::memory_order_acquire);
+  if(mark){
+   auto& s=cache[mark-1];int count=s.readers.load(std::memory_order_relaxed);bool pinned=false;
    for(int attempt=0;attempt<3&&count>=0;++attempt)if(s.readers.compare_exchange_strong(count,count+1,std::memory_order_acquire,std::memory_order_relaxed)){pinned=true;break;}
-   if(!pinned)continue;
-   bool found=s.key.load(std::memory_order_acquire)==k;
-   if(found){s.recent.store(true,std::memory_order_relaxed);auto p=size_t(frame%streamPageFrames)*w.channels;l=s.data[p];r=w.channels==2?s.data[p+1]:l;}
-   s.readers.fetch_sub(1,std::memory_order_release);if(found)return true;
+   if(pinned){
+    bool found=s.key.load(std::memory_order_acquire)==k;
+    if(found){s.recent.store(true,std::memory_order_relaxed);auto p=size_t(frame%streamPageFrames)*w.channels;l=s.data[p];r=w.channels==2?s.data[p+1]:l;}
+    s.readers.fetch_sub(1,std::memory_order_release);if(found)return true;
+   }
   }
   misses.fetch_add(1,std::memory_order_relaxed);request(id,page,true);return false;
  }
