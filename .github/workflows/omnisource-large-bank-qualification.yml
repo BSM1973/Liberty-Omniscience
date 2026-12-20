@@ -1,0 +1,63 @@
+name: Omnisource - manual large bank qualification
+on:
+  workflow_dispatch:
+    inputs:
+      size_gb:
+        description: Synthetic bank payload size in decimal GB
+        required: true
+        type: choice
+        options: ['1', '5', '10', '20']
+        default: '1'
+      dense:
+        description: Physically allocate the file (requires free disk space)
+        type: boolean
+        default: false
+      strict:
+        description: Fail on cache misses, urgent drops or callback overruns
+        type: boolean
+        default: false
+permissions:
+  contents: read
+jobs:
+  qualify:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: macOS ARM64
+            os: macos-26
+            args: -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_BUILD_TYPE=Release
+          - name: Windows x64
+            os: windows-2022
+            args: -A x64
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure
+        run: cmake -S . -B build -DOMNI_PLUGIN=OFF ${{ matrix.args }}
+      - name: Build qualification tool
+        run: cmake --build build --config Release --target OmnisourceLargeBankQA --parallel 3
+      - name: Run large bank qualification
+        shell: bash
+        env:
+          SIZE_GB: ${{ inputs.size_gb }}
+          DENSE: ${{ inputs.dense }}
+          STRICT: ${{ inputs.strict }}
+        run: |
+          set -euo pipefail
+          args=(--gb "$SIZE_GB" --directory "$RUNNER_TEMP" --seconds 4)
+          if [[ "$DENSE" == "true" ]]; then args+=(--dense); fi
+          if [[ "$STRICT" == "true" ]]; then args+=(--strict); fi
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            ./build/Release/OmnisourceLargeBankQA.exe "${args[@]}" | tee omnisource-large-bank.csv
+          else
+            ./build/OmnisourceLargeBankQA "${args[@]}" | tee omnisource-large-bank.csv
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Omnisource-large-bank-${{ matrix.name }}-${{ inputs.size_gb }}GB
+          path: omnisource-large-bank.csv
+          if-no-files-found: warn

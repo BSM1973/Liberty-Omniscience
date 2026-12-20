@@ -93,6 +93,15 @@ int main(){
  sample.prefetch(corruptPage);auto deadline=std::chrono::steady_clock::now()+2s;while(!service->failed()&&std::chrono::steady_clock::now()<deadline)std::this_thread::sleep_for(1ms);
  if(!service->failed()||sample.frame(0,l,r))return 21;
  for(int i=0;i<40;++i)streamed.next(sl,sr);if(sl!=0||sr!=0)return 22;
+ // The new single-pass verifier must reject corrupted bytes even when
+ // untouched by playback, and an explicit reload can recover a repaired bank.
+ LoadedInstrument damaged;if(loadStreamedInstrument(path,damaged,budget)||!damaged.samples.empty())return 27;
+ {std::fstream f(path,std::ios::in|std::ios::out|std::ios::binary);if(!f)return 28;f.seekp(std::streamoff(sample.wave.entry.offset+sample.wave.data+corruptFrame*8));char original=char(std::bit_cast<uint32_t>(value(corruptFrame))&255);if(!f.write(&original,1).flush())return 29;}
+ LoadedInstrument repaired;uint32_t recoveredCRC=0;
+ if(!loadStreamedInstrument(path,repaired,budget,&recoveredCRC)||recoveredCRC!=crc||repaired.streamService->failed())return 30;
+ const auto& recoveredSample=*repaired.samples[0].streamed;auto recoverDeadline=std::chrono::steady_clock::now()+2s;
+ bool recovered=false;do{recovered=recoveredSample.frame(corruptFrame,l,r);if(!recovered)std::this_thread::sleep_for(1ms);}while(!recovered&&std::chrono::steady_clock::now()<recoverDeadline);
+ if(!recovered||l!=value(corruptFrame)||r!=-l)return 31;
  std::cout<<"Streaming QA: "<<frames<<" stereo frames, "<<streamedMemory(bank)<<" resident bytes, "<<service->pagesRead()<<" disk pages, "<<service->underruns()<<" cache misses (including deliberate cold reads), integrity fail-closed\n";
  diskEngine.reset();ramEngine.reset();streamed.stop();ram.stop();
  return 0;

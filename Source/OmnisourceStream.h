@@ -9,12 +9,14 @@
 #include <memory>
 #include <thread>
 #include <cmath>
+#include <map>
 
 namespace cosmos::omnisource {
 inline constexpr uint64_t streamPageFrames=4096;
 // RIFF resources can be indexed without allocating or reading their full PCM.
 struct WaveLayout {
  Entry entry{};uint64_t data=0,frames=0;unsigned type=0,channels=0,rate=0,width=0;
+ bool operator==(const WaveLayout&)const=default;
  uint64_t pages()const{return (frames+streamPageFrames-1)/streamPageFrames;}
  size_t pageSamples(uint64_t page)const{return size_t(std::min(streamPageFrames,frames-page*streamPageFrames))*channels;}
 };
@@ -56,47 +58,64 @@ inline bool decodeStreamPage(const WaveLayout& w,std::span<const uint8_t> bytes,
  return true;
 }
 class DiskStreamer {
- static constexpr size_t sets=32,ways=4,requestCount=256;
+ static constexpr size_t sets=16,ways=8,requestCount=256;
  static constexpr int writer=-1;
  struct Slot {
-  std::atomic<int> readers{0};std::atomic<uint64_t> key{0};
+  std::atomic<int> readers{0};std::atomic<uint64_t> key{0};std::atomic<bool> recent{false};
   std::array<float,streamPageFrames*2> data{};
  };
  struct Resource {WaveLayout wave;std::vector<uint32_t> crc;};
  std::ifstream input;
  std::vector<Resource> resources;
  std::unique_ptr<Slot[]> cache;
- std::array<std::atomic<uint64_t>,requestCount> requests{};
+ using Queue=std::array<std::atomic<uint64_t>,requestCount>;
+ Queue urgent{},speculative{};
  std::array<unsigned,sets> replacement{};
  std::thread worker;
  std::atomic<bool> stopping{false},broken{false};
- std::atomic<uint64_t> misses{0},reads{0},dropped{0};
+ std::atomic<uint64_t> misses{0},reads{0},dropped{0},urgentDrops{0},evictions{0};
  static_assert(std::atomic<uint64_t>::is_always_lock_free&&std::atomic<int>::is_always_lock_free&&std::atomic<bool>::is_always_lock_free);
  static uint64_t key(size_t id,uint64_t page){return (uint64_t(id+1)<<32)|page;}
  static uint64_t hash(uint64_t x){x^=x>>33;x*=0xff51afd7ed558ccdull;x^=x>>33;return x;}
  size_t set(uint64_t k)const{return size_t(hash(k))%sets;}
- bool cached(uint64_t k)const noexcept {auto i=set(k)*ways;for(size_t j=0;j<ways;++j)if(cache[i+j].key.load(std::memory_order_acquire)==k)return true;return false;}
+ bool cached(uint64_t k,bool touch=false)const noexcept {auto i=set(k)*ways;for(size_t j=0;j<ways;++j)if(cache[i+j].key.load(std::memory_order_acquire)==k){if(touch)cache[i+j].recent.store(true,std::memory_order_relaxed);return true;}return false;}
  bool readRaw(const WaveLayout& w,uint64_t page,std::span<uint8_t> raw){
   input.clear();return readSlice(input,w.entry,w.data+page*streamPageFrames*w.channels*w.width,raw);
  }
+ Slot* acquireSlot(uint64_t k)noexcept{
+  auto index=set(k);
+  // Empty slots first. Then give recently used pages a second chance.
+  for(int pass=0;pass<3;++pass)for(size_t j=0;j<ways;++j){
+   auto i=(replacement[index]+j)%ways;auto& slot=cache[index*ways+i];
+   if(pass==0&&slot.key.load(std::memory_order_relaxed)!=0)continue;
+   if(pass==1&&slot.recent.exchange(false,std::memory_order_relaxed))continue;
+   int zero=0;if(!slot.readers.compare_exchange_strong(zero,writer,std::memory_order_acquire,std::memory_order_relaxed))continue;
+   if(slot.key.exchange(0,std::memory_order_acq_rel)!=0)evictions.fetch_add(1,std::memory_order_relaxed);
+   replacement[index]=unsigned((i+1)%ways);return &slot;
+  }
+  return nullptr;
+ }
+ bool deliver(uint64_t k,bool priority,std::span<uint8_t> raw)noexcept{
+  if(!k||cached(k))return true;
+  const auto id=size_t((k>>32)-1);const auto page=uint64_t(uint32_t(k));
+  if(id>=resources.size()||page>=resources[id].wave.pages())return true;
+  auto& r=resources[id];auto* dest=acquireSlot(k);
+  if(!dest){dropped.fetch_add(1,std::memory_order_relaxed);if(priority)urgentDrops.fetch_add(1,std::memory_order_relaxed);return true;}
+  auto n=r.wave.pageSamples(page);auto bytes=raw.first(n*r.wave.width);
+  bool ok=readRaw(r.wave,page,bytes)&&(crc32Update(0xffffffffu,bytes)^0xffffffffu)==r.crc[size_t(page)]&&decodeStreamPage(r.wave,bytes,std::span<float>(dest->data).first(n));
+  if(ok){dest->recent.store(true,std::memory_order_relaxed);dest->key.store(k,std::memory_order_release);reads.fetch_add(1,std::memory_order_relaxed);}
+  else broken.store(true,std::memory_order_release);
+  dest->readers.store(0,std::memory_order_release);return ok;
+ }
  void run() noexcept {
-  std::array<uint8_t,streamPageFrames*2*4> raw{};unsigned idle=0;
+  std::array<uint8_t,streamPageFrames*2*4> raw{};unsigned idle=0;size_t cursor=0;
   while(!stopping.load(std::memory_order_acquire)&&!broken.load(std::memory_order_acquire)){
    bool work=false;
-   for(auto& q:requests){
-    auto k=q.exchange(0,std::memory_order_acq_rel);if(!k||cached(k))continue;work=true;
-    const auto id=size_t((k>>32)-1);const auto page=uint64_t(uint32_t(k));
-    if(id>=resources.size()||page>=resources[id].wave.pages())continue;
-    auto& r=resources[id];const auto index=set(k);Slot* dest=nullptr;
-    for(size_t j=0;j<ways;++j){auto& s=cache[index*ways+(replacement[index]+j)%ways];int zero=0;if(s.readers.compare_exchange_strong(zero,writer,std::memory_order_acquire,std::memory_order_relaxed)){dest=&s;replacement[index]=unsigned((replacement[index]+j+1)%ways);break;}}
-    if(!dest){dropped.fetch_add(1,std::memory_order_relaxed);continue;}
-    dest->key.store(0,std::memory_order_release);
-    auto n=r.wave.pageSamples(page);auto bytes=std::span<uint8_t>(raw).first(n*r.wave.width);
-    bool ok=readRaw(r.wave,page,bytes)&&(crc32Update(0xffffffffu,bytes)^0xffffffffu)==r.crc[size_t(page)]&&decodeStreamPage(r.wave,bytes,std::span<float>(dest->data).first(n));
-    if(ok){dest->key.store(k,std::memory_order_release);reads.fetch_add(1,std::memory_order_relaxed);}
-    else broken.store(true,std::memory_order_release);
-    dest->readers.store(0,std::memory_order_release);
-    if(!ok||stopping.load(std::memory_order_relaxed))break;
+   for(auto& q:urgent){auto k=q.exchange(0,std::memory_order_acq_rel);if(k){work=true;if(!deliver(k,true,raw))return;}if(stopping.load(std::memory_order_relaxed))return;}
+   // Bound speculative work before checking urgent requests again.
+   unsigned delivered=0;for(size_t j=0;j<requestCount&&delivered<8;++j){
+    auto& q=speculative[cursor++%requestCount];auto k=q.exchange(0,std::memory_order_acq_rel);
+    if(k){work=true;++delivered;if(!deliver(k,false,raw))return;}if(stopping.load(std::memory_order_relaxed))return;
    }
    if(!work){idle=std::min(24u,idle+1);std::this_thread::sleep_for(std::chrono::milliseconds(1+idle/8));}else idle=0;
   }
@@ -109,17 +128,52 @@ public:
  size_t indexBytes()const{size_t n=resources.capacity()*sizeof(Resource);for(auto& r:resources)n+=r.crc.capacity()*sizeof(uint32_t);return n;}
  std::istream& file(){return input;} // loader only, before start
  size_t addResource(WaveLayout wave){resources.push_back({wave,{}});return resources.size()-1;}
- // Verify and fingerprint every page on the loader thread; never retain full PCM.
- bool scan(size_t id,const std::vector<uint64_t>& preload,std::vector<std::pair<uint64_t,std::vector<float>>>& resident){
-  auto& r=resources[id];r.crc.resize(size_t(r.wave.pages()));resident.reserve(preload.size());
-  std::array<uint8_t,streamPageFrames*2*4> raw{};std::array<float,streamPageFrames*2> pcm{};
-  for(uint64_t p=0;p<r.wave.pages();++p){
-   size_t n=r.wave.pageSamples(p);auto bytes=std::span<uint8_t>(raw).first(n*r.wave.width);
-   if(!readRaw(r.wave,p,bytes))return false;
-   r.crc[size_t(p)]=crc32Update(0xffffffffu,bytes)^0xffffffffu;
-   if(!decodeStreamPage(r.wave,bytes,std::span<float>(pcm).first(n)))return false;
-   if(std::binary_search(preload.begin(),preload.end(),p))resident.emplace_back(p,std::vector<float>(pcm.begin(),pcm.begin()+n));
+ using ResidentPages=std::vector<std::pair<uint64_t,std::vector<float>>>;
+ // One sequential pass verifies the sealed bytes and fingerprints their exact
+ // PCM pages. Metadata/mapping read during indexing must match that same pass.
+ bool scanVerified(const std::vector<Entry>& entries,uint32_t expected,
+                   std::span<const uint8_t> manifest,std::span<const uint8_t> mapping,
+                   const std::vector<std::vector<uint64_t>>& preload,const std::vector<ResidentPages*>& resident){
+  if(resources.size()!=preload.size()||resources.size()!=resident.size()||entries.empty())return false;
+  std::map<uint64_t,size_t> byOffset;for(size_t i=0;i<resources.size();++i)byOffset.emplace(resources[i].wave.entry.offset,i);
+  input.clear();input.seekg(0);if(!input)return false;
+  uint32_t state=0xffffffffu;std::array<uint8_t,65536> raw{};std::array<float,streamPageFrames*2> pcm{};
+  auto fetch=[&](std::span<uint8_t> dest){if(!input.read(reinterpret_cast<char*>(dest.data()),std::streamsize(dest.size())))return false;state=crc32Update(state,dest);return true;};
+  auto skip=[&](uint64_t n,std::span<const uint8_t> guard={}){
+   if(!guard.empty()&&guard.size()!=n)return false;size_t pos=0;
+   while(n){auto bytes=std::span<uint8_t>(raw).first(size_t(std::min<uint64_t>(n,raw.size())));
+    if(!fetch(bytes)||(!guard.empty()&&!std::equal(bytes.begin(),bytes.end(),guard.begin()+pos)))return false;
+    pos+=bytes.size();n-=bytes.size();
+   }return true;
+  };
+  uint64_t length=entries.back().offset+entries.back().size;
+  if(entries.front().offset!=16+uint64_t(entries.size())*24)return false;
+  std::vector<uint8_t> header(size_t(entries.front().offset));std::vector<Entry> actual;
+  if(!fetch(header)||!readIndex(header,length,actual)||actual!=entries)return false;
+  for(const auto& e:entries){
+   auto it=byOffset.find(e.offset);
+   if(it==byOffset.end()){
+    auto guard=e.kind==Kind::manifest?manifest:e.kind==Kind::mapping?mapping:std::span<const uint8_t>{};
+    if(!skip(e.size,guard))return false;continue;
+   }
+   auto i=it->second;auto& r=resources[i];const auto& w=r.wave;
+   if(!skip(w.data))return false;
+   r.crc.resize(size_t(w.pages()));resident[i]->reserve(preload[i].size());
+   for(uint64_t page=0;page<w.pages();++page){
+    auto n=w.pageSamples(page);auto bytes=std::span<uint8_t>(raw).first(n*w.width);
+    if(!fetch(bytes))return false;r.crc[size_t(page)]=crc32Update(0xffffffffu,bytes)^0xffffffffu;
+    bool pinned=std::binary_search(preload[i].begin(),preload[i].end(),page);
+    // Integer PCM is valid by construction; float PCM still needs finite checks.
+    if((pinned||w.type==3)&&!decodeStreamPage(w,bytes,std::span<float>(pcm).first(n)))return false;
+    if(pinned)resident[i]->emplace_back(page,std::vector<float>(pcm.begin(),pcm.begin()+n));
+   }
+   if(!skip(e.size-w.data-w.frames*w.channels*w.width))return false;
   }
+  if((state^0xffffffffu)!=expected)return false;
+  // Recheck the small structural reads after the full verified pass.
+  uint32_t identity=0;uint64_t finalLength=0;std::vector<Entry> checked;
+  if(!inspectSealed(input,checked,identity,finalLength)||identity!=expected||finalLength!=length||checked!=entries)return false;
+  for(auto& r:resources){WaveLayout checkedWave;if(!indexWave(input,r.wave.entry,checkedWave)||checkedWave!=r.wave)return false;}
   return true;
  }
  void start(){worker=std::thread([this]{run();});}
@@ -127,12 +181,14 @@ public:
  uint64_t underruns()const noexcept{return misses.load(std::memory_order_relaxed);}
  uint64_t pagesRead()const noexcept{return reads.load(std::memory_order_relaxed);}
  uint64_t droppedRequests()const noexcept{return dropped.load(std::memory_order_relaxed);}
- void request(size_t id,uint64_t page) noexcept {
+ uint64_t droppedUrgent()const noexcept{return urgentDrops.load(std::memory_order_relaxed);}
+ uint64_t evictedPages()const noexcept{return evictions.load(std::memory_order_relaxed);}
+ void request(size_t id,uint64_t page,bool priority=false) noexcept {
   if(failed()||id>=resources.size()||page>=resources[id].wave.pages())return;
-  auto k=key(id,page);if(cached(k))return;
-  size_t slot=size_t(hash(k))%requestCount;
-  for(size_t j=0;j<8;++j){auto& q=requests[(slot+j)%requestCount];auto old=q.load(std::memory_order_relaxed);if(old==k)return;if(old==0&&q.compare_exchange_strong(old,k,std::memory_order_release,std::memory_order_relaxed))return;}
-  dropped.fetch_add(1,std::memory_order_relaxed);
+  auto k=key(id,page);if(cached(k,true))return;
+  size_t slot=size_t(hash(k))%requestCount;auto& queue=priority?urgent:speculative;
+  for(size_t j=0;j<8;++j){auto& q=queue[(slot+j)%requestCount];auto old=q.load(std::memory_order_relaxed);if(old==k)return;if(old==0&&q.compare_exchange_strong(old,k,std::memory_order_release,std::memory_order_relaxed))return;}
+  dropped.fetch_add(1,std::memory_order_relaxed);if(priority)urgentDrops.fetch_add(1,std::memory_order_relaxed);
  }
  // No wait, lock, allocation, file access or refcount ownership on audio threads.
  bool frame(size_t id,uint64_t frame,float& l,float& r) noexcept {
@@ -145,10 +201,10 @@ public:
    for(int attempt=0;attempt<3&&count>=0;++attempt)if(s.readers.compare_exchange_strong(count,count+1,std::memory_order_acquire,std::memory_order_relaxed)){pinned=true;break;}
    if(!pinned)continue;
    bool found=s.key.load(std::memory_order_acquire)==k;
-   if(found){auto p=size_t(frame%streamPageFrames)*w.channels;l=s.data[p];r=w.channels==2?s.data[p+1]:l;}
+   if(found){s.recent.store(true,std::memory_order_relaxed);auto p=size_t(frame%streamPageFrames)*w.channels;l=s.data[p];r=w.channels==2?s.data[p+1]:l;}
    s.readers.fetch_sub(1,std::memory_order_release);if(found)return true;
   }
-  misses.fetch_add(1,std::memory_order_relaxed);request(id,page);return false;
+  misses.fetch_add(1,std::memory_order_relaxed);request(id,page,true);return false;
  }
 };
 struct StreamedSample {

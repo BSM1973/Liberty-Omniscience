@@ -9,7 +9,7 @@
 #include <limits>
 namespace cosmos::omnisource {
 enum class Kind : uint32_t { manifest=1,mapping=2,audio=3,image=4,preview=5 };
-struct Entry { Kind kind; uint32_t id; uint64_t offset,size; };
+struct Entry { Kind kind; uint32_t id; uint64_t offset,size; bool operator==(const Entry&)const=default; };
 inline bool readIndex(std::span<const uint8_t> header,uint64_t fileSize,std::vector<Entry>& out){
  out.clear();
  constexpr std::array<uint8_t,8> magic={'O','M','N','I','S','R','C',0};

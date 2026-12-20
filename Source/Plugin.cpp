@@ -206,10 +206,12 @@ public:
     if(!file.existsAsFile()||!path.endsWithIgnoreCase(".omnisource")||path.length()>4096||size<=0||size>juce::int64(cosmos::omnisource::streamContainerLimit))return juce::String::fromUTF8("Banque absente ou supérieure à 64 Gio.");
     try{
       std::ifstream input(std::filesystem::u8path(path.toStdString()),std::ios::binary);
-      uint32_t identity=0;std::vector<cosmos::omnisource::Entry> index;
-      if(!input||!cosmos::omnisource::openVerified(input,index,&identity)||(expected>=0&&juce::int64(identity)!=expected))
+      uint32_t identity=0;uint64_t length=0;std::vector<cosmos::omnisource::Entry> index;
+      if(!input||!cosmos::omnisource::inspectSealed(input,index,identity,length)||(expected>=0&&juce::int64(identity)!=expected))
         return juce::String::fromUTF8("Banque corrompue ou différente du projet enregistré.");
-      for(const auto& e:acousticCache)if(e.path==path&&e.size==size&&e.checksum==identity&&(!e.bank->streamService||!e.bank->streamService->failed())){targetPath=path;targetChecksum=identity;targetSlot.store(e.bank.get(),std::memory_order_release);return {};}
+      for(const auto& e:acousticCache)if(e.path==path&&e.size==size&&e.checksum==identity&&(!e.bank->streamService||!e.bank->streamService->failed())){
+        uint32_t actual=0;if(!cosmos::omnisource::containerChecksum(input,length,actual)||actual!=identity||file.getSize()!=size||file.getLastModificationTime()!=stamp)return juce::String::fromUTF8("Banque corrompue ou modifiée.");
+        targetPath=path;targetChecksum=identity;targetSlot.store(e.bank.get(),std::memory_order_release);return {};}
       auto bank=std::make_unique<AcousticBank>();
       const size_t available=acousticLimit-acousticBytes,budget=available/sizeof(float);uint32_t decodedIdentity=0;
       bool loaded=false;

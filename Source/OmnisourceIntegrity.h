@@ -3,8 +3,19 @@
 namespace cosmos::omnisource {
 // CRC-32/ISO-HDLC detects accidental corruption, not authenticity.
 inline uint32_t crc32Update(uint32_t state,std::span<const uint8_t> bytes){
- static constexpr auto table=[](){std::array<uint32_t,256> t{};for(uint32_t i=0;i<256;++i){auto c=i;for(int j=0;j<8;++j)c=(c>>1)^((c&1)?0xedb88320u:0u);t[i]=c;}return t;}();
- for(auto b:bytes)state=(state>>8)^table[(state^b)&255];return state;
+ // Slicing-by-eight preserves the same ISO-HDLC CRC on either endianness.
+ static constexpr auto table=[](){
+  std::array<std::array<uint32_t,256>,8> t{};
+  for(uint32_t i=0;i<256;++i){auto c=i;for(int j=0;j<8;++j)c=(c>>1)^((c&1)?0xedb88320u:0u);t[0][i]=c;}
+  for(size_t n=1;n<t.size();++n)for(size_t i=0;i<256;++i){auto c=t[n-1][i];t[n][i]=(c>>8)^t[0][c&255];}
+  return t;
+ }();
+ auto le=[](const uint8_t* p){return uint32_t(p[0])|(uint32_t(p[1])<<8)|(uint32_t(p[2])<<16)|(uint32_t(p[3])<<24);};
+ size_t i=0;for(;bytes.size()-i>=8;i+=8){
+  uint32_t a=state^le(bytes.data()+i),b=le(bytes.data()+i+4);
+  state=table[7][a&255]^table[6][(a>>8)&255]^table[5][(a>>16)&255]^table[4][a>>24]^table[3][b&255]^table[2][(b>>8)&255]^table[1][(b>>16)&255]^table[0][b>>24];
+ }
+ for(;i<bytes.size();++i)state=(state>>8)^table[0][(state^bytes[i])&255];return state;
 }
 inline bool containerChecksum(std::istream& in,uint64_t length,uint32_t& result){
  result=0;in.seekg(0,std::ios::beg);if(!in)return false;
@@ -28,16 +39,21 @@ inline bool writeVerified(std::ostream& out,std::span<const Payload> payloads){
  uint32_t crc=state^0xffffffffu;std::array<uint8_t,12> footer{};std::copy(integrityMagic.begin(),integrityMagic.end(),footer.begin());for(unsigned i=0;i<4;++i)footer[8+i]=uint8_t(crc>>(8*i));
  return bool(out.write(reinterpret_cast<const char*>(footer.data()),12).flush());
 }
-inline bool openVerified(std::istream& in,std::vector<Entry>& out,uint32_t* checksum=nullptr){
+// Header/footer inspection alone is NOT integrity validation.
+inline bool inspectSealed(std::istream& in,std::vector<Entry>& out,uint32_t& checksum,uint64_t& length){
  out.clear();in.seekg(0,std::ios::end);auto end=in.tellg();if(end<std::streampos(28))return false;
- uint64_t length=uint64_t(end)-12;in.seekg(std::streamoff(length));std::array<uint8_t,12> footer{};
+ length=uint64_t(end)-12;in.seekg(std::streamoff(length));std::array<uint8_t,12> footer{};
  if(!in.read(reinterpret_cast<char*>(footer.data()),12)||!std::equal(integrityMagic.begin(),integrityMagic.end(),footer.begin()))return false;
  uint32_t expected=0;for(unsigned i=0;i<4;++i)expected|=uint32_t(footer[8+i])<<(8*i);
  std::vector<Entry> entries;if(!openContainer(in,entries))return false;
  uint64_t cursor=16+uint64_t(entries.size())*24;
  for(auto& e:entries){if(e.offset!=cursor||cursor>length||e.size>length-cursor)return false;cursor+=e.size;}
  if(cursor!=length)return false;
- uint32_t actual=0;if(!containerChecksum(in,length,actual)||actual!=expected)return false;
+ checksum=expected;out.swap(entries);return true;
+}
+inline bool openVerified(std::istream& in,std::vector<Entry>& out,uint32_t* checksum=nullptr){
+ out.clear();std::vector<Entry> entries;uint32_t expected=0,actual=0;uint64_t length=0;
+ if(!inspectSealed(in,entries,expected,length)||!containerChecksum(in,length,actual)||actual!=expected)return false;
  if(checksum)*checksum=actual;out.swap(entries);return true;
 }
 }

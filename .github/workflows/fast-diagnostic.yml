@@ -35,6 +35,14 @@ jobs:
         run: cmake --build build --config Release --parallel 3
       - name: DSP tests
         run: ctest --test-dir build -C Release --output-on-failure
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Omnisource-LargeBank-QA-${{ matrix.name }}
+          path: |
+            build/OmnisourceLargeBankQA
+            build/Release/OmnisourceLargeBankQA.exe
+            docs/OMNISOURCE-v1.1.6-QA.md
+          if-no-files-found: error
       - name: AddressSanitizer lifetime gate qualification
         if: runner.os == 'macOS'
         shell: bash

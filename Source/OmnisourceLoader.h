@@ -49,8 +49,8 @@ inline bool loadInstrument(std::istream& in,LoadedInstrument& out,size_t maxSamp
  if(!prepareMidiLookup(bank))return false;
  if(checksum)*checksum=verified;out=std::move(bank);return true;
 }
-// Disk-backed banks preserve the v1 envelope. The caller has verified the
-// exact open file handle; this function never reopens by path.
+// Disk-backed banks preserve the v1 envelope. Index/footer inspection is
+// only a plan: the exact open handle is verified in scanVerified before publication.
 inline constexpr uint64_t streamContainerLimit=64ull*1024*1024*1024;
 inline constexpr uint64_t streamThreshold=16ull*1024*1024;
 inline size_t streamedMemory(const LoadedInstrument& bank){
@@ -63,8 +63,8 @@ inline bool loadStreamedInstrument(std::ifstream&& file,const std::vector<Entry>
  LoadedInstrument bank;bank.streamService=std::make_shared<DiskStreamer>(std::move(file));auto& service=*bank.streamService;auto& in=service.file();
  auto find=[&](Kind kind)->const Entry*{for(auto& e:entries)if(e.kind==kind)return &e;return nullptr;};
  auto read=[&](const Entry& e,size_t cap,std::vector<uint8_t>& bytes){if(e.size>cap)return false;bytes.resize(size_t(e.size));return readSlice(in,e,0,bytes);};
- std::vector<uint8_t> bytes;auto m=find(Kind::manifest),mapping=find(Kind::mapping);
- if(!m||!mapping||!read(*m,8192,bytes)||!decodeMetadata(bytes,bank.metadata)||!metadataReferences(bank.metadata,entries)||!read(*mapping,16*1024*1024,bytes))return false;
+ std::vector<uint8_t> bytes,manifest;auto m=find(Kind::manifest),mapping=find(Kind::mapping);
+ if(!m||!mapping||!read(*m,8192,manifest)||!decodeMetadata(manifest,bank.metadata)||!metadataReferences(bank.metadata,entries)||!read(*mapping,16*1024*1024,bytes))return false;
  std::string error;if(!sfzMapping(std::string_view(reinterpret_cast<const char*>(bytes.data()),bytes.size()),bank.regions,error)||bank.regions.size()>4096)return false;
  std::map<uint32_t,const Entry*> audio;for(auto& e:entries)if(e.kind==Kind::audio)audio.emplace(e.id,&e);
  std::map<uint32_t,size_t> loaded;std::vector<std::shared_ptr<StreamedSample>> samples;
@@ -103,17 +103,16 @@ inline bool loadStreamedInstrument(std::ifstream&& file,const std::vector<Entry>
   auto& p=preload[i];const auto& w=samples[i]->wave;
   auto orig=p;for(auto page:orig)if(page+1<w.pages()&&!std::binary_search(orig.begin(),orig.end(),page+1)&&reserve(w.pageSamples(page+1)*sizeof(float)+sizeof(std::pair<uint64_t,std::vector<float>>)))p.push_back(page+1);
   std::sort(p.begin(),p.end());p.erase(std::unique(p.begin(),p.end()),p.end());
-  if(!service.scan(i,p,samples[i]->resident))return false;
  }
- // Reject mutation during preparation, before publishing any pointers.
- std::vector<Entry> checked;uint32_t identity=0;if(!openVerified(in,checked,&identity)||identity!=verified)return false;
+ std::vector<DiskStreamer::ResidentPages*> resident;for(auto& sample:samples)resident.push_back(&sample->resident);
+ if(!service.scanVerified(entries,verified,manifest,bytes,preload,resident))return false;
  if(!prepareMidiLookup(bank)||streamedMemory(bank)>maxBytes)return false;
  service.start();out=std::move(bank);return true;
 }
 inline bool loadStreamedInstrument(const std::filesystem::path& path,LoadedInstrument& out,size_t maxBytes,uint32_t* checksum=nullptr){
  out={};std::error_code ec;const auto size=std::filesystem::file_size(path,ec);if(ec||size>streamContainerLimit||maxBytes<DiskStreamer::cacheBytes())return false;
- std::ifstream file(path,std::ios::binary);std::vector<Entry> entries;uint32_t identity=0;
- if(!file||!openVerified(file,entries,&identity)||!loadStreamedInstrument(std::move(file),entries,identity,out,maxBytes))return false;
+ std::ifstream file(path,std::ios::binary);std::vector<Entry> entries;uint32_t identity=0;uint64_t length=0;
+ if(!file||!inspectSealed(file,entries,identity,length)||!loadStreamedInstrument(std::move(file),entries,identity,out,maxBytes))return false;
  if(checksum)*checksum=identity;return true;
 }
 inline bool validatePerformanceMapping(const LoadedInstrument& bank,int& lo,int& hi,int& def,bool& advanced){

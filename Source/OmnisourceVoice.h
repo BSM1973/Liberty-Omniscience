@@ -69,7 +69,8 @@ struct MultisampleVoice {
   if(!sample.stream){left=channel(0);right=sample.channels==2?channel(1):left;}
   else {
    auto& source=*sample.stream;
-   auto prefetch=[&](double pos,uint64_t& previous){const auto page=uint64_t(pos)/streamPageFrames;if(previous!=page){previous=page;source.prefetch(page);source.prefetch(page+1);}};
+   auto prefetch=[&](double pos,uint64_t& previous){const auto frame=uint64_t(pos),page=frame/streamPageFrames,checkpoint=frame/(streamPageFrames/4);if(previous!=checkpoint){previous=checkpoint;source.prefetch(page);source.prefetch(page+1);source.prefetch(page+2);
+    const double speed=step*(std::isfinite(pitchRatio)?std::clamp(pitchRatio,1./256.,256.):1.);if(speed>2)source.prefetch(page+3);if(speed>8)source.prefetch(page+4);}};
    auto readStereo=[&](double pos,bool wrapEdge,float& l,float& r){
     const auto a=uint64_t(pos);auto b=std::min(a+1,uint64_t(limit)-1);const float t=float(pos-double(a));
     if(wrapEdge&&double(a+1)>=loopLimit)b=uint64_t(loopBegin);
