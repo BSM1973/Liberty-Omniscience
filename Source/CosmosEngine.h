@@ -133,9 +133,9 @@ struct Voice {
     std::array<float,matrixCount> routeSmooth{},routeView{};std::array<bool,matrixCount> routeInit{};std::array<float,lfoCount> lfoFeedback{},lfoPhaseView{};
     std::array<std::array<HybridVoice,oscillatorCount>,layers> hybrid{};
     std::array<std::array<omnisource::AcousticPlayback,oscillatorCount>,layers> acousticVoice{};
-    bool acousticHistory=false;
+    bool acousticHistory=false,acousticReleased=false;
     void reset() noexcept {
-        acousticVoice={};acousticHistory=false;
+        acousticVoice={};acousticHistory=false;acousticReleased=false;
         active=held=false;browserPreview=false;note=channel=0;velocity=0;age=0;
         phase={};low={};lowR={};env={};filterEnv={};lfo={};modEnv={};
         routeSmooth={};routeView={};routeInit={};lfoFeedback={};lfoPhaseView={};
@@ -146,7 +146,7 @@ struct Voice {
         for(auto& pair:filtersR)for(auto& f:pair)f.reset();
         resetReady=true;
     }
-    void stop() noexcept {held=false;for(auto& e:env)e.stop();for(auto& e:filterEnv)e.stop();for(auto& e:modEnv)e.stop();}
+    void stop() noexcept {held=false;if(!acousticReleased){acousticReleased=true;if(acousticHistory)for(auto& row:acousticVoice)for(auto& voice:row)if(voice.bank)voice.release();}for(auto& e:env)e.stop();for(auto& e:filterEnv)e.stop();for(auto& e:modEnv)e.stop();}
 };
 class Engine {
     double sr=48000;
@@ -392,7 +392,7 @@ public:
             float x=0,xR=0;
             double pitchDt=dt[k];if(modulation[k][4]!=0)pitchDt=std::clamp(pitchDt*std::exp2(std::clamp(double(modulation[k][4]),-4.,4.)),0.,.45);
             auto pitchFor=[&](int o){float v=individualOsc[k]?oscMod[k][o][0]:0.f;return v==0?pitchDt:std::clamp(dt[k]*std::exp2(std::clamp(double(modulation[k][4]+v),-4.,4.)),0.,.45);};
-            auto renderOsc=[&](int o,float& right){const auto& base=prepared[k][o];if(auto* bank=p.acoustic[o]){a.acousticHistory=true;if(base.level<=0){right=0;return 0.f;}auto& voice=a.acousticVoice[k][o];if(voice.bank!=bank)voice.select(*bank,a.note,std::clamp(int(std::lround(a.velocity*127)),1,127),sr);float left=0;double ratio=acousticPitch[k][o];if(lfoOsc[k])ratio*=std::exp2(std::clamp(double(modulation[k][4]+(individualOsc[k]?oscMod[k][o][0]:0.f)),-4.,4.));voice.next(left,right,ratio);if(base.drive>0){const float d=1.f+12.f*base.drive,norm=acousticDriveNorm[k][o];left=std::tanh(d*left)/norm;right=std::tanh(d*right)/norm;}right*=base.level;return left*base.level;}if(tiled[k][o]){right=tile[k][o][j];a.hybrid[k][o].observeMode(base,sources[k][o],right,right);return right;}
+            auto renderOsc=[&](int o,float& right){const auto& base=prepared[k][o];if(auto* bank=p.acoustic[o]){a.acousticHistory=true;if(base.level<=0){right=0;return 0.f;}auto& voice=a.acousticVoice[k][o];if(voice.bank!=bank)voice.select(*bank,a.note,std::clamp(int(std::lround(a.velocity*127)),1,127),sr,a.acousticReleased);float left=0;double ratio=acousticPitch[k][o];if(lfoOsc[k])ratio*=std::exp2(std::clamp(double(modulation[k][4]+(individualOsc[k]?oscMod[k][o][0]:0.f)),-4.,4.));voice.next(left,right,ratio);if(base.drive>0){const float d=1.f+12.f*base.drive,norm=acousticDriveNorm[k][o];left=std::tanh(d*left)/norm;right=std::tanh(d*right)/norm;}right*=base.level;return left*base.level;}if(tiled[k][o]){right=tile[k][o][j];a.hybrid[k][o].observeMode(base,sources[k][o],right,right);return right;}
               // No active oscillator modulation: preserve the exact prepared pitch and oscillator state.
               if(!lfoOsc[k])return renderHybrid(a.hybrid[k][o],base,sources[k][o],dt[k],sr,analog,patch.bpm,&right);
               auto mod=[&](int d){return modulation[k][d]+(individualOsc[k]?oscMod[k][o][d-4]:0.f);};

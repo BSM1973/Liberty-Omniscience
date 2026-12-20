@@ -205,6 +205,47 @@ int main(){
  if(!poly.bind(chord,48000)||!poly.noteOn(1,60,127)||!poly.noteOn(2,60,127))return 97;
  poly.next(l,r);if(!std::isfinite(l)||!std::isfinite(r)||l!=std::numeric_limits<float>::max()||r!=l)return 98;
  poly.unbind();
+ // Explicit source-frame loop points, inclusive end and inherited articulation.
+ const auto loopMapping="<global> offset=1 end=7 <group> loop_mode=loop_sustain loop_start=2 loop_end=5 <region> sample=3.wav key=60 <group> trigger=release <region> sample=3.wav key=60";
+ if(!sfzMapping(loopMapping,regions,error)||regions.size()!=2||regions[0].loop!=LoopMode::sustain||regions[1].trigger!=Trigger::release||regions[1].loop!=LoopMode::noLoop)return 99;
+ const std::array<float,8> ramp{0,.125f,.25f,.375f,.5f,.625f,.75f,.875f};
+ if(!voice.start({ramp,1,48000},regions[0],60,48000))return 100;
+ for(int ix:{1,2,3,4,5,2,3,4,5}){voice.next(l,r);if(l!=ramp[ix]||r!=l)return 101;}
+ voice.release();for(int ix:{2,3,4,5,6,7}){voice.next(l,r);if(l!=ramp[ix]||r!=l)return 102;}
+ if(voice.active)return 103;
+ auto continuous=regions[0];continuous.loop=LoopMode::continuous;
+ if(!voice.start({ramp,1,48000},continuous,60,96000))return 104;
+ for(int i=0;i<9;++i)voice.next(l,r);
+ voice.next(l,r);if(l!=.4375f)return 105; // interpolation 5 -> 2 at the seam.
+ voice.release();for(int i=0;i<10000;++i){voice.next(l,r,256);if(!voice.active||!std::isfinite(l)||voice.position<2||voice.position>=6)return 106;}
+ // Two-frame crossfade blends the end of the loop into the beginning.
+ continuous.crossfadeSeconds=2./48000;
+ if(!voice.start({ramp,1,48000},continuous,60,48000))return 107;
+ for(int ix:{1,2,3,4}){voice.next(l,r);if(l!=ramp[ix])return 108;}
+ voice.next(l,r);if(l!=.5f)return 109; // (frame 5 + frame 3)/2
+ voice.next(l,r);if(l!=ramp[4])return 110;
+ auto sustainFade=continuous;sustainFade.loop=LoopMode::sustain;
+ if(!voice.start({ramp,1,48000},sustainFade,60,48000))return 111;
+ for(int i=0;i<4;++i)voice.next(l,r);voice.release();
+ for(float expected:{.5f,.5f,.625f,.75f,.875f}){voice.next(l,r);if(l!=expected)return 112;}
+ if(voice.active)return 113;
+ for(auto bad:{"<region> sample=3.wav offset=-1","<region> sample=3.wav end=2 offset=3","<region> sample=3.wav loop_mode=loop_sustain loop_start=3 loop_end=2","<region> sample=3.wav loop_mode=loop_sustain loop_start=0 loop_end=4 trigger=release","<region> sample=3.wav loop_crossfade=nan","<region> sample=3.wav loop_crossfade=.1","<region> sample=3.wav trigger=first","<region> sample=3.wav loop_mode=one_shot"})if(sfzMapping(bad,regions,error))return 114;
+ // Valid CRC must not bypass playback bounds; shared WAV references checked independently.
+ auto checkBank=[&](std::string mapping,bool expected){
+  std::vector<uint8_t> data(mapping.begin(),mapping.end());layered[1].bytes=data;
+  std::stringstream file(std::ios::in|std::ios::out|std::ios::binary);
+  return writeVerified(file,layered)&&loadInstrument(file,loaded)==expected&&(expected||loaded.regions.empty());
+ };
+ if(!checkBank("<region> sample=3.wav loop_mode=loop_sustain loop_start=1 loop_end=3 <region> sample=3.wav key=60 trigger=release",true)||!prepareMidiLookup(loaded)||loaded.samples.size()!=1)return 115;
+ if(!startInstrumentVoice(loaded,60,100,48000,voice,Trigger::release)||voice.loop!=LoopMode::noLoop)return 116;
+ for(auto bad:{"<region> sample=3.wav offset=4","<region> sample=3.wav end=4","<region> sample=3.wav loop_mode=loop_continuous loop_start=1 loop_end=4","<region> sample=3.wav loop_mode=loop_continuous loop_start=0 loop_end=3 loop_crossfade=.1","<region> sample=3.wav key=60 <region> sample=3.wav key=61 end=99"})if(!checkBank(bad,false))return 117;
+ // Stereo interpolation and extreme steps remain bounded across seven output rates.
+ const std::array<float,16> stereoRamp{0,0,.125f,-.125f,.25f,-.25f,.375f,-.375f,.5f,-.5f,.625f,-.625f,.75f,-.75f,.875f,-.875f};
+ for(double rate:{44100.,48000.,88200.,96000.,176400.,192000.,384000.}){
+  if(!voice.start({stereoRamp,2,48000},continuous,60,rate))return 118;
+  for(int n=0;n<10000;++n){voice.next(l,r,n%2?256.:1./256.);if(!voice.active||!std::isfinite(l)||l!=-r||voice.position>=6)return 119;}
+ }
+ std::cout<<"Loop regression: inclusive points, seam interpolation, crossfade, sustain exit, stereo, extreme pitch and sealed bank bounds passed\n";
  std::cout<<"Omnisource final standalone regression passed: 64 voices, 7 sample rates, velocity layers, memory and finite output\n";
  std::cout<<"Omnisource polyphonic voice pool regression passed\n";
 }

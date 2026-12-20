@@ -59,5 +59,43 @@ int main(){
  l.acoustic[0]=&oldBank;engine.reset();engine.noteOn(0,60,1);auto [cleanL,cleanR]=render(512);
  engine.reset();l.osc[0].drive=.5f;engine.noteOn(0,60,1);auto [driveL,driveR]=render(512);
  if(driveL.back()<=cleanL.back()||!std::isfinite(driveR.back()))return 14;
+ // Native release articulations must follow sustain pedal and channel identity.
+ LoadedInstrument articulation;std::string errorForQA;
+ if(!sfzMapping("<region> sample=3.wav key=60 loop_mode=loop_sustain loop_start=4 loop_end=15 <region> sample=4.wav key=60 trigger=release lovel=1 hivel=127",articulation.regions,errorForQA))return 15;
+ articulation.regionSamples={0,1};
+ DecodedWave sustain,tail;sustain.rate=tail.rate=48000;sustain.channels=tail.channels=2;
+ sustain.pcm.assign(64,.125f);tail.pcm.assign(4096,-.5f);
+ articulation.samples={sustain,tail};
+ if(!prepareMidiLookup(articulation))return 16;
+ for(int n=0;n<128;++n)for(int v=1;v<128;++v)if(articulation.releaseLookup[n*128+v]!=selectRegion(articulation.regions,n,v,Trigger::release))return 31;
+ l.osc[0].drive=0;l.release=.05f;l.acoustic[0]=&articulation;
+ engine.prepareDry(48000);engine.noteOn(0,60,1);auto [heldL,heldR]=render(512);
+ if(heldL.back()<=0||heldR.back()<=0)return 17;
+ engine.sustain(0,true);engine.noteOff(0,60);auto [pedalL,pedalR]=render(512);
+ for(size_t i=0;i<pedalL.size();++i)if(pedalL[i]<=0||pedalR[i]<=0)return 18;
+ engine.sustain(1,false);auto [otherL,otherR]=render(64);if(otherL.back()<=0||otherR.back()<=0)return 19;
+ engine.sustain(0,false);auto [releaseL,releaseR]=render(512);
+ if(releaseL.front()>=0||releaseL.back()>=0||releaseR.back()>=0)return 20;
+ engine.sustain(0,false);auto [repeatL,repeatR]=render(512);
+ if(repeatL.front()>=0||repeatR.front()>=0)return 21;
+ for(int i=0;i<6;++i)render(512);auto [doneL,doneR]=render(512);if(doneL.back()!=0||doneR.back()!=0)return 22;
+ // Same-channel note-off and all-sound-off isolation, no residual sample on reset.
+ engine.reset();engine.noteOn(0,60,1);engine.noteOn(1,60,1);render(512);
+ engine.noteOff(0,60);render(512);engine.allOff(0,true);auto [remainingL,remainingR]=render(512);
+ if(remainingL.back()<=0||remainingR.back()<=0)return 23;
+ engine.allOff(1,true);auto [zeroL,zeroR]=render(64);if(zeroL.back()!=0||zeroR.back()!=0)return 24;
+ // A release-only bank is silent at attack, then becomes audible at note-off.
+ LoadedInstrument releaseOnly=articulation;releaseOnly.regions.erase(releaseOnly.regions.begin());releaseOnly.regionSamples.erase(releaseOnly.regionSamples.begin());
+ if(!prepareMidiLookup(releaseOnly))return 25;
+ l.acoustic[0]=&releaseOnly;engine.reset();engine.noteOn(0,60,1);auto [silentL,silentR]=render(512);
+ for(size_t i=0;i<silentL.size();++i)if(silentL[i]!=0||silentR[i]!=0)return 26;
+ engine.noteOff(0,60);auto [tailL,tailR]=render(512);if(tailL.back()>=0||tailR.back()>=0)return 27;
+ // Direct state-machine check: release is idempotent and a post-release bank swap never restarts it.
+ AcousticPlayback playback;playback.select(articulation,60,127,48000);float ql=0,qr=0;
+ for(int i=0;i<64;++i)playback.next(ql,qr);playback.release();playback.next(ql,qr);double pos=playback.releaseSample.position;
+ playback.release();playback.next(ql,qr);if(playback.releaseSample.position!=pos+1||ql>=0)return 28;
+ playback.select(releaseOnly,60,127,48000,true);if(playback.releaseSample.active)return 29;
+ playback.reset();playback.select(releaseOnly,60,127,48000,true);if(!playback.releaseSample.active)return 30;
+ std::cout<<"Native loop and articulation: sustain pedal, release-only mapping, channel isolation, idempotent release and bank swaps passed\n";
  std::cout<<"Native OMNISOURCE engine: lookup, 32 voices, stereo, velocity, pitch, release, missing bank, bounded bank transitions and drive passed\n";
 }

@@ -22,8 +22,8 @@ public:
   if(!chosen){chosen=&slots[0];for(auto& s:slots)if((s.releasing&&!chosen->releasing)||(s.releasing==chosen->releasing&&s.age<chosen->age))chosen=&s;}
   *chosen={next,note,channel,++clock,float(velocity)/127.f,1.f,false};return true;
  }
- void noteOff(unsigned channel,int note){for(auto& s:slots)if(s.voice.active&&s.channel==channel&&s.note==note)s.releasing=true;}
- void allNotesOff(unsigned channel){for(auto& s:slots)if(s.voice.active&&s.channel==channel)s.releasing=true;}
+ void noteOff(unsigned channel,int note){for(auto& s:slots)if(s.voice.active&&s.channel==channel&&s.note==note){s.releasing=true;s.voice.release();}}
+ void allNotesOff(unsigned channel){for(auto& s:slots)if(s.voice.active&&s.channel==channel){s.releasing=true;s.voice.release();}}
  void next(float& left,float& right){
   double sumL=0,sumR=0;const float decay=float(1.0/(rate*.01));
   for(auto& s:slots){if(!s.voice.active)continue;float l=0,r=0;s.voice.next(l,r);sumL+=double(l)*s.gain*s.release;sumR+=double(r)*s.gain*s.release;

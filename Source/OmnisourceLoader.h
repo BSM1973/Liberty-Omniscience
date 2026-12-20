@@ -9,7 +9,7 @@ struct LoadedInstrument {
  std::vector<DecodedWave> samples;
  std::vector<size_t> regionSamples;
  // Optional immutable MIDI lookup, prepared off the audio thread.
- std::vector<int> midiLookup;
+ std::vector<int> midiLookup,releaseLookup;
 };
 // Control thread only. Canonical mapping references are decimal resource IDs + .wav.
 // Keep the instrument immutable and alive while voices reference its PCM.
@@ -36,48 +36,65 @@ inline bool loadInstrument(std::istream& in,LoadedInstrument& out,size_t maxSamp
   maxSamples-=wave.pcm.size();auto index=bank.samples.size();loaded.emplace(id,index);
   bank.samples.push_back(std::move(wave));bank.regionSamples.push_back(index);
  }
+ for(size_t i=0;i<bank.regions.size();++i)
+  if(!validRegionPlayback(bank.samples[bank.regionSamples[i]].view(),bank.regions[i]))return false;
  if(checksum)*checksum=verified;out=std::move(bank);return true;
 }
 inline bool prepareMidiLookup(LoadedInstrument& bank){
  if(bank.regions.empty()||bank.regions.size()>4096||bank.regionSamples.size()!=bank.regions.size())return false;
- std::vector<int> lookup(128*128,-1);
+ std::vector<int> lookup(128*128,-1),release(128*128,-1);
  for(size_t i=0;i<bank.regions.size();++i){
   const auto& r=bank.regions[i];
-  if(r.low<0||r.high>127||r.low>r.high||r.lowVel<0||r.highVel>127||r.lowVel>r.highVel||bank.regionSamples[i]>=bank.samples.size())return false;
+  if(r.low<0||r.high>127||r.low>r.high||r.lowVel<0||r.highVel>127||r.lowVel>r.highVel||bank.regionSamples[i]>=bank.samples.size()||!validRegionPlayback(bank.samples[bank.regionSamples[i]].view(),r))return false;
   for(int n=r.low;n<=r.high;++n)for(int v=std::max(1,r.lowVel);v<=r.highVel;++v){
-   auto& slot=lookup[size_t(n)*128+size_t(v)];if(slot<0)slot=int(i);
+   auto& table=r.trigger==Trigger::attack?lookup:release;auto& slot=table[size_t(n)*128+size_t(v)];if(slot<0)slot=int(i);
   }
  }
- bank.midiLookup.swap(lookup);return true;
+ bank.midiLookup.swap(lookup);bank.releaseLookup.swap(release);return true;
 }
-inline bool startInstrumentVoice(const LoadedInstrument& bank,int note,int velocity,double rate,MultisampleVoice& voice){
+inline bool startInstrumentVoice(const LoadedInstrument& bank,int note,int velocity,double rate,MultisampleVoice& voice,Trigger trigger=Trigger::attack){
  voice.stop();if(note<0||note>127||velocity<1||velocity>127)return false;
- int region=bank.midiLookup.size()==128*128?bank.midiLookup[size_t(note)*128+size_t(velocity)]:selectRegion(bank.regions,note,velocity);
+ const auto& lookup=trigger==Trigger::attack?bank.midiLookup:bank.releaseLookup;
+ int region=lookup.size()==128*128?lookup[size_t(note)*128+size_t(velocity)]:selectRegion(bank.regions,note,velocity,trigger);
  if(region<0||size_t(region)>=bank.regionSamples.size())return false;
  auto sample=bank.regionSamples[size_t(region)];if(sample>=bank.samples.size())return false;
- return voice.start(bank.samples[sample].view(),bank.regions[size_t(region)].root,note,rate);
+ return voice.start(bank.samples[sample].view(),bank.regions[size_t(region)],note,rate);
 }
-// Both PCM views are pinned by the processor cache until quiescent reset.
+// PCM views are pinned by the processor cache until quiescent reset.
 // A rapid replacement during a fade uses the last rendered sample as its
-// starting point, bounding history to two voices and avoiding discontinuity.
+// starting point. Each slot has one attack, one release and one outgoing voice.
 struct AcousticPlayback {
  const LoadedInstrument* bank=nullptr;
- MultisampleVoice current{},outgoing{};
+ MultisampleVoice current{},outgoing{},releaseSample{};
+ int key=0,vel=0;double outputRate=48000;bool released=false;
  float lastL=0,lastR=0,fromL=0,fromR=0;
  int remaining=0,length=0;
  bool liveOutgoing=false;
  void reset(){*this={};}
- void select(const LoadedInstrument& next,int note,int velocity,double rate){
+ void select(const LoadedInstrument& next,int note,int velocity,double rate,bool alreadyReleased=false){
   if(bank==&next)return;
+  const bool first=bank==nullptr;
   if(bank){
-   fromL=lastL;fromR=lastR;liveOutgoing=remaining==0;
+   fromL=lastL;fromR=lastR;liveOutgoing=remaining==0&&!releaseSample.active;
    outgoing=liveOutgoing?current:MultisampleVoice{};
    length=std::max(2,int(rate*.005));remaining=length;
   }
-  bank=&next;startInstrumentVoice(next,note,velocity,rate,current);
+  bank=&next;key=note;vel=velocity;outputRate=rate;releaseSample={};
+  startInstrumentVoice(next,note,velocity,rate,current);
+  if(alreadyReleased||released){released=false;if(first)release();else{released=true;current.release();}}
+ }
+ void release(){
+  if(released)return;
+  released=true;current.release();outgoing.release();
+  if(bank)startInstrumentVoice(*bank,key,vel,outputRate,releaseSample,Trigger::release);
  }
  void next(float& l,float& r,double ratio=1){
   current.next(l,r,ratio);
+  if(releaseSample.active){
+   float tailL=0,tailR=0;releaseSample.next(tailL,tailR,ratio);
+   constexpr double max=std::numeric_limits<float>::max();
+   l=float(std::clamp(double(l)+tailL,-max,max));r=float(std::clamp(double(r)+tailR,-max,max));
+  }
   if(remaining>0){
    float oldL=0,oldR=0;if(liveOutgoing)outgoing.next(oldL,oldR,ratio);
    const float t=1.f-float(remaining-1)/float(length-1);

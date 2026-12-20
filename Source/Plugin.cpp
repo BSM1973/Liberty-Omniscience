@@ -214,7 +214,7 @@ public:
       const size_t budget=(acousticLimit-acousticBytes)/sizeof(float);uint32_t decodedIdentity=0;
       if(!cosmos::omnisource::loadInstrument(input,*bank,std::min<size_t>(budget,16777216),&decodedIdentity)||decodedIdentity!=identity||!cosmos::omnisource::prepareMidiLookup(*bank))return juce::String::fromUTF8("Banque invalide, trop volumineuse ou mémoire insuffisante.");
       // PCM entering the synth/filter chain is bounded at nominal full scale.
-      size_t bytes=bank->midiLookup.capacity()*sizeof(int)+bank->regions.capacity()*sizeof(cosmos::omnisource::SfzRegion)+bank->regionSamples.capacity()*sizeof(size_t)+bank->samples.capacity()*sizeof(cosmos::omnisource::DecodedWave);
+      size_t bytes=(bank->midiLookup.capacity()+bank->releaseLookup.capacity())*sizeof(int)+bank->regions.capacity()*sizeof(cosmos::omnisource::SfzRegion)+bank->regionSamples.capacity()*sizeof(size_t)+bank->samples.capacity()*sizeof(cosmos::omnisource::DecodedWave);
       for(const auto& region:bank->regions)bytes+=region.sample.capacity()+1;
       for(auto& wave:bank->samples){bytes+=wave.pcm.capacity()*sizeof(float);for(auto& value:wave.pcm)value=std::clamp(value,-1.f,1.f);}
       if(bytes>acousticLimit-acousticBytes||file.getSize()!=size||file.getLastModificationTime()!=stamp)return juce::String::fromUTF8("Mémoire OMNISOURCE saturée ou fichier modifié.");

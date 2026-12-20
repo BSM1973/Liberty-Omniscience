@@ -6,8 +6,21 @@
 #include <charconv>
 #include <cctype>
 #include <algorithm>
+#include <cstdint>
+#include <limits>
+#include <cmath>
+#include <sstream>
+#include <locale>
 namespace cosmos::omnisource {
-struct SfzRegion { std::string sample; int low=0,high=127,root=60,lowVel=0,highVel=127; };
+enum class LoopMode { noLoop, continuous, sustain };
+enum class Trigger { attack, release };
+inline constexpr uint64_t unspecifiedFrame=std::numeric_limits<uint64_t>::max();
+struct SfzRegion {
+ std::string sample; int low=0,high=127,root=60,lowVel=0,highVel=127;
+ LoopMode loop=LoopMode::noLoop; Trigger trigger=Trigger::attack;
+ uint64_t offset=0,end=unspecifiedFrame,loopStart=unspecifiedFrame,loopEnd=unspecifiedFrame;
+ double crossfadeSeconds=0;
+};
 inline bool sfzMapping(std::string_view input,std::vector<SfzRegion>& out,std::string& error){
  out.clear();error.clear();std::vector<SfzRegion> result;
  using Fields=std::map<std::string,std::string>;
@@ -33,6 +46,24 @@ inline bool sfzMapping(std::string_view input,std::vector<SfzRegion>& out,std::s
    auto vel=[&](const char* k,int& v){auto i=region.find(k);if(i==region.end())return true;auto& s=i->second;auto q=std::from_chars(s.data(),s.data()+s.size(),v);return q.ec==std::errc{}&&q.ptr==s.data()+s.size()&&v>=0&&v<=127;};
    if(region.count("key")){if(!read("key",x.root))return false;x.low=x.high=x.root;}
    if(!read("lokey",x.low)||!read("hikey",x.high)||!read("pitch_keycenter",x.root)||!vel("lovel",x.lowVel)||!vel("hivel",x.highVel)||x.low>x.high||x.lowVel>x.highVel)return false;
+   auto frame=[&](const char* k,uint64_t& v){auto i=region.find(k);if(i==region.end())return true;auto& s=i->second;auto q=std::from_chars(s.data(),s.data()+s.size(),v);return q.ec==std::errc{}&&q.ptr==s.data()+s.size()&&v!=unspecifiedFrame;};
+   if(!frame("offset",x.offset)||!frame("end",x.end)||!frame("loop_start",x.loopStart)||!frame("loop_end",x.loopEnd)||x.offset>x.end)return false;
+   if(auto i=region.find("loop_mode");i!=region.end()){
+    if(i->second=="no_loop")x.loop=LoopMode::noLoop;
+    else if(i->second=="loop_continuous")x.loop=LoopMode::continuous;
+    else if(i->second=="loop_sustain")x.loop=LoopMode::sustain;else return false;
+   }
+   if(auto i=region.find("trigger");i!=region.end()){
+    if(i->second=="attack")x.trigger=Trigger::attack;
+    else if(i->second=="release")x.trigger=Trigger::release;else return false;
+   }
+   if(auto i=region.find("loop_crossfade");i!=region.end()){
+    std::istringstream value(i->second);value.imbue(std::locale::classic());value>>std::noskipws>>x.crossfadeSeconds;
+    if(!value||value.peek()!=std::char_traits<char>::eof()||!std::isfinite(x.crossfadeSeconds)||x.crossfadeSeconds<0||x.crossfadeSeconds>10)return false;
+   }
+   if(x.loop!=LoopMode::noLoop){
+    if(x.loopStart==unspecifiedFrame||x.loopEnd==unspecifiedFrame||x.loopStart<x.offset||x.loopStart>=x.loopEnd||x.loopEnd>x.end||x.trigger==Trigger::release)return false;
+   }else if(x.crossfadeSeconds!=0)return false;
    if(result.size()>=65536)return false;result.push_back(std::move(x));pending=false;return true;
  };
  if(input.size()>16*1024*1024)return fail("SFZ too large");
@@ -50,7 +81,7 @@ inline bool sfzMapping(std::string_view input,std::vector<SfzRegion>& out,std::s
    if(!active)return fail("Missing SFZ header");
    auto eq=input.find('=',p);if(eq==input.npos)return fail("Missing opcode value");auto k=input.substr(p,eq-p);
    if(k.empty()||k.find_first_of(" \t\r\n<>")!=k.npos)return fail("Invalid opcode");
-   if(k!="sample"&&k!="key"&&k!="lokey"&&k!="hikey"&&k!="pitch_keycenter"&&k!="lovel"&&k!="hivel")return fail("Unsupported SFZ opcode");
+   if(k!="sample"&&k!="key"&&k!="lokey"&&k!="hikey"&&k!="pitch_keycenter"&&k!="lovel"&&k!="hivel"&&k!="offset"&&k!="end"&&k!="loop_mode"&&k!="loop_start"&&k!="loop_end"&&k!="loop_crossfade"&&k!="trigger")return fail("Unsupported SFZ opcode");
    p=eq+1;size_t start=p;
    while(p<input.size()&&input[p]!='<'&&input.substr(p,2)!="//"){
      if(ws(p)){size_t q=p;while(ws(q))++q;size_t z=q;while(z<input.size()&&(std::isalnum(static_cast<unsigned char>(input[z]))||input[z]=='_'))++z;if(z>q&&z<input.size()&&input[z]=='=')break;}
