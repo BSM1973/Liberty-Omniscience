@@ -203,18 +203,24 @@ public:
   void clearOmnisources(){std::lock_guard<std::mutex> lock(omnisourceRecallMutex);omnisourcePaths={};for(auto& row:acousticChecksums)row.fill(-1);for(auto& row:acousticSlots)for(auto& slot:row)slot.store(nullptr,std::memory_order_release);}
   juce::String loadAcousticLocked(juce::String& targetPath,juce::int64& targetChecksum,std::atomic<const AcousticBank*>& targetSlot,const juce::File& file,juce::int64 expected){
     const auto path=file.getFullPathName();const auto size=file.getSize();const auto stamp=file.getLastModificationTime();
-    if(!file.existsAsFile()||!path.endsWithIgnoreCase(".omnisource")||path.length()>4096||size<=0||size>juce::int64(acousticLimit))return juce::String::fromUTF8("Banque absente ou supérieure à 128 Mio.");
+    if(!file.existsAsFile()||!path.endsWithIgnoreCase(".omnisource")||path.length()>4096||size<=0||size>juce::int64(cosmos::omnisource::streamContainerLimit))return juce::String::fromUTF8("Banque absente ou supérieure à 64 Gio.");
     try{
       std::ifstream input(std::filesystem::u8path(path.toStdString()),std::ios::binary);
       uint32_t identity=0;std::vector<cosmos::omnisource::Entry> index;
       if(!input||!cosmos::omnisource::openVerified(input,index,&identity)||(expected>=0&&juce::int64(identity)!=expected))
         return juce::String::fromUTF8("Banque corrompue ou différente du projet enregistré.");
-      for(const auto& e:acousticCache)if(e.path==path&&e.size==size&&e.checksum==identity){targetPath=path;targetChecksum=identity;targetSlot.store(e.bank.get(),std::memory_order_release);return {};}
+      for(const auto& e:acousticCache)if(e.path==path&&e.size==size&&e.checksum==identity&&(!e.bank->streamService||!e.bank->streamService->failed())){targetPath=path;targetChecksum=identity;targetSlot.store(e.bank.get(),std::memory_order_release);return {};}
       auto bank=std::make_unique<AcousticBank>();
-      const size_t budget=(acousticLimit-acousticBytes)/sizeof(float);uint32_t decodedIdentity=0;
-      if(!cosmos::omnisource::loadInstrument(input,*bank,std::min<size_t>(budget,16777216),&decodedIdentity)||decodedIdentity!=identity)return juce::String::fromUTF8("Banque invalide, trop volumineuse ou mémoire insuffisante.");
+      const size_t available=acousticLimit-acousticBytes,budget=available/sizeof(float);uint32_t decodedIdentity=0;
+      bool loaded=false;
+      if(uint64_t(size)<=cosmos::omnisource::streamThreshold)
+        loaded=cosmos::omnisource::loadInstrument(input,*bank,std::min<size_t>(budget,16777216),&decodedIdentity)&&decodedIdentity==identity;
+      if(!loaded){
+        input.clear();loaded=cosmos::omnisource::loadStreamedInstrument(std::move(input),index,identity,*bank,available);
+      }
+      if(!loaded)return juce::String::fromUTF8("Banque invalide ou préchargement OMNISOURCE trop volumineux.");
       // PCM entering the synth/filter chain is bounded at nominal full scale.
-      size_t bytes=(bank->midiLookup.capacity()+bank->releaseLookup.capacity())*sizeof(int)+bank->regions.capacity()*sizeof(cosmos::omnisource::SfzRegion)+bank->candidates.capacity()*sizeof(uint16_t)+sizeof(bank->candidateOffsets)+bank->regionSamples.capacity()*sizeof(size_t)+bank->samples.capacity()*sizeof(cosmos::omnisource::DecodedWave);
+      size_t bytes=cosmos::omnisource::streamedMemory(*bank)+(bank->midiLookup.capacity()+bank->releaseLookup.capacity())*sizeof(int)+bank->regions.capacity()*sizeof(cosmos::omnisource::SfzRegion)+bank->candidates.capacity()*sizeof(uint16_t)+sizeof(bank->candidateOffsets)+bank->regionSamples.capacity()*sizeof(size_t)+bank->samples.capacity()*sizeof(cosmos::omnisource::DecodedWave);
       for(const auto& region:bank->regions)bytes+=region.sample.capacity()+1;
       for(auto& wave:bank->samples){bytes+=wave.pcm.capacity()*sizeof(float);for(auto& value:wave.pcm)value=std::clamp(value,-1.f,1.f);}
       if(bytes>acousticLimit-acousticBytes||file.getSize()!=size||file.getLastModificationTime()!=stamp)return juce::String::fromUTF8("Mémoire OMNISOURCE saturée ou fichier modifié.");
@@ -239,7 +245,7 @@ public:
     std::lock_guard<std::mutex> lock(omnisourceRecallMutex);
     const auto* bank=acousticSlots[k][o].load(std::memory_order_acquire);if(!bank)return {};
     if(bank==missingAcoustic())return juce::String::fromUTF8("OMNISOURCE — banque absente ou invalide");
-    return juce::String::fromUTF8("OMNISOURCE — ")+juce::String::fromUTF8(bank->metadata.name.c_str())+" / "+juce::String(int(bank->regions.size()))+" zones";
+    return juce::String::fromUTF8("OMNISOURCE — ")+juce::String::fromUTF8(bank->metadata.name.c_str())+" / "+juce::String(int(bank->regions.size()))+" zones"+(bank->streamService?(bank->streamService->failed()?juce::String::fromUTF8(" — erreur disque"):juce::String::fromUTF8(" — streaming SSD")):juce::String{});
   }
   void restoreOmnisources(const juce::ValueTree& tree){
     clearOmnisources();auto refs=tree.getChildWithName("OMNISOURCE_RECALL");
@@ -345,7 +351,7 @@ public:
     auto* bank=v->acousticSlots[k][o].load(std::memory_order_acquire);
     if(!bank)return {};
     if(bank==missingAcoustic())return juce::String::fromUTF8("OMNISOURCE — banque absente ou invalide");
-    return juce::String::fromUTF8("OMNISOURCE — ")+juce::String::fromUTF8(bank->metadata.name.c_str())+" / "+juce::String(int(bank->regions.size()))+" zones";
+    return juce::String::fromUTF8("OMNISOURCE — ")+juce::String::fromUTF8(bank->metadata.name.c_str())+" / "+juce::String(int(bank->regions.size()))+" zones"+(bank->streamService?(bank->streamService->failed()?juce::String::fromUTF8(" — erreur disque"):juce::String::fromUTF8(" — streaming SSD")):juce::String{});
   }
   double multiRate=48000.;int multiCapacity=0;bool multiWasOn=false;int multiLastChannel=0;const bool factoryOnly;
   static BusesProperties makeBuses(bool single){auto b=BusesProperties().withOutput("Output",juce::AudioChannelSet::stereo(),true);if(!single)for(int j=1;j<8;++j)b=b.withOutput("Part "+juce::String(j+1),juce::AudioChannelSet::stereo(),false);return b;}
@@ -1930,9 +1936,9 @@ bool cosmosTestNativeOmnisource(juce::AudioProcessor& source,juce::AudioProcesso
   auto folder=juce::File::getSpecialLocation(juce::File::tempDirectory).getNonexistentChildFile("omnisource-native-qa","",false);
   if(folder.createDirectory().failed())return false;
   auto file=folder.getChildFile(juce::String::fromUTF8("Échantillon.omnisource"));
-  auto makeWave=[](int channels,int first,int second){
+  auto makeWave=[](int channels,int first,int second,int frames=8192){
     std::vector<uint8_t> bytes;auto tag=[&](const char* q){bytes.insert(bytes.end(),q,q+4);};auto put=[&](uint32_t v,int n){for(int i=0;i<n;++i)bytes.push_back(uint8_t(v>>(8*i)));};
-    constexpr int frames=8192;const int length=frames*channels*2;
+    const int length=frames*channels*2;bytes.reserve(size_t(length)+44);
     tag("RIFF");put(36+length,4);tag("WAVE");tag("fmt ");put(16,4);put(1,2);put(channels,2);put(48000,4);put(48000*channels*2,4);put(channels*2,2);put(16,2);tag("data");put(length,4);
     for(int i=0;i<frames;++i){put(uint16_t(first),2);if(channels==2)put(uint16_t(second),2);}return bytes;
   };
@@ -1975,8 +1981,19 @@ bool cosmosTestNativeOmnisource(juce::AudioProcessor& source,juce::AudioProcesso
   ok=file.deleteFile()&&ok;b.setStateInformation(saved.getData(),int(saved.getSize()));
   ok&=b.recalledOmnisource(0,2)==file.getFullPathName()&&b.patch().layer[0].acoustic[2]==Processor::missingAcoustic()&&energy(render(b,60,100,48000))<1e-12;
   ok=a.loadOmnisource(0,2,file).isNotEmpty()&&a.patch().layer[0].acoustic[2]==bank&&ok;
+  // Automatic streaming selection in the actual processor, project recall,
+  // and cache ownership. The separate disk QA exercises cold page delivery.
+  const auto streamingFile=folder.getChildFile("Streaming.omnisource");
+  {auto primary=file;file=streamingFile;hard=makeWave(2,16384,-16384,4500000);ok=writeBank()&&ok;file=primary;}
+  ok=a.loadOmnisource(0,2,streamingFile).isEmpty()&&ok;
+  const auto* streamedBank=a.patch().layer[0].acoustic[2];
+  ok&=streamedBank&&streamedBank->streamService&&streamedBank->samples.size()==2&&streamedBank->samples[1].pcm.empty();
+  auto diskAudio=render(a,60,100,48000);ok&=energy(diskAudio)>1e-8&&stereo(diskAudio)>1e-8;
+  juce::MemoryBlock streamingState;a.getStateInformation(streamingState);b.setStateInformation(streamingState.getData(),int(streamingState.getSize()));
+  auto diskRecall=render(b,60,100,48000);for(size_t i=0;i<diskAudio.size();++i)ok&=std::abs(diskAudio[i]-diskRecall[i])<1e-6f;
+  std::cout<<"OMNISOURCE automatic disk streaming and recall: "<<(ok?"passed":"FAILED")<<std::endl;
   a.setStateInformation(originalA.getData(),int(originalA.getSize()));b.setStateInformation(originalB.getData(),int(originalB.getSize()));
-  a.releaseResources();b.releaseResources();ok&=a.acousticBytes==0&&b.acousticBytes==0;
+  a.releaseResources();b.releaseResources();ok&=a.acousticBytes==0&&b.acousticBytes==0;hard.clear();hard.shrink_to_fit();
   // Multitimbral qualification: eight independent MIDI channels and stereo buses,
   // two immutable banks shared by four parts each, different layer/oscillator slots.
   const auto originalLayout=a.getBusesLayout();auto eightBuses=originalLayout;

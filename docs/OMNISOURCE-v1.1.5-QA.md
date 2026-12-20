@@ -1,0 +1,16 @@
+# OMNISOURCE v1.1.5 — High-performance disk streaming engine
+
+## Implementation
+
+- Existing sealed OMNISOURCE v1 envelope remains unchanged. Files above 16 MiB automatically use disk-backed playback; small banks retain resident decoding, with streaming fallback when the decoded memory limit is reached.
+- Container limit raised to 64 GiB (64-bit file offsets); individual resources are standard RIFF WAV, so the RIFF 32-bit chunk size remains a per-resource limit. Multi-GiB banks are supported by the indexing design but not physically benchmarked here.
+- WAV layout indexed from bounded reads. PCM 8/16/24/32-bit and IEEE float32 supported, mono/stereo, existing rates. Every referenced WAV is scanned and page CRCs are captured; sealed container CRC is checked again before publication. This deliberately trades initial load time for integrity. No entire long WAV is retained in decoded memory.
+- 4,096 source-frame pages; mandatory pinned attack/offset and loop boundary/crossfade-entry pages, optional next pages within memory budget. Sequential and crossfade-head requests look ahead. Fixed 128-page, four-way cache (~4 MiB per streamed bank), bounded multi-producer atomic requests. A worker per streamed bank polls and performs file IO/decode away from audio callback. No ownership changes in render; bank cache pins the worker/file and samples until quiescent reclamation.
+- Audio reads use bounded atomic reader pins; page replacement never writes through an active reader. A cold read cannot block waiting for the disk: the voice advances, fades its last sample to zero over 32 frames, and fades back when data becomes available. I/O failure or page CRC mismatch latches bank failure and prevents further output. Already verified resident pages remain usable until such failure is detected.
+- 128 MiB processor acoustic cache allocation budget includes decoded resident pages, page cache and page fingerprints; OS file cache, thread stacks, metadata and allocator overhead are not equivalent to measured RSS. Banks with too many pinned attack/loop pages may be rejected safely. No claim of unlimited bank count, zero underruns under arbitrary extreme pitches or physical SSD throughput.
+- Bank display indicates streaming SSD or latched disk error. External storage is accessed via the original file path; manual reload can replace a failed bank; relocation, reconnect and hardware endurance remain separate qualifications. Files are pinned via their original open handle; worker ownership is released on control-side quiescence.
+
+## Automated qualification
+
+OmnisourceStreamingQA writes a genuine 20.6 MiB sealed stereo WAV container, loads with an 8 MiB stream budget, compares native streamed PCM and single/32-voice Cosmos renders with fully resident playback, exercises offset/loop/crossfade/release, concurrent readers and evictions, verifies budget rejection and detects post-load corruption. Deterministic parity warms the required pages; it is not a real-time throughput test. Cold-read misses in the concurrent test are expected and reported. The actual JUCE processor QA additionally checks automatic streaming selection and project recall with a >16 MiB fixture.
+Existing format, articulation, DSP and lifetime tests remain in CI. Physical external SSD, large-bank, multitimbral and DAW latency tests are still required.

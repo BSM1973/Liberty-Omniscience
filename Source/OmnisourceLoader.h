@@ -7,6 +7,7 @@ struct LoadedInstrument {
  Metadata metadata;
  std::vector<SfzRegion> regions;
  std::vector<DecodedWave> samples;
+ std::shared_ptr<DiskStreamer> streamService;
  std::vector<size_t> regionSamples;
  // Optional immutable MIDI lookup, prepared off the audio thread.
  std::vector<int> midiLookup,releaseLookup;
@@ -47,6 +48,73 @@ inline bool loadInstrument(std::istream& in,LoadedInstrument& out,size_t maxSamp
   if(!validRegionPlayback(bank.samples[bank.regionSamples[i]].view(),bank.regions[i]))return false;
  if(!prepareMidiLookup(bank))return false;
  if(checksum)*checksum=verified;out=std::move(bank);return true;
+}
+// Disk-backed banks preserve the v1 envelope. The caller has verified the
+// exact open file handle; this function never reopens by path.
+inline constexpr uint64_t streamContainerLimit=64ull*1024*1024*1024;
+inline constexpr uint64_t streamThreshold=16ull*1024*1024;
+inline size_t streamedMemory(const LoadedInstrument& bank){
+ if(!bank.streamService)return 0;
+ size_t n=DiskStreamer::cacheBytes()+bank.streamService->indexBytes();
+ for(auto& w:bank.samples)if(w.streamed)n+=w.streamed->residentBytes();return n;
+}
+inline bool loadStreamedInstrument(std::ifstream&& file,const std::vector<Entry>& entries,uint32_t verified,LoadedInstrument& out,size_t maxBytes){
+ out={};if(maxBytes<DiskStreamer::cacheBytes()||entries.empty()||entries.back().offset>streamContainerLimit||entries.back().size>streamContainerLimit-entries.back().offset)return false;
+ LoadedInstrument bank;bank.streamService=std::make_shared<DiskStreamer>(std::move(file));auto& service=*bank.streamService;auto& in=service.file();
+ auto find=[&](Kind kind)->const Entry*{for(auto& e:entries)if(e.kind==kind)return &e;return nullptr;};
+ auto read=[&](const Entry& e,size_t cap,std::vector<uint8_t>& bytes){if(e.size>cap)return false;bytes.resize(size_t(e.size));return readSlice(in,e,0,bytes);};
+ std::vector<uint8_t> bytes;auto m=find(Kind::manifest),mapping=find(Kind::mapping);
+ if(!m||!mapping||!read(*m,8192,bytes)||!decodeMetadata(bytes,bank.metadata)||!metadataReferences(bank.metadata,entries)||!read(*mapping,16*1024*1024,bytes))return false;
+ std::string error;if(!sfzMapping(std::string_view(reinterpret_cast<const char*>(bytes.data()),bytes.size()),bank.regions,error)||bank.regions.size()>4096)return false;
+ std::map<uint32_t,const Entry*> audio;for(auto& e:entries)if(e.kind==Kind::audio)audio.emplace(e.id,&e);
+ std::map<uint32_t,size_t> loaded;std::vector<std::shared_ptr<StreamedSample>> samples;
+ std::vector<std::vector<uint64_t>> preload;
+ for(auto& region:bank.regions){
+  auto& name=region.sample;if(name.size()<5||name.substr(name.size()-4)!=".wav")return false;
+  uint32_t id=0;auto end=name.data()+name.size()-4;auto parsed=std::from_chars(name.data(),end,id);
+  if(parsed.ec!=std::errc{}||parsed.ptr!=end||name!=std::to_string(id)+".wav")return false;
+  size_t index=0;auto existing=loaded.find(id);
+  if(existing!=loaded.end())index=existing->second;
+  else {
+   auto entry=audio.find(id);WaveLayout layout;if(entry==audio.end()||!indexWave(in,*entry->second,layout))return false;
+   auto sample=std::make_shared<StreamedSample>();sample->source=bank.streamService;sample->id=service.addResource(layout);sample->wave=layout;
+   index=samples.size();samples.push_back(sample);preload.emplace_back();loaded.emplace(id,index);
+   DecodedWave w;w.channels=layout.channels;w.rate=layout.rate;w.streamed=sample;bank.samples.push_back(std::move(w));
+  }
+  bank.regionSamples.push_back(index);
+  const auto& w=samples[index]->wave;if(!validRegionPlayback(bank.samples[index].view(),region))return false;
+  auto& pages=preload[index];auto pin=[&](uint64_t frame){pages.push_back(frame/streamPageFrames);};
+  pin(region.offset);
+  if(region.loop!=LoopMode::noLoop){
+   pin(region.loopStart);pin(region.loopEnd);
+   if(region.crossfadeSeconds>0)pin(uint64_t(double(region.loopEnd+1)-region.crossfadeSeconds*w.rate));
+  }
+ }
+ // Mandatory attack and loop pages are pinned; add one lookahead page when
+ // the global decoded-memory budget permits. All other pages are evictable.
+ size_t budget=maxBytes-DiskStreamer::cacheBytes();
+ auto reserve=[&](size_t n){if(n>budget)return false;budget-=n;return true;};
+ for(size_t i=0;i<samples.size();++i){
+  auto& p=preload[i];const auto& w=samples[i]->wave;std::sort(p.begin(),p.end());p.erase(std::unique(p.begin(),p.end()),p.end());
+  if(!reserve(size_t(w.pages())*sizeof(uint32_t)+sizeof(StreamedSample)))return false;
+  for(auto page:p)if(!reserve(w.pageSamples(page)*sizeof(float)+sizeof(std::pair<uint64_t,std::vector<float>>)))return false;
+ }
+ for(size_t i=0;i<samples.size();++i){
+  auto& p=preload[i];const auto& w=samples[i]->wave;
+  auto orig=p;for(auto page:orig)if(page+1<w.pages()&&!std::binary_search(orig.begin(),orig.end(),page+1)&&reserve(w.pageSamples(page+1)*sizeof(float)+sizeof(std::pair<uint64_t,std::vector<float>>)))p.push_back(page+1);
+  std::sort(p.begin(),p.end());p.erase(std::unique(p.begin(),p.end()),p.end());
+  if(!service.scan(i,p,samples[i]->resident))return false;
+ }
+ // Reject mutation during preparation, before publishing any pointers.
+ std::vector<Entry> checked;uint32_t identity=0;if(!openVerified(in,checked,&identity)||identity!=verified)return false;
+ if(!prepareMidiLookup(bank)||streamedMemory(bank)>maxBytes)return false;
+ service.start();out=std::move(bank);return true;
+}
+inline bool loadStreamedInstrument(const std::filesystem::path& path,LoadedInstrument& out,size_t maxBytes,uint32_t* checksum=nullptr){
+ out={};std::error_code ec;const auto size=std::filesystem::file_size(path,ec);if(ec||size>streamContainerLimit||maxBytes<DiskStreamer::cacheBytes())return false;
+ std::ifstream file(path,std::ios::binary);std::vector<Entry> entries;uint32_t identity=0;
+ if(!file||!openVerified(file,entries,&identity)||!loadStreamedInstrument(std::move(file),entries,identity,out,maxBytes))return false;
+ if(checksum)*checksum=identity;return true;
 }
 inline bool validatePerformanceMapping(const LoadedInstrument& bank,int& lo,int& hi,int& def,bool& advanced){
  lo=hi=def=-1;advanced=false;

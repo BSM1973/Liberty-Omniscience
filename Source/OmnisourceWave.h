@@ -4,8 +4,8 @@
 #include <cstring>
 namespace cosmos::omnisource {
 struct DecodedWave {
- std::vector<float> pcm; unsigned channels=0,rate=0;
- SampleView view()const{return {pcm,channels,rate};}
+ std::vector<float> pcm; unsigned channels=0,rate=0;std::shared_ptr<const StreamedSample> streamed;
+ SampleView view()const{return {pcm,channels,rate,streamed.get()};}
 };
 // Control thread only. Strict RIFF PCM and IEEE float subset, bounded decoded memory.
 inline bool decodeWave(std::span<const uint8_t> b,DecodedWave& out,size_t maxSamples=16777216){
