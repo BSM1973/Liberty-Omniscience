@@ -96,6 +96,41 @@ int main(){
  playback.release();playback.next(ql,qr);if(playback.releaseSample.position!=pos+1||ql>=0)return 28;
  playback.select(releaseOnly,60,127,48000,true);if(playback.releaseSample.active)return 29;
  playback.reset();playback.select(releaseOnly,60,127,48000,true);if(!playback.releaseSample.active)return 30;
+ // Native MIDI event path: each oscillator/channel owns its switch and sequence,
+ // selected attack/release context is latched at note-on.
+ LoadedInstrument perf;
+ if(!sfzMapping("<global> sw_lokey=24 sw_hikey=25 sw_default=24 <group> sw_last=24 seq_length=2 <region> sample=1.wav lokey=60 hikey=62 seq_position=1 <region> sample=2.wav lokey=60 hikey=62 seq_position=2 <group> sw_last=24 trigger=release <region> sample=3.wav lokey=60 hikey=62 <group> sw_last=25 trigger=first <region> sample=4.wav lokey=60 hikey=62 <group> sw_last=25 trigger=legato <region> sample=5.wav lokey=60 hikey=62 <group> sw_last=25 trigger=release <region> sample=5.wav lokey=60 hikey=62",perf.regions,errorForQA))return 32;
+ perf.regionSamples={0,1,2,3,4,4};
+ for(float value:{.125f,.25f,-.5f,-.25f,.5f}){DecodedWave sample;sample.channels=1;sample.rate=48000;sample.pcm.assign(value==-.25f?128:32768,value);perf.samples.push_back(std::move(sample));}
+ if(!prepareMidiLookup(perf))return 33;
+ l.acoustic[0]=&perf;engine.reset();engine.bindPerformancePatch(patch);
+ auto hit=[&](int ch,int note){engine.noteOn(ch,note,1);return render(512).first.back();};
+ auto endNote=[&](int ch,int note){engine.noteOff(ch,note);for(int i=0;i<6;++i)render(512);};
+ const auto first=hit(0,60);endNote(0,60);const auto second=hit(0,60);endNote(0,60);
+ if(first<=0||std::abs(second-2*first)>1e-6f)return 34;
+ if(std::abs(hit(1,60)-first)>1e-6f)return 35;endNote(1,60);
+ if(std::abs(hit(0,60)-first)>1e-6f)return 36;
+ // Keyswitch while held must not restart or steal old voices or change their release mapping.
+ for(int i=0;i<64;++i)engine.noteOn(0,25,1);
+ auto [unchangedL,unchangedR]=render(512);if(std::abs(unchangedL.back()-first)>1e-6f)return 37;
+ engine.noteOff(0,60);auto [oldReleaseL,oldReleaseR]=render(512);if(oldReleaseL.back()>=0)return 38;
+ for(int i=0;i<6;++i)render(512);
+ engine.noteOn(0,60,1);auto [shortL,shortR]=render(512);if(shortL[80]>=0||shortL.back()!=0)return 39;
+ if(hit(0,61)<=0)return 40; // held 60 -> legato sample, even after its PCM ends.
+ engine.noteOff(0,60);engine.noteOff(0,61);for(int i=0;i<6;++i)render(512);
+ // A pedal-held voice does not count as a physically held legato key.
+ engine.sustain(0,true);engine.noteOn(0,60,1);render(512);engine.noteOff(0,60);
+ engine.noteOn(0,61,1);auto [nonLegatoL,nonLegatoR]=render(512);if(nonLegatoL[80]>=0||nonLegatoL.back()!=0)return 41;
+ engine.allOff(0,true);engine.sustain(0,false);
+ // Panic returns to bank default. A generated arp note in a switch range is never latched.
+ engine.noteOn(0,25,1,false,false);if(std::abs(hit(0,60)-first)>1e-6f)return 42;endNote(0,60);
+ // Same bank in a different oscillator owns a separate sequence (slot enabled later).
+ l.acoustic[1]=&perf;l.osc[1].level=1;l.osc[1].mode=OscMode::sample;engine.bindPerformancePatch(patch);
+ const auto both=hit(0,60);if(both<=second)return 43;
+ engine.allOff(0,true);l.osc[1].level=0;l.acoustic[1]=nullptr;engine.bindPerformancePatch(patch);
+ if(std::abs(hit(0,60)-first)>1e-6f)return 44;
+ engine.reset();engine.bindPerformancePatch(patch);if(std::abs(hit(0,60)-first)>1e-6f)return 45;
+ std::cout<<"Native performance: channel/slot round robin, silent switches, latched releases, first/legato, pedal and reset passed\n";
  std::cout<<"Native loop and articulation: sustain pedal, release-only mapping, channel isolation, idempotent release and bank swaps passed\n";
  std::cout<<"Native OMNISOURCE engine: lookup, 32 voices, stereo, velocity, pitch, release, missing bank, bounded bank transitions and drive passed\n";
 }

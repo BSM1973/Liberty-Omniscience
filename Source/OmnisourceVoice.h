@@ -23,7 +23,7 @@ inline bool validRegionPlayback(SampleView s,const SfzRegion& r){
  return r.crossfadeSeconds*s.rate<=double(r.loopEnd-r.loopStart+1)*.5;
 }
 struct MultisampleVoice {
- SampleView sample{};double position=0,step=0,limit=0,loopBegin=0,loopLimit=0,overlap=0;
+ SampleView sample{};double position=0,step=0,limit=0,loopBegin=0,loopLimit=0,overlap=0,gain=1;
  bool active=false,released=false,finishOverlap=false;LoopMode loop=LoopMode::noLoop;
  bool start(SampleView s,const SfzRegion& region,int note,double outputRate){
   *this={};
@@ -62,6 +62,7 @@ struct MultisampleVoice {
    return x;
   };
   left=channel(0);right=sample.channels==2?channel(1):left;
+  if(gain!=1){constexpr double lim=std::numeric_limits<float>::max();left=float(std::clamp(double(left)*gain,-lim,lim));right=float(std::clamp(double(right)*gain,-lim,lim));}
   position+=step*(std::isfinite(pitchRatio)?std::clamp(pitchRatio,1./256.,256.):1.);
   if(wrap&&position>=loopLimit){
    double excess=position-loopLimit;const double begin=loopBegin+overlap;

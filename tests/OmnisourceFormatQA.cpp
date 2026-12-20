@@ -229,7 +229,7 @@ int main(){
  for(int i=0;i<4;++i)voice.next(l,r);voice.release();
  for(float expected:{.5f,.5f,.625f,.75f,.875f}){voice.next(l,r);if(l!=expected)return 112;}
  if(voice.active)return 113;
- for(auto bad:{"<region> sample=3.wav offset=-1","<region> sample=3.wav end=2 offset=3","<region> sample=3.wav loop_mode=loop_sustain loop_start=3 loop_end=2","<region> sample=3.wav loop_mode=loop_sustain loop_start=0 loop_end=4 trigger=release","<region> sample=3.wav loop_crossfade=nan","<region> sample=3.wav loop_crossfade=.1","<region> sample=3.wav trigger=first","<region> sample=3.wav loop_mode=one_shot"})if(sfzMapping(bad,regions,error))return 114;
+ for(auto bad:{"<region> sample=3.wav offset=-1","<region> sample=3.wav end=2 offset=3","<region> sample=3.wav loop_mode=loop_sustain loop_start=3 loop_end=2","<region> sample=3.wav loop_mode=loop_sustain loop_start=0 loop_end=4 trigger=release","<region> sample=3.wav loop_crossfade=nan","<region> sample=3.wav loop_crossfade=.1","<region> sample=3.wav trigger=release_key","<region> sample=3.wav loop_mode=one_shot"})if(sfzMapping(bad,regions,error))return 114;
  // Valid CRC must not bypass playback bounds; shared WAV references checked independently.
  auto checkBank=[&](std::string mapping,bool expected){
   std::vector<uint8_t> data(mapping.begin(),mapping.end());layered[1].bytes=data;
@@ -245,6 +245,22 @@ int main(){
   if(!voice.start({stereoRamp,2,48000},continuous,60,rate))return 118;
   for(int n=0;n<10000;++n){voice.next(l,r,n%2?256.:1./256.);if(!voice.active||!std::isfinite(l)||l!=-r||voice.position>=6)return 119;}
  }
+ // Advanced sealed mapping: switch selection, sequence, contextual specificity and reproducible random variation.
+ const std::string performance="<global> sw_lokey=C1 sw_hikey=C#1 sw_default=C1 <group> sw_last=C1 seq_length=2 <region> sample=3.wav key=60 seq_position=1 <region> sample=6.wav key=60 seq_position=2 <group> sw_last=C#1 <region> sample=3.wav key=60 trigger=first pitch_random=35 amp_random=3 <region> sample=6.wav key=60 trigger=legato <region> sample=6.wav key=60 trigger=release";
+ if(!checkBank(performance,true)||!prepareMidiLookup(loaded)||!loaded.advanced||loaded.switchDefault!=24||!loaded.isSwitch(25)||loaded.isSwitch(26))return 120;
+ PerformanceContext ctx{24,0,false,123};
+ if(performanceRegion(loaded,60,127,Trigger::attack,ctx)!=0)return 121;
+ ctx.sequence=1;if(performanceRegion(loaded,60,127,Trigger::attack,ctx)!=1)return 122;
+ ctx.sequence=2;if(performanceRegion(loaded,60,127,Trigger::attack,ctx)!=0)return 123;
+ ctx.switchKey=25;if(performanceRegion(loaded,60,127,Trigger::attack,ctx)!=2||performanceRegion(loaded,60,127,Trigger::release,ctx)!=4)return 124;
+ MultisampleVoice same,different;
+ if(!startInstrumentVoice(loaded,60,127,48000,voice,Trigger::attack,&ctx)||!startInstrumentVoice(loaded,60,127,48000,same,Trigger::attack,&ctx)||same.step!=voice.step||same.gain!=voice.gain)return 125;
+ ++ctx.seed;if(!startInstrumentVoice(loaded,60,127,48000,different,Trigger::attack,&ctx)||different.step==voice.step||different.gain==voice.gain)return 126;
+ for(int k=0;k<1024;++k){ctx.seed=uint64_t(k);if(!startInstrumentVoice(loaded,60,127,48000,voice,Trigger::attack,&ctx)||std::abs(1200*std::log2(voice.step))>35.00001||std::abs(20*std::log10(voice.gain))>3.00001)return 127;}
+ ctx.legato=true;if(performanceRegion(loaded,60,127,Trigger::attack,ctx)!=3||performanceRegion(loaded,24,127,Trigger::attack,ctx)!=-1)return 128;
+ for(auto bad:{"<region> sample=3.wav sw_lokey=24","<region> sample=3.wav sw_last=24","<region> sample=3.wav sw_lokey=24 sw_hikey=25 sw_default=26","<region> sample=3.wav seq_length=0","<region> sample=3.wav seq_length=2 seq_position=3","<region> sample=3.wav seq_length=33","<region> sample=3.wav pitch_random=-3","<region> sample=3.wav amp_random=inf","<region> sample=3.wav amp_random=13"})if(sfzMapping(bad,regions,error))return 129;
+ if(!checkBank("<region> sample=3.wav sw_lokey=24 sw_hikey=25 <region> sample=6.wav sw_lokey=26 sw_hikey=27",false))return 130;
+ std::cout<<"Advanced mapping: keyswitch, round robin, first/legato, deterministic bounded humanization and invalid mapping rejection passed\n";
  std::cout<<"Loop regression: inclusive points, seam interpolation, crossfade, sustain exit, stereo, extreme pitch and sealed bank bounds passed\n";
  std::cout<<"Omnisource final standalone regression passed: 64 voices, 7 sample rates, velocity layers, memory and finite output\n";
  std::cout<<"Omnisource polyphonic voice pool regression passed\n";

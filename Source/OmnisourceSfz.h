@@ -13,13 +13,17 @@
 #include <locale>
 namespace cosmos::omnisource {
 enum class LoopMode { noLoop, continuous, sustain };
-enum class Trigger { attack, release };
+enum class Trigger { attack, release, first, legato };
 inline constexpr uint64_t unspecifiedFrame=std::numeric_limits<uint64_t>::max();
 struct SfzRegion {
  std::string sample; int low=0,high=127,root=60,lowVel=0,highVel=127;
  LoopMode loop=LoopMode::noLoop; Trigger trigger=Trigger::attack;
  uint64_t offset=0,end=unspecifiedFrame,loopStart=unspecifiedFrame,loopEnd=unspecifiedFrame;
  double crossfadeSeconds=0;
+ int switchLow=-1,switchHigh=-1,switchLast=-1,switchDefault=-1;
+ int seqLength=1,seqPosition=1;
+ double pitchRandom=0,ampRandom=0;
+ bool advanced()const{return switchLow>=0||switchLast>=0||seqLength>1||trigger==Trigger::first||trigger==Trigger::legato||pitchRandom>0||ampRandom>0;}
 };
 inline bool sfzMapping(std::string_view input,std::vector<SfzRegion>& out,std::string& error){
  out.clear();error.clear();std::vector<SfzRegion> result;
@@ -55,12 +59,22 @@ inline bool sfzMapping(std::string_view input,std::vector<SfzRegion>& out,std::s
    }
    if(auto i=region.find("trigger");i!=region.end()){
     if(i->second=="attack")x.trigger=Trigger::attack;
-    else if(i->second=="release")x.trigger=Trigger::release;else return false;
+    else if(i->second=="release")x.trigger=Trigger::release;
+    else if(i->second=="first")x.trigger=Trigger::first;
+    else if(i->second=="legato")x.trigger=Trigger::legato;else return false;
    }
-   if(auto i=region.find("loop_crossfade");i!=region.end()){
-    std::istringstream value(i->second);value.imbue(std::locale::classic());value>>std::noskipws>>x.crossfadeSeconds;
-    if(!value||value.peek()!=std::char_traits<char>::eof()||!std::isfinite(x.crossfadeSeconds)||x.crossfadeSeconds<0||x.crossfadeSeconds>10)return false;
-   }
+   auto real=[&](const char* k,double& v,double max){
+    auto i=region.find(k);if(i==region.end())return true;
+    std::istringstream value(i->second);value.imbue(std::locale::classic());value>>std::noskipws>>v;
+    return value&&value.peek()==std::char_traits<char>::eof()&&std::isfinite(v)&&v>=0&&v<=max;
+   };
+   if(!real("loop_crossfade",x.crossfadeSeconds,10)||!real("pitch_random",x.pitchRandom,1200)||!real("amp_random",x.ampRandom,12))return false;
+   if(!read("sw_lokey",x.switchLow)||!read("sw_hikey",x.switchHigh)||!read("sw_last",x.switchLast)||!read("sw_default",x.switchDefault))return false;
+   if((x.switchLow<0)!=(x.switchHigh<0)||x.switchLow>x.switchHigh)return false;
+   if(x.switchLast>=0&&(x.switchLast<x.switchLow||x.switchLast>x.switchHigh))return false;
+   if(x.switchDefault>=0&&(x.switchDefault<x.switchLow||x.switchDefault>x.switchHigh))return false;
+   auto seq=[&](const char* k,int& v){auto i=region.find(k);if(i==region.end())return true;auto& s=i->second;auto q=std::from_chars(s.data(),s.data()+s.size(),v);return q.ec==std::errc{}&&q.ptr==s.data()+s.size()&&v>=1&&v<=32;};
+   if(!seq("seq_length",x.seqLength)||!seq("seq_position",x.seqPosition)||x.seqPosition>x.seqLength)return false;
    if(x.loop!=LoopMode::noLoop){
     if(x.loopStart==unspecifiedFrame||x.loopEnd==unspecifiedFrame||x.loopStart<x.offset||x.loopStart>=x.loopEnd||x.loopEnd>x.end||x.trigger==Trigger::release)return false;
    }else if(x.crossfadeSeconds!=0)return false;
@@ -81,7 +95,7 @@ inline bool sfzMapping(std::string_view input,std::vector<SfzRegion>& out,std::s
    if(!active)return fail("Missing SFZ header");
    auto eq=input.find('=',p);if(eq==input.npos)return fail("Missing opcode value");auto k=input.substr(p,eq-p);
    if(k.empty()||k.find_first_of(" \t\r\n<>")!=k.npos)return fail("Invalid opcode");
-   if(k!="sample"&&k!="key"&&k!="lokey"&&k!="hikey"&&k!="pitch_keycenter"&&k!="lovel"&&k!="hivel"&&k!="offset"&&k!="end"&&k!="loop_mode"&&k!="loop_start"&&k!="loop_end"&&k!="loop_crossfade"&&k!="trigger")return fail("Unsupported SFZ opcode");
+   if(k!="sample"&&k!="key"&&k!="lokey"&&k!="hikey"&&k!="pitch_keycenter"&&k!="lovel"&&k!="hivel"&&k!="offset"&&k!="end"&&k!="loop_mode"&&k!="loop_start"&&k!="loop_end"&&k!="loop_crossfade"&&k!="trigger"&&k!="sw_lokey"&&k!="sw_hikey"&&k!="sw_last"&&k!="sw_default"&&k!="seq_length"&&k!="seq_position"&&k!="pitch_random"&&k!="amp_random")return fail("Unsupported SFZ opcode");
    p=eq+1;size_t start=p;
    while(p<input.size()&&input[p]!='<'&&input.substr(p,2)!="//"){
      if(ws(p)){size_t q=p;while(ws(q))++q;size_t z=q;while(z<input.size()&&(std::isalnum(static_cast<unsigned char>(input[z]))||input[z]=='_'))++z;if(z>q&&z<input.size()&&input[z]=='=')break;}

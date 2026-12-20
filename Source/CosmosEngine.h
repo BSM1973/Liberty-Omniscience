@@ -158,6 +158,14 @@ class Engine {
     // Allocate the fixed voice pool once, outside the audio callback.
     std::vector<Voice> v = std::vector<Voice>(voices);
     std::array<bool,16> pedal{};
+    struct PerformanceChannel {int selectedSwitch=-1;std::array<uint32_t,128> sequence{};};
+    using PerformanceChannels=std::array<PerformanceChannel,16>;
+    // Fixed-size heap storage, allocated before audio processing.
+    std::vector<PerformanceChannels> performanceSlots=std::vector<PerformanceChannels>(layers*oscillatorCount);
+    std::array<const omnisource::LoadedInstrument*,layers*oscillatorCount> performanceBanks{};
+    std::array<std::array<bool,128>,16> physicalKeys{};std::array<int,16> physicalKeyCount{};
+    bool hasPerformance=false;
+
     std::array<float,16> bend{},channelPressure{};
     using MidiTable=std::array<std::array<float,128>,16>;
     std::vector<MidiTable> midiTables=std::vector<MidiTable>(2);
@@ -167,10 +175,38 @@ public:
     bool referencesSample(const SampleData* p)const noexcept{if(!p)return false;for(const auto& voice:v)if(voice.active)for(const auto& layer:voice.hybrid)for(const auto& h:layer){if(h.sampleReferenceMask(p)!=0)return true;}return false;}
     void prepareDry(double rate)noexcept{sr=std::max(8000.,rate);(void)waveBank();(void)hdBank();(void)factoryGrains();(void)hannLut();prepareExactGrainWindows();(void)sineLut();reset();}
     void prepare(double rate) noexcept {sr=std::max(8000.,rate);(void)waveBank();(void)hdBank();(void)factoryGrains();(void)hannLut();prepareExactGrainWindows();(void)sineLut();int fxIndex=0;for(auto& rack:fxState)for(auto& slot:rack.slots){slot.prepare(sr);slot.creative.spectral.schedule=(fxIndex++*103)%1024;}for(auto& a:fxLayerAlign)a.prepare(fxSlots*4096);reset();}
-    void reset() noexcept {for(auto& voice:v)voice.reset();pedal={};bend={};midiTables[0]={};channelPressure={};midiTables[1]={};counter=0;freeCycles={};nexusMotion={};nexusCC.fill(-1);for(auto& rack:fxState)for(auto& slot:rack.slots)slot.reset();for(auto& a:fxLayerAlign)a.reset();}
-    void noteOn(int ch,int note,float velocity,bool preview=false) noexcept {
-      if(ch<0||ch>=16)return;
+    void bindPerformancePatch(const Patch& patch) noexcept {
+      hasPerformance=false;
+      for(int k=0;k<layers;++k)for(int o=0;o<oscillatorCount;++o){
+        const int i=k*oscillatorCount+o;
+        const auto* bank=patch.layer[k].acoustic[o];
+        if(!bank||!bank->advanced||!patch.layer[k].enabled||patch.layer[k].osc[o].level<=0)bank=nullptr;
+        if(performanceBanks[i]!=bank){
+          performanceBanks[i]=bank;for(auto& ch:performanceSlots[i]){ch={};if(bank)ch.selectedSwitch=bank->switchDefault;}
+        }
+        hasPerformance|=bank!=nullptr;
+      }
+    }
+    // Reserve switches for this part. Called before the arpeggiator so
+    // switches never become generated musical notes or steal synth voices.
+    bool isKeyswitch(int note)const noexcept {if(!hasPerformance)return false;for(auto* bank:performanceBanks)if(bank&&bank->isSwitch(note))return true;return false;}
+    bool consumeKeyswitch(int ch,int note) noexcept {
+      if(!hasPerformance||ch<0||ch>=16||note<0||note>127)return false;
+      bool consumed=false;
+      for(size_t i=0;i<performanceBanks.size();++i)if(auto* bank=performanceBanks[i];bank&&bank->isSwitch(note)){
+        auto& state=performanceSlots[i][ch];
+        if(state.selectedSwitch!=note){state.selectedSwitch=note;state.sequence={};}
+        consumed=true;
+      }
+      return consumed;
+    }
+    void reset() noexcept {for(auto& voice:v)voice.reset();for(auto& slot:performanceSlots)slot={};performanceBanks={};hasPerformance=false;physicalKeys={};physicalKeyCount={};pedal={};bend={};midiTables[0]={};channelPressure={};midiTables[1]={};counter=0;freeCycles={};nexusMotion={};nexusCC.fill(-1);for(auto& rack:fxState)for(auto& slot:rack.slots)slot.reset();for(auto& a:fxLayerAlign)a.reset();}
+    void noteOn(int ch,int note,float velocity,bool preview=false,bool allowSwitch=true) noexcept {
+      if(ch<0||ch>=16||note<0||note>127)return;
       if(velocity<=0){if(preview)stopBrowserPreview();else noteOff(ch,note);return;}
+      if(isKeyswitch(note)){if(!preview&&allowSwitch)consumeKeyswitch(ch,note);return;}
+      bool legato=false;
+      if(!preview){legato=physicalKeyCount[ch]>(physicalKeys[ch][note]?1:0);if(!physicalKeys[ch][note]){physicalKeys[ch][note]=true;++physicalKeyCount[ch];}}
       Voice* w=nullptr;
       for(auto& a:v)if(!a.active){w=&a;break;}
       if(!w&&preview)return;
@@ -181,9 +217,16 @@ public:
       if(!w->resetReady)w->reset();w->resetReady=false;w->browserPreview=preview; w->active=w->held=true;w->note=note;w->channel=ch;w->velocity=std::clamp(velocity,0.f,1.f);w->age=++counter;
       for(auto& e:w->env)e.start();for(auto& e:w->filterEnv)e.start();for(auto& e:w->modEnv)e.start();
       for(int k=0;k<layers;++k)for(int o=0;o<oscillatorCount;++o)w->hybrid[k][o].seed(o,k,note,w->age);
+      if(hasPerformance)for(int k=0;k<layers;++k)for(int o=0;o<oscillatorCount;++o){
+        const int i=k*oscillatorCount+o;const auto* bank=performanceBanks[i];if(!bank)continue;
+        auto& state=performanceSlots[i][ch];const uint32_t seq=preview?0:state.sequence[note]++;
+        const omnisource::PerformanceContext context{state.selectedSwitch,seq,legato,w->age*0x9e3779b97f4a7c15ull+uint64_t(i)*17+uint64_t(ch)};
+        w->acousticVoice[k][o].select(*bank,note,std::clamp(int(std::lround(w->velocity*127)),1,127),sr,false,&context);
+        w->acousticHistory=true;
+      }
     }
     void noteOff(int ch,int note) noexcept {
-      if(ch<0||ch>=16)return;
+      if(ch<0||ch>=16||note<0||note>127)return;if(physicalKeys[ch][note]){physicalKeys[ch][note]=false;--physicalKeyCount[ch];}
       for(auto& a:v)if(a.active&&a.held&&!a.browserPreview&&a.channel==ch&&a.note==note){a.held=false;if(!pedal[ch])a.stop();}
     }
     void noteOffBrowserPreview(int ch,int note) noexcept{for(auto& a:v)if(a.active&&a.held&&a.browserPreview&&a.channel==ch&&a.note==note){a.held=false;a.stop();}}
@@ -198,7 +241,7 @@ public:
     void pressure(int ch,int value)noexcept{if(ch>=0&&ch<16)channelPressure[ch]=std::clamp(value,0,127)/127.f;}
     void polyAftertouch(int ch,int note,int value)noexcept{if(ch>=0&&ch<16&&note>=0&&note<128)midiTables[1][ch][note]=std::clamp(value,0,127)/127.f;}
     void pitch(int ch,int value) noexcept {if(ch>=0&&ch<16)bend[ch]=2.f*float(value-8192)/8192.f;}
-    void allOff(int ch,bool immediate) noexcept {for(auto& a:v)if(a.active&&a.channel==ch){if(immediate)a.reset();else a.stop();}}
+    void allOff(int ch,bool immediate) noexcept {if(ch<0||ch>=16)return;physicalKeys[ch]={};physicalKeyCount[ch]=0;if(immediate&&hasPerformance)for(size_t i=0;i<performanceBanks.size();++i)if(auto* bank=performanceBanks[i]){performanceSlots[i][ch]={};performanceSlots[i][ch].selectedSwitch=bank->switchDefault;}for(auto& a:v)if(a.active&&a.channel==ch){if(immediate)a.reset();else a.stop();}}
     std::array<float,16> grainPositions(int layer,int osc,const SampleData* source)const noexcept{
       std::array<float,16> out;out.fill(-1.f);
       if(!source||source->mono.empty())return out;

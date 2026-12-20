@@ -10,7 +10,14 @@ struct LoadedInstrument {
  std::vector<size_t> regionSamples;
  // Optional immutable MIDI lookup, prepared off the audio thread.
  std::vector<int> midiLookup,releaseLookup;
+ // Advanced mappings use bounded per-key candidate lists, never a per-sample scan.
+ std::array<uint32_t,129> candidateOffsets{};
+ std::vector<uint16_t> candidates;
+ bool advanced=false;int switchLow=-1,switchHigh=-1,switchDefault=-1;
+ bool isSwitch(int key)const{return switchLow>=0&&key>=switchLow&&key<=switchHigh;}
+
 };
+inline bool prepareMidiLookup(LoadedInstrument& bank);
 // Control thread only. Canonical mapping references are decimal resource IDs + .wav.
 // Keep the instrument immutable and alive while voices reference its PCM.
 inline bool loadInstrument(std::istream& in,LoadedInstrument& out,size_t maxSamples=33554432,uint32_t* checksum=nullptr){
@@ -21,7 +28,7 @@ inline bool loadInstrument(std::istream& in,LoadedInstrument& out,size_t maxSamp
  std::vector<uint8_t> bytes;auto m=find(Kind::manifest),mapping=find(Kind::mapping);
  if(!m||!mapping||!read(*m,8192,bytes)||!decodeMetadata(bytes,bank.metadata)||!metadataReferences(bank.metadata,entries))return false;
  if(!read(*mapping,16*1024*1024,bytes))return false;
- std::string error;if(!sfzMapping(std::string_view(reinterpret_cast<const char*>(bytes.data()),bytes.size()),bank.regions,error))return false;
+ std::string error;if(!sfzMapping(std::string_view(reinterpret_cast<const char*>(bytes.data()),bytes.size()),bank.regions,error)||bank.regions.size()>4096)return false;
  std::map<uint32_t,const Entry*> audio;
  for(auto& e:entries)if(e.kind==Kind::audio)audio.emplace(e.id,&e);
  std::map<uint32_t,size_t> loaded;
@@ -38,27 +45,77 @@ inline bool loadInstrument(std::istream& in,LoadedInstrument& out,size_t maxSamp
  }
  for(size_t i=0;i<bank.regions.size();++i)
   if(!validRegionPlayback(bank.samples[bank.regionSamples[i]].view(),bank.regions[i]))return false;
+ if(!prepareMidiLookup(bank))return false;
  if(checksum)*checksum=verified;out=std::move(bank);return true;
+}
+inline bool validatePerformanceMapping(const LoadedInstrument& bank,int& lo,int& hi,int& def,bool& advanced){
+ lo=hi=def=-1;advanced=false;
+ for(const auto& r:bank.regions){
+  if(r.seqLength<1||r.seqLength>32||r.seqPosition<1||r.seqPosition>r.seqLength||
+     !std::isfinite(r.pitchRandom)||r.pitchRandom<0||r.pitchRandom>1200||!std::isfinite(r.ampRandom)||r.ampRandom<0||r.ampRandom>12||
+     r.switchLow< -1||r.switchHigh>127||r.switchLast< -1||r.switchDefault< -1||(r.switchLow<0)!=(r.switchHigh<0)||r.switchLow>r.switchHigh||
+     (r.switchLast>=0&&(r.switchLast<r.switchLow||r.switchLast>r.switchHigh))||
+     (r.switchDefault>=0&&(r.switchDefault<r.switchLow||r.switchDefault>r.switchHigh)))return false;
+  advanced|=r.advanced();
+  if(r.switchLow>=0){if(lo>=0&&(lo!=r.switchLow||hi!=r.switchHigh))return false;lo=r.switchLow;hi=r.switchHigh;}
+  if(r.switchDefault>=0){if(def>=0&&def!=r.switchDefault)return false;def=r.switchDefault;}
+ }
+ return true;
 }
 inline bool prepareMidiLookup(LoadedInstrument& bank){
  if(bank.regions.empty()||bank.regions.size()>4096||bank.regionSamples.size()!=bank.regions.size())return false;
+ int lo,hi,def;bool advanced;if(!validatePerformanceMapping(bank,lo,hi,def,advanced))return false;
  std::vector<int> lookup(128*128,-1),release(128*128,-1);
  for(size_t i=0;i<bank.regions.size();++i){
   const auto& r=bank.regions[i];
   if(r.low<0||r.high>127||r.low>r.high||r.lowVel<0||r.highVel>127||r.lowVel>r.highVel||bank.regionSamples[i]>=bank.samples.size()||!validRegionPlayback(bank.samples[bank.regionSamples[i]].view(),r))return false;
+  if(r.trigger==Trigger::first||r.trigger==Trigger::legato)continue;
   for(int n=r.low;n<=r.high;++n)for(int v=std::max(1,r.lowVel);v<=r.highVel;++v){
    auto& table=r.trigger==Trigger::attack?lookup:release;auto& slot=table[size_t(n)*128+size_t(v)];if(slot<0)slot=int(i);
   }
  }
- bank.midiLookup.swap(lookup);bank.releaseLookup.swap(release);return true;
+ std::array<uint32_t,129> offsets{};std::vector<uint16_t> candidates;
+ if(advanced){
+  for(int n=0;n<128;++n){offsets[n]=uint32_t(candidates.size());for(size_t i=0;i<bank.regions.size();++i)if(n>=bank.regions[i].low&&n<=bank.regions[i].high)candidates.push_back(uint16_t(i));}
+  offsets[128]=uint32_t(candidates.size());
+ }
+ bank.midiLookup.swap(lookup);bank.releaseLookup.swap(release);bank.candidateOffsets=offsets;bank.candidates.swap(candidates);
+ bank.advanced=advanced;bank.switchLow=lo;bank.switchHigh=hi;bank.switchDefault=def;return true;
 }
-inline bool startInstrumentVoice(const LoadedInstrument& bank,int note,int velocity,double rate,MultisampleVoice& voice,Trigger trigger=Trigger::attack){
- voice.stop();if(note<0||note>127||velocity<1||velocity>127)return false;
- const auto& lookup=trigger==Trigger::attack?bank.midiLookup:bank.releaseLookup;
- int region=lookup.size()==128*128?lookup[size_t(note)*128+size_t(velocity)]:selectRegion(bank.regions,note,velocity,trigger);
+struct PerformanceContext {int switchKey=-1;uint32_t sequence=0;bool legato=false;uint64_t seed=0;};
+inline int performanceRegion(const LoadedInstrument& bank,int note,int velocity,Trigger trigger,const PerformanceContext& ctx){
+ if(note<0||note>127||velocity<1||velocity>127||bank.isSwitch(note))return -1;
+ if(!bank.advanced){
+  const auto& lookup=trigger==Trigger::attack?bank.midiLookup:bank.releaseLookup;
+  return lookup.size()==128*128?lookup[size_t(note)*128+size_t(velocity)]:selectRegion(bank.regions,note,velocity,trigger);
+ }
+ int best=-1,priority=-1;
+ for(uint32_t p=bank.candidateOffsets[note];p<bank.candidateOffsets[note+1];++p){
+  const auto i=bank.candidates[p];const auto& r=bank.regions[i];
+  const bool contextual=r.trigger==Trigger::first||r.trigger==Trigger::legato;
+  if(r.trigger!=trigger&&!(trigger==Trigger::attack&&contextual&&(ctx.legato==(r.trigger==Trigger::legato))))continue;
+  if(velocity<r.lowVel||velocity>r.highVel||(r.switchLast>=0&&r.switchLast!=ctx.switchKey)||int(ctx.sequence%uint32_t(r.seqLength))+1!=r.seqPosition)continue;
+  // Specific switch and contextual mappings take precedence over generic fallback.
+  const int score=(r.switchLast>=0?4:0)+(contextual?2:0)+(r.seqLength>1?1:0);
+  if(score>priority){best=i;priority=score;}
+ }
+ return best;
+}
+inline double performanceRandom(uint64_t seed){
+ seed+=0x9e3779b97f4a7c15ull;seed=(seed^(seed>>30))*0xbf58476d1ce4e5b9ull;seed=(seed^(seed>>27))*0x94d049bb133111ebull;seed^=seed>>31;
+ return double(seed>>11)*(2./9007199254740992.)-1.;
+}
+inline bool startInstrumentVoice(const LoadedInstrument& bank,int note,int velocity,double rate,MultisampleVoice& voice,Trigger trigger=Trigger::attack,const PerformanceContext* context=nullptr){
+ voice.stop();PerformanceContext fallback{bank.switchDefault,0,false,0};const auto& ctx=context?*context:fallback;
+ const int region=performanceRegion(bank,note,velocity,trigger,ctx);
  if(region<0||size_t(region)>=bank.regionSamples.size())return false;
  auto sample=bank.regionSamples[size_t(region)];if(sample>=bank.samples.size())return false;
- return voice.start(bank.samples[sample].view(),bank.regions[size_t(region)],note,rate);
+ const auto& r=bank.regions[size_t(region)];
+ if(!voice.start(bank.samples[sample].view(),r,note,rate))return false;
+ const auto seed=ctx.seed+uint64_t(region)*0x9e3779b97f4a7c15ull;
+ if(r.pitchRandom>0)voice.step*=std::exp2(performanceRandom(seed)*r.pitchRandom/1200.);
+ if(r.ampRandom>0)voice.gain=std::pow(10.,performanceRandom(seed^0x83a12345ull)*r.ampRandom/20.);
+ return true;
 }
 // PCM views are pinned by the processor cache until quiescent reset.
 // A rapid replacement during a fade uses the last rendered sample as its
@@ -66,12 +123,12 @@ inline bool startInstrumentVoice(const LoadedInstrument& bank,int note,int veloc
 struct AcousticPlayback {
  const LoadedInstrument* bank=nullptr;
  MultisampleVoice current{},outgoing{},releaseSample{};
- int key=0,vel=0;double outputRate=48000;bool released=false;
+ int key=0,vel=0;double outputRate=48000;bool released=false;PerformanceContext performance{};
  float lastL=0,lastR=0,fromL=0,fromR=0;
  int remaining=0,length=0;
  bool liveOutgoing=false;
  void reset(){*this={};}
- void select(const LoadedInstrument& next,int note,int velocity,double rate,bool alreadyReleased=false){
+ void select(const LoadedInstrument& next,int note,int velocity,double rate,bool alreadyReleased=false,const PerformanceContext* context=nullptr){
   if(bank==&next)return;
   const bool first=bank==nullptr;
   if(bank){
@@ -79,14 +136,14 @@ struct AcousticPlayback {
    outgoing=liveOutgoing?current:MultisampleVoice{};
    length=std::max(2,int(rate*.005));remaining=length;
   }
-  bank=&next;key=note;vel=velocity;outputRate=rate;releaseSample={};
-  startInstrumentVoice(next,note,velocity,rate,current);
+  bank=&next;key=note;vel=velocity;outputRate=rate;releaseSample={};performance=context?*context:PerformanceContext{next.switchDefault,0,false,0};
+  startInstrumentVoice(next,note,velocity,rate,current,Trigger::attack,&performance);
   if(alreadyReleased||released){released=false;if(first)release();else{released=true;current.release();}}
  }
  void release(){
   if(released)return;
   released=true;current.release();outgoing.release();
-  if(bank)startInstrumentVoice(*bank,key,vel,outputRate,releaseSample,Trigger::release);
+  if(bank)startInstrumentVoice(*bank,key,vel,outputRate,releaseSample,Trigger::release,&performance);
  }
  void next(float& l,float& r,double ratio=1){
   current.next(l,r,ratio);
