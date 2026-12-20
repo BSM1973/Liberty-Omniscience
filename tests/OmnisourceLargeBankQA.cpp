@@ -92,10 +92,10 @@ static bool makeBank(const std::filesystem::path& path,uint64_t target,bool dens
  return bool(out.write(reinterpret_cast<const char*>(footer.data()),12).flush());
 }
 int main(int argc,char** argv){
- uint64_t size=64ull*1024*1024;bool denseRequested=false,explicitSize=false,strict=false,matrix=false,poll=false;int seconds=1,selectedRate=48000,selectedBlock=256;auto dir=std::filesystem::temp_directory_path();
+ uint64_t size=64ull*1024*1024;bool denseRequested=false,explicitSize=false,strict=false,matrix=false,poll=false,reference=false,schedulerOnly=false;int seconds=1,selectedRate=48000,selectedBlock=256;auto dir=std::filesystem::temp_directory_path();
  try{for(int i=1;i<argc;++i){std::string arg=argv[i];
   if(arg=="--gb"&&i+1<argc){auto gb=std::stoull(argv[++i]);if(gb<1||gb>20)return 1;size=gb*1000000000ull;explicitSize=true;}
-  else if(arg=="--dense")denseRequested=true;else if(arg=="--strict")strict=true;else if(arg=="--matrix")matrix=true;else if(arg=="--poll")poll=true;
+  else if(arg=="--dense")denseRequested=true;else if(arg=="--strict")strict=true;else if(arg=="--matrix")matrix=true;else if(arg=="--poll")poll=true;else if(arg=="--reference")reference=true;else if(arg=="--scheduler-only")schedulerOnly=true;
   else if(arg=="--seconds"&&i+1<argc){seconds=std::stoi(argv[++i]);if(seconds<1||seconds>60)return 1;}
   else if(arg=="--rate"&&i+1<argc)selectedRate=std::stoi(argv[++i]);
   else if(arg=="--block"&&i+1<argc)selectedBlock=std::stoi(argv[++i]);
@@ -103,6 +103,16 @@ int main(int argc,char** argv){
  }}catch(...){return 1;}
  constexpr std::array<int,6> rates{44100,48000,88200,96000,176400,192000},blocks{32,64,128,256,512,1024};
  if(std::find(rates.begin(),rates.end(),selectedRate)==rates.end()||std::find(blocks.begin(),blocks.end(),selectedBlock)==blocks.end())return 1;
+ if(schedulerOnly){
+  if(strict)return 1; // Never report a scheduler-only probe as strict audio qualification.
+  std::cout<<"rate,frames,expected_callbacks,delivered_callbacks,skipped_callbacks,max_wake_us\n";
+  auto probe=[&](int rate,int block){
+   auto p=cosmos::qa::RealtimeClock::probe(rate,block,poll?cosmos::qa::RealtimeClock::Mode::poll:cosmos::qa::RealtimeClock::Mode::guardedSleep,seconds);
+   std::cout<<rate<<','<<block<<','<<p.expected<<','<<p.delivered<<','<<p.skipped<<','<<p.peakUs<<std::endl;
+  };
+  if(matrix){for(int rate:rates)for(int block:blocks)probe(rate,block);}else probe(selectedRate,selectedBlock);
+  return 0;
+ }
  const bool dense=!explicitSize||denseRequested;
  std::error_code ec;if(!std::filesystem::is_directory(dir,ec)||ec)return 2;
  if(dense){auto space=std::filesystem::space(dir,ec);if(ec||space.available<size+256ull*1024*1024)return 2;}
@@ -130,14 +140,14 @@ int main(int argc,char** argv){
  }
  // The synthetic region loops for endurance. No audio device is opened:
  // the independent native synth parts are called on a paced host-like clock.
- std::cout<<"file_bytes,dense,write_s,verified_load_s,stream_memory_bytes,max_probed_offset,rate,frames,parts,voices,requested_seconds,expected_callbacks,rendered_callbacks,skipped_callbacks,p99_callback_us,max_callback_us,p99_wake_us,max_wake_us,process_cpu_pct_one_core,cache_misses,urgent_drops,total_drops,worker_pages,evictions,dsp_overruns,deadline_misses,finite_audio,strict_pass\n";
+ std::cout<<"file_bytes,dense,write_s,verified_load_s,stream_memory_bytes,max_probed_offset,rate,frames,parts,voices,requested_seconds,expected_callbacks,rendered_callbacks,skipped_callbacks,p99_callback_us,max_callback_us,p99_wake_us,max_wake_us,process_cpu_pct_one_core,cache_misses,urgent_drops,total_drops,worker_pages,evictions,dsp_overruns,deadline_misses,finite_audio,strict_pass,reference_path,p50_callback_us\n";
  int cases=0,passed=0;bool allValid=true;
  auto runCase=[&](int rate,int block){
   if(!service->clearCacheAtQuiescence()){allValid=false;return;}
   std::array<std::unique_ptr<Engine>,8> engines;std::array<Patch,8> patches;
   for(int j=0;j<8;++j){
    engines[j]=std::make_unique<Engine>(false);engines[j]->prepareDry(rate);
-   auto& p=patches[j];p.master=1;for(auto& x:p.layer){x.enabled=false;x.gain=0;x.osc[0].level=0;}
+   auto& p=patches[j];p.master=1;p.experimentalMatrixFast=!reference;for(auto& x:p.layer){x.enabled=false;x.gain=0;x.osc[0].level=0;}
    auto& l=p.layer[0];l.enabled=true;l.gain=1;l.attack=.001f;l.decay=.01f;l.sustain=1;l.release=.01f;l.filter1.model=l.filter2.model=1;l.osc[0].mode=OscMode::sample;l.osc[0].level=1;l.acoustic[0]=&bank;
    for(int n=0;n<4;++n)engines[j]->noteOn(n,60+j,1);
   }
@@ -167,7 +177,7 @@ int main(int argc,char** argv){
   bool valid=finite&&!service->failed()&&reads>0&&int(timings.size())+skipped==expected;
   bool pass=valid&&!skipped&&!overruns&&!deadlineMiss&&!misses&&!drops;
   ++cases;passed+=pass;allValid&=valid;
-  std::cout<<fileBytes<<','<<dense<<','<<std::fixed<<std::setprecision(3)<<writeSec<<','<<loadSec<<','<<memory<<','<<maxOffset<<','<<rate<<','<<block<<",8,32,"<<seconds<<','<<expected<<','<<timings.size()<<','<<skipped<<','<<p99<<','<<peak<<','<<wake99<<','<<wakePeak<<','<<cpu<<','<<misses<<','<<drops<<','<<totalDrops<<','<<reads<<','<<evicts<<','<<overruns<<','<<deadlineMiss<<','<<finite<<','<<pass<<std::endl;
+  std::cout<<fileBytes<<','<<dense<<','<<std::fixed<<std::setprecision(3)<<writeSec<<','<<loadSec<<','<<memory<<','<<maxOffset<<','<<rate<<','<<block<<",8,32,"<<seconds<<','<<expected<<','<<timings.size()<<','<<skipped<<','<<p99<<','<<peak<<','<<wake99<<','<<wakePeak<<','<<cpu<<','<<misses<<','<<drops<<','<<totalDrops<<','<<reads<<','<<evicts<<','<<overruns<<','<<deadlineMiss<<','<<finite<<','<<pass<<','<<reference<<','<<(timings.empty()?0.:timings[timings.size()/2])<<std::endl;
  };
  if(matrix){for(int rate:rates)for(int block:blocks)runCase(rate,block);}else runCase(selectedRate,selectedBlock);
  std::cerr<<"OMNISOURCE strict cases: "<<passed<<'/'<<cases<<"; finite/structural gate: "<<(allValid?"PASS":"FAIL")<<std::endl;

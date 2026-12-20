@@ -41,8 +41,10 @@ jobs:
           set -o pipefail
           if [[ "$RUNNER_OS" == "Windows" ]]; then
             ./build/Release/OmnisourceLargeBankQA.exe --matrix --seconds 1 | tee omnisource-realtime-matrix.csv
+            ./build/Release/OmnisourceLargeBankQA.exe --scheduler-only --matrix --seconds 1 | tee omnisource-scheduler-matrix.csv
           else
             ./build/OmnisourceLargeBankQA --matrix --seconds 1 | tee omnisource-realtime-matrix.csv
+            ./build/OmnisourceLargeBankQA --scheduler-only --matrix --seconds 1 | tee omnisource-scheduler-matrix.csv
           fi
       - uses: actions/upload-artifact@v4
         if: always()
@@ -53,7 +55,9 @@ jobs:
             build/Release/OmnisourceLargeBankQA.exe
             docs/OMNISOURCE-v1.1.6-QA.md
             docs/OMNISOURCE-v1.1.7-QA.md
+            docs/OMNISOURCE-v1.1.7.1-QA.md
             omnisource-realtime-matrix.csv
+            omnisource-scheduler-matrix.csv
           if-no-files-found: error
       - name: AddressSanitizer lifetime gate qualification
         if: runner.os == 'macOS'

@@ -212,6 +212,29 @@ public:
   dropped.fetch_add(1,std::memory_order_relaxed);if(priority)urgentDrops.fetch_add(1,std::memory_order_relaxed);
  }
  // No wait, lock, allocation, file access or refcount ownership on audio threads.
+ // Read an interpolation pair from one page with one bounded reader pin.
+ // This does not hold a pin past the current call or change eviction policy.
+ bool pair(size_t id,uint64_t a,uint64_t b,float& l,float& r,float& l2,float& r2) noexcept {
+  if(failed()||id>=resources.size()||b>=resources[id].wave.frames||a>=resources[id].wave.frames)return false;
+  const auto& w=resources[id].wave;
+  const auto page=a/streamPageFrames;
+  if(b/streamPageFrames!=page)return frame(id,a,l,r)&&frame(id,b,l2,r2);
+  const auto k=key(id,page);const auto mark=directoryFor(k).load(std::memory_order_acquire);
+  if(mark){
+   auto& s=cache[mark-1];int count=s.readers.load(std::memory_order_relaxed);bool pinned=false;
+   for(int attempt=0;attempt<3&&count>=0;++attempt)if(s.readers.compare_exchange_strong(count,count+1,std::memory_order_acquire,std::memory_order_relaxed)){pinned=true;break;}
+   if(pinned){
+    const bool found=s.key.load(std::memory_order_acquire)==k;
+    if(found){
+     s.recent.store(true,std::memory_order_relaxed);
+     const auto p=size_t(a%streamPageFrames)*w.channels,q=size_t(b%streamPageFrames)*w.channels;
+     l=s.data[p];r=w.channels==2?s.data[p+1]:l;l2=s.data[q];r2=w.channels==2?s.data[q+1]:l2;
+    }
+    s.readers.fetch_sub(1,std::memory_order_release);if(found)return true;
+   }
+  }
+  misses.fetch_add(1,std::memory_order_relaxed);request(id,page,true);return false;
+ }
  bool frame(size_t id,uint64_t frame,float& l,float& r) noexcept {
   if(failed()||id>=resources.size()||frame>=resources[id].wave.frames)return false;
   const auto& w=resources[id].wave;auto page=frame/streamPageFrames,k=key(id,page);
@@ -237,6 +260,17 @@ struct StreamedSample {
   auto page=f/streamPageFrames;auto it=residentPage(page);
   if(it!=resident.end()&&it->first==page){auto p=size_t(f%streamPageFrames)*wave.channels;l=it->second[p];r=wave.channels==2?it->second[p+1]:l;return true;}
   return source->frame(id,f,l,r);
+ }
+ bool pair(uint64_t a,uint64_t b,float& l,float& r,float& l2,float& r2)const noexcept {
+  if(a>=wave.frames||b>=wave.frames||source->failed())return false;
+  const auto page=a/streamPageFrames;
+  if(b/streamPageFrames!=page)return frame(a,l,r)&&frame(b,l2,r2);
+  auto it=residentPage(page);
+  if(it!=resident.end()&&it->first==page){
+   const auto p=size_t(a%streamPageFrames)*wave.channels,q=size_t(b%streamPageFrames)*wave.channels;
+   l=it->second[p];r=wave.channels==2?it->second[p+1]:l;l2=it->second[q];r2=wave.channels==2?it->second[q+1]:l2;return true;
+  }
+  return source->pair(id,a,b,l,r,l2,r2);
  }
  void prefetch(uint64_t page)const noexcept{
   if(page>=wave.pages())return;auto it=residentPage(page);if(it==resident.end()||it->first!=page)source->request(id,page);

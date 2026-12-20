@@ -74,9 +74,9 @@ struct MultisampleVoice {
    auto readStereo=[&](double pos,bool wrapEdge,float& l,float& r){
     const auto a=uint64_t(pos);auto b=std::min(a+1,uint64_t(limit)-1);const float t=float(pos-double(a));
     if(wrapEdge&&double(a+1)>=loopLimit)b=uint64_t(loopBegin);
-    float x=0,y=0,z=0,w=0;if(!source.frame(a,x,y))return false;
-    if(t==0||a==b){l=x;r=y;return true;}
-    if(!source.frame(b,z,w))return false;l=std::lerp(x,z,t);r=std::lerp(y,w,t);return true;
+    if(t==0||a==b)return source.frame(a,l,r);
+    float x=0,y=0,z=0,w=0;if(!source.pair(a,b,x,y,z,w))return false;
+    l=std::lerp(x,z,t);r=std::lerp(y,w,t);return true;
    };
    prefetch(position,prefetched);bool ok=false;
    if(wrap&&overlap>0&&position>=loopLimit-overlap){

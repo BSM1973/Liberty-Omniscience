@@ -130,6 +130,38 @@ int main(){
  engine.allOff(0,true);l.osc[1].level=0;l.acoustic[1]=nullptr;engine.bindPerformancePatch(patch);
  if(std::abs(hit(0,60)-first)>1e-6f)return 44;
  engine.reset();engine.bindPerformancePatch(patch);if(std::abs(hit(0,60)-first)>1e-6f)return 45;
+ // Static OMNISOURCE fast path must be bit-identical to generic rendering,
+ // including multi-oscillator mixing, filter state, bank swaps and fallback.
+ Patch fastPatch=patch;fastPatch.layer[0].acoustic[0]=&articulation;
+ fastPatch.layer[0].acoustic[1]=&bank;fastPatch.layer[0].osc[1].level=.4f;
+ fastPatch.layer[0].osc[1].tune=7;fastPatch.layer[0].osc[0].drive=.3f;
+ fastPatch.layer[0].filter1.model=0;fastPatch.layer[0].filter2.model=2;
+ fastPatch.layer[0].filterParallel=true;fastPatch.layer[0].filterMix=.37f;
+ fastPatch.layer[0].pan=-.3f;fastPatch.layer[0].release=.05f;
+ fastPatch.layer[2]=fastPatch.layer[0];fastPatch.layer[2].gain=.3f;fastPatch.layer[2].pan=.6f;
+ Engine fast(false),reference(false);
+ for(int rate:{44100,48000,88200,96000,176400,192000}){
+  fast.prepareDry(rate);reference.prepareDry(rate);
+  auto p=fastPatch;
+  for(int ch=0;ch<4;++ch){fast.noteOn(ch,60,1);reference.noteOn(ch,60,1);}
+  for(int stage=0;stage<20;++stage){
+   if(stage==3){p.layer[0].acoustic[0]=&oldBank;}
+   if(stage==5){p.layer[0].acoustic[0]=&articulation;}
+   if(stage==6){p.layer[1].osc[0].level=.2f;p.layer[1].enabled=true;p.layer[1].gain=.2f;}
+   if(stage==8){p.layer[1].osc[0].level=0;p.layer[1].enabled=false;}
+   if(stage==9){fast.pitch(0,10000);reference.pitch(0,10000);}
+   if(stage==10){fast.sustain(0,true);reference.sustain(0,true);fast.noteOff(0,60);reference.noteOff(0,60);}
+   if(stage==11){fast.sustain(0,false);reference.sustain(0,false);}
+   if(stage==12){p.layer[0].filter1.model=1;p.layer[0].filter2.model=1;}
+   if(stage==13){p.layer[0].acoustic[1]=nullptr;p.layer[0].osc[1].level=0;}
+   if(stage==15){for(int ch=0;ch<4;++ch){fast.noteOff(ch,60);reference.noteOff(ch,60);}}
+   const int count=std::array<int,6>{32,64,128,256,512,1024}[stage%6];
+   std::vector<float> al(count),ar(count),bl(count),br(count);auto ref=p;ref.experimentalMatrixFast=false;
+   fast.renderSynth(al.data(),ar.data(),count,p);reference.renderSynth(bl.data(),br.data(),count,ref);
+   if(al!=bl||ar!=br){std::cerr<<"Static acoustic A/B mismatch "<<rate<<" stage "<<stage<<"\n";return 46;}
+  }
+ }
+ std::cout<<"Static acoustic fast/reference exact A/B: six rates, filter/drive, bank transition, pitch, pedal and mixed-mode fallback passed\n";
  std::cout<<"Native performance: channel/slot round robin, silent switches, latched releases, first/legato, pedal and reset passed\n";
  std::cout<<"Native loop and articulation: sustain pedal, release-only mapping, channel isolation, idempotent release and bank swaps passed\n";
  std::cout<<"Native OMNISOURCE engine: lookup, 32 voices, stereo, velocity, pitch, release, missing bank, bounded bank transitions and drive passed\n";

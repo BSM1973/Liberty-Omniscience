@@ -39,6 +39,13 @@ int main(){
  if(!sample.frame(0,l,r)||l!=value(0)||r!=-l||!sample.frame(9000,l,r)||l!=value(9000))return 6;
  auto warm=[&](uint64_t frame){float a=0,b=0;auto deadline=std::chrono::steady_clock::now()+2s;do{if(sample.frame(frame,a,b))return a==value(frame)&&b==-a;std::this_thread::sleep_for(1ms);}while(std::chrono::steady_clock::now()<deadline&&!service->failed());return false;};
  if(!warm(100000)||service->pagesRead()==0)return 7;
+ // The paired PCM path must match independent reads both within a page
+ // and at its boundary, including a pinned-to-streamed transition.
+ for(uint64_t a:{uint64_t(0),uint64_t(9000),uint64_t(100000),uint64_t(25*streamPageFrames-1)}){
+  if(!warm(a)||!warm(a+1))return 35;
+  float al=0,ar=0,bl=0,br=0;
+  if(!sample.pair(a,a+1,al,ar,bl,br)||al!=value(a)||ar!=-al||bl!=value(a+1)||br!=-bl)return 36;
+ }
  // Native oscillator reads exactly the same samples as resident playback.
  MultisampleVoice streamed,ram;float sl=0,sr=0,rl=0,rr=0;
  if(!startInstrumentVoice(bank,60,127,48000,streamed)||!startInstrumentVoice(reference,60,127,48000,ram))return 8;
@@ -62,7 +69,11 @@ int main(){
  // Multiple real-time readers share a single worker/cache. Successful reads
  // must never expose another resource/page, including after eviction.
  std::atomic<bool> good{true};std::array<std::thread,4> readers;
- for(size_t t=0;t<readers.size();++t)readers[t]=std::thread([&,t]{for(uint64_t i=0;i<100;++i){uint64_t p=(100+t*113+i*7)%sample.wave.pages(),f=p*streamPageFrames+13;if(f>=frames)f=frames-1;if(!warm(f)){good=false;break;}}});
+ for(size_t t=0;t<readers.size();++t)readers[t]=std::thread([&,t]{for(uint64_t i=0;i<100;++i){uint64_t p=(100+t*113+i*7)%sample.wave.pages(),f=p*streamPageFrames+13;if(f>=frames)f=frames-1;if(!warm(f)){good=false;break;}
+  if(f+1<frames){float a=0,b=0,c=0,d=0;const auto deadline=std::chrono::steady_clock::now()+2s;bool got=false;
+   do{got=sample.pair(f,f+1,a,b,c,d);if(!got)std::this_thread::sleep_for(1ms);}while(!got&&std::chrono::steady_clock::now()<deadline&&!service->failed());
+   if(!got||a!=value(f)||b!=-a||c!=value(f+1)||d!=-c){good=false;break;}}
+ }});
  for(auto& thread:readers)thread.join();if(!good||service->pagesRead()<100||service->failed())return 15;
  // Reset only after all readers have joined: the directory must not retain
  // stale entries, the pinned attack remains valid, and a cold page reloads.

@@ -328,6 +328,59 @@ public:
                      o.drift==0&&o.drive==0&&!o.sync&&!o.ring&&
                      std::none_of(p.osc.begin()+1,p.osc.end(),[](const auto& other){return other.level>0;});
       }
+      // Static OMNISOURCE patches need no per-sample matrix, hybrid or
+      // oscillator-modulation dispatch. Retain the same envelope/filter clocks,
+      // oscillator order, bank transitions and summing operations.
+      bool simpleAcoustic=hasAcoustic&&patch.experimentalMatrixFast&&!buses&&!nxActive&&
+                          routeCount==0&&activeCount==0&&envCount==0;
+      std::array<std::array<int,oscillatorCount>,layers> acousticLanes{};
+      std::array<int,layers> acousticCount{};
+      for(int k=0;k<layers&&simpleAcoustic;++k){
+        const auto& p=patch.layer[k];
+        if(modulated[k]||lfoCutoff[k]||lfoOsc[k]){simpleAcoustic=false;break;}
+        for(int o=0;o<oscillatorCount;++o){
+          const auto& x=prepared[k][o];
+          if(!std::isfinite(x.level)){simpleAcoustic=false;break;}
+          if(x.level>0){if(!p.acoustic[o]){simpleAcoustic=false;break;}acousticLanes[k][acousticCount[k]++]=o;}
+        }
+      }
+      auto renderSimpleAcoustic=[&](Voice& a,const std::array<std::array<double,oscillatorCount>,layers>& pitch) noexcept {
+        a.lfoFeedback={};
+        const float gain=a.velocity*.12f*patch.master;
+        for(int i=0;i<n;++i){
+          float l=0,r=0;bool alive=false;
+          for(int k=0;k<layers;++k){
+            const auto& p=patch.layer[k];auto& e=a.env[k];
+            a.filterEnv[k].tickPrepared(filterEnvelopes[k]);
+            const float env=patch.experimentalEnv?e.tickPrepared(envelopes[k]):e.tick(p,sr);
+            if(e.stage==Env::off)continue;
+            alive=true;
+            float x=0,xR=0;
+            if(p.acoustic[0])a.acousticHistory=true;
+            for(int j=0;j<acousticCount[k];++j){
+              const int o=acousticLanes[k][j];const auto& base=prepared[k][o];auto& voice=a.acousticVoice[k][o];
+              a.acousticHistory=true;
+              if(voice.bank!=p.acoustic[o])voice.select(*p.acoustic[o],a.note,std::clamp(int(std::lround(a.velocity*127)),1,127),sr,a.acousticReleased);
+              float sl=0,srOut=0;voice.next(sl,srOut,pitch[k][o]);
+              if(base.drive>0){const float d=1.f+12.f*base.drive,norm=acousticDriveNorm[k][o];sl=std::tanh(d*sl)/norm;srOut=std::tanh(d*srOut)/norm;}
+              sl*=base.level;srOut*=base.level;
+              if(o==0){x=sl;xR=srOut;}else{x+=sl;xR+=srOut;}
+            }
+            a.phase[k]=a.hybrid[k][0].phase[0];
+            auto filterChannel=[&](float input,float& low,auto& states){
+              low+=alpha[k]*(input-low);
+              float f=p.filter1.model==0?low:states[0].tick(input,filters[k][0]);
+              if(p.filter2.model!=1){float second=states[1].tick(p.filterParallel?input:f,filters[k][1]);f=p.filterParallel?std::lerp(f,second,p.filterMix):second;}
+              return f;
+            };
+            const float filtered=filterChannel(x,a.low[k],a.filters[k]),filteredR=filterChannel(xR,a.lowR[k],a.filtersR[k]);
+            const float sl=filtered*p.filterTrim*env*gl[k],srOut=filteredR*p.filterTrim*env*gr[k];
+            l+=sl;r+=srOut;
+          }
+          if(!alive){a.active=false;break;}
+          left[i]+=l*gain;right[i]+=r*gain;
+        }
+      };
       auto renderSimpleAnalog=[&](Voice& a,const std::array<double,layers>& dt) noexcept {
         struct Lane {
           double phase,base,sync,mod,modStep;
@@ -394,6 +447,7 @@ public:
         if(a.acousticHistory){for(int k=0;k<layers;++k)for(int o=0;o<oscillatorCount;++o)if(!patch.layer[k].acoustic[o]&&a.acousticVoice[k][o].bank){a.acousticVoice[k][o].reset();}a.acousticHistory=hasAcoustic;}
         std::array<std::array<double,oscillatorCount>,layers> acousticPitch{};
         if(hasAcoustic)for(int k=0;k<layers;++k)for(int o=0;o<oscillatorCount;++o)if(patch.layer[k].acoustic[o])acousticPitch[k][o]=std::exp2(std::clamp(double(patch.layer[k].tune+prepared[k][o].tune+bend[a.channel])/12.,-8.,8.));
+        if(simpleAcoustic){renderSimpleAcoustic(a,acousticPitch);continue;}
         if(simpleAnalog&&std::all_of(a.hybrid.begin(),a.hybrid.end(),[](const auto& row){return row[0].modeStable(OscMode::analog);})){
           renderSimpleAnalog(a,dt);
           continue;
