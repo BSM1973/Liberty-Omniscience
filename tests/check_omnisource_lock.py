@@ -1,4 +1,4 @@
-"""Verify the frozen release candidate source tree and package provenance."""
+"""Verify the frozen Gold Master source tree and package provenance."""
 import argparse
 import hashlib
 import json
@@ -12,7 +12,7 @@ import subprocess
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-LOCK = ROOT / "docs" / "OMNISOURCE-v1.1.8-lock.json"
+LOCK = ROOT / "docs" / "OMNISOURCE-v1.1.9-lock.json"
 
 def git(*args):
     return subprocess.check_output(["git", "-C", str(ROOT), *args], text=True).strip()
@@ -26,6 +26,18 @@ def load_lock():
     for identity in ("BUNDLE_ID com.libertymusicsoftware.omniscience", "PLUGIN_MANUFACTURER_CODE Lbty", "PLUGIN_CODE Omns"):
         if identity not in cmake:
             raise ValueError("Plugin identity changed: " + identity)
+    previous = json.loads((ROOT / "docs" / "OMNISOURCE-v1.1.8-lock.json").read_text(encoding="utf-8"))
+    if previous["source_git_blobs"] != manifest["source_git_blobs"]:
+        raise ValueError("Gold Master diverges from qualified RC1 source lock")
+    evidence = manifest["previous_candidate"]
+    if (evidence["release"], evidence["candidate"]) != (previous["release"], previous["candidate"]):
+        raise ValueError("Previous candidate identity mismatch")
+    entries = evidence["artifacts"]
+    if len(entries) != 2 or {a["platform"] for a in entries} != {"macOS ARM64", "Windows x64"}:
+        raise ValueError("Both prior CI platforms required")
+    for a in entries:
+        if a["conclusion"] != "success" or not re.fullmatch(r"sha256:[0-9a-f]{64}", a["digest"]) or a["id"] <= 0 or a["job_id"] <= 0:
+            raise ValueError("Missing prior CI evidence")
     return manifest
 
 def check_source(manifest):
@@ -91,11 +103,39 @@ def package_manifest(manifest, archive, platform, output):
         "source_lock_sha256": hashlib.sha256(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest(),
         "archive": archive.name, "archive_size": archive.stat().st_size,
         "archive_sha256": sha.hexdigest(),
+        "previous_rc_commit": manifest["baseline"],
+        "previous_rc_run": manifest["baseline_ci"],
         "distribution": "development archive; not a signed/notarized installer",
         "physical_evidence": "user-confirmed SSD and DAW tests; raw CSV and Windows hardware results not supplied",
     }
     output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     print("Release candidate package manifest written:", output)
+
+def approve_packages(manifest, directory, output):
+    # Revalidate downloaded archives independently, not merely their reported checksums.
+    approved = []
+    with tempfile.TemporaryDirectory() as tmp:
+        recomputed = Path(tmp) / "manifest.json"
+        for slug, platform in (("macOS-ARM64", "macOS ARM64"), ("Windows-x64", "Windows x64")):
+            name = f"Omniscience-v{manifest['release']}-{manifest['candidate'].upper()}-{slug}"
+            archive = directory / name / (name + ".zip")
+            recorded = json.loads((directory / name / (name + ".json")).read_text(encoding="utf-8"))
+            package_manifest(manifest, archive, platform, recomputed)
+            actual = json.loads(recomputed.read_text(encoding="utf-8"))
+            if recorded != actual:
+                raise ValueError("Package provenance mismatch: " + name)
+            approved.append(actual)
+    result = {
+        "status": "ci-approved-gold-master",
+        "release": manifest["release"], "candidate": manifest["candidate"],
+        "commit": approved[0]["commit"], "run_id": approved[0]["run_id"],
+        "previous_candidate": manifest["previous_candidate"],
+        "packages": approved,
+        "distribution": "not published; commercial signing and notarization pending",
+        "physical_evidence": approved[0]["physical_evidence"],
+    }
+    output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    print("Gold Master cross-platform CI approval PASS:", output)
 
 def self_test(manifest):
     # Synthetic archive metadata only; never claim it is a real plugin build.
@@ -120,6 +160,23 @@ def self_test(manifest):
             write_mac(version);package_manifest(manifest,mac,"macOS ARM64",output)
             write_win(0x8664);package_manifest(manifest,win,"Windows x64",output)
             assert json.loads(output.read_text())["archive_sha256"]==hashlib.sha256(win.read_bytes()).hexdigest()
+            # Exercise successful dual-platform approval, then reject corrupt provenance.
+            root = tmp / "packages"
+            for slug, archive, platform in (("macOS-ARM64", mac, "macOS ARM64"), ("Windows-x64", win, "Windows x64")):
+                name = f"Omniscience-v{version}-{manifest['candidate'].upper()}-{slug}"
+                target = root / name
+                target.mkdir(parents=True)
+                final_archive = target / (name + ".zip")
+                final_archive.write_bytes(archive.read_bytes())
+                package_manifest(manifest, final_archive, platform, target / (name + ".json"))
+            approve_packages(manifest, root, output)
+            assert json.loads(output.read_text())["status"] == "ci-approved-gold-master"
+            wrong = json.loads((target / (name + ".json")).read_text())
+            wrong["commit"] = "WRONG-COMMIT"
+            (target / (name + ".json")).write_text(json.dumps(wrong))
+            try: approve_packages(manifest, root, output)
+            except ValueError: pass
+            else: raise AssertionError("Mismatched provenance accepted")
             for writer,arg,archive,platform in ((write_mac,"0.0.0",mac,"macOS ARM64"),(write_win,0x14c,win,"Windows x64")):
                 writer(arg)
                 try: package_manifest(manifest,archive,platform,output)
@@ -133,6 +190,7 @@ def self_test(manifest):
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--self-test", action="store_true")
+    p.add_argument("--approve-dir", type=Path)
     p.add_argument("--archive", type=Path)
     p.add_argument("--platform", choices=["macOS ARM64", "Windows x64"])
     p.add_argument("--output", type=Path)
@@ -143,3 +201,6 @@ if __name__ == "__main__":
     if args.archive:
         if not args.platform or not args.output: p.error("--archive requires --platform and --output")
         package_manifest(m, args.archive, args.platform, args.output)
+    if args.approve_dir:
+        if not args.output: p.error("--approve-dir requires --output")
+        approve_packages(m, args.approve_dir, args.output)
