@@ -15,6 +15,9 @@
  #include <windows.h>
  #include <winioctl.h>
 #endif
+#if defined(OMNI_PHYSICAL_QA)
+ #include "OmnisourcePhysicalDeviceQA.h"
+#endif
 using namespace cosmos;
 using namespace cosmos::omnisource;
 using Clock=std::chrono::steady_clock;
@@ -92,10 +95,13 @@ static bool makeBank(const std::filesystem::path& path,uint64_t target,bool dens
  return bool(out.write(reinterpret_cast<const char*>(footer.data()),12).flush());
 }
 int main(int argc,char** argv){
- uint64_t size=64ull*1024*1024;bool denseRequested=false,explicitSize=false,strict=false,matrix=false,poll=false,reference=false,schedulerOnly=false;int seconds=1,selectedRate=48000,selectedBlock=256;auto dir=std::filesystem::temp_directory_path();
+ uint64_t size=64ull*1024*1024;bool denseRequested=false,explicitSize=false,strict=false,matrix=false,poll=false,reference=false,schedulerOnly=false,physical=false,listDevices=false,storageSweep=false;std::string deviceType,deviceName;int seconds=1,selectedRate=48000,selectedBlock=256;auto dir=std::filesystem::temp_directory_path();
  try{for(int i=1;i<argc;++i){std::string arg=argv[i];
   if(arg=="--gb"&&i+1<argc){auto gb=std::stoull(argv[++i]);if(gb<1||gb>20)return 1;size=gb*1000000000ull;explicitSize=true;}
   else if(arg=="--dense")denseRequested=true;else if(arg=="--strict")strict=true;else if(arg=="--matrix")matrix=true;else if(arg=="--poll")poll=true;else if(arg=="--reference")reference=true;else if(arg=="--scheduler-only")schedulerOnly=true;
+  else if(arg=="--storage-sweep")storageSweep=true;else if(arg=="--physical")physical=true;else if(arg=="--list-devices")listDevices=true;
+  else if(arg=="--device-type"&&i+1<argc)deviceType=argv[++i];
+  else if(arg=="--device-name"&&i+1<argc)deviceName=argv[++i];
   else if(arg=="--seconds"&&i+1<argc){seconds=std::stoi(argv[++i]);if(seconds<1||seconds>60)return 1;}
   else if(arg=="--rate"&&i+1<argc)selectedRate=std::stoi(argv[++i]);
   else if(arg=="--block"&&i+1<argc)selectedBlock=std::stoi(argv[++i]);
@@ -103,6 +109,16 @@ int main(int argc,char** argv){
  }}catch(...){return 1;}
  constexpr std::array<int,6> rates{44100,48000,88200,96000,176400,192000},blocks{32,64,128,256,512,1024};
  if(std::find(rates.begin(),rates.end(),selectedRate)==rates.end()||std::find(blocks.begin(),blocks.end(),selectedBlock)==blocks.end())return 1;
+ #if defined(OMNI_PHYSICAL_QA)
+ std::unique_ptr<juce::ScopedJuceInitialiser_GUI> juceInit;
+ if(physical||listDevices)juceInit=std::make_unique<juce::ScopedJuceInitialiser_GUI>();
+ if(listDevices){if(strict||physical)return 1;juce::AudioDeviceManager manager;cosmos::qa::listPhysicalDevices(manager);return 0;}
+ #else
+ if(physical||listDevices){std::cerr<<"Use OmnisourcePhysicalDeviceQA from the platform build.\n";return 1;}
+ #endif
+ if(!physical&&(!deviceType.empty()||!deviceName.empty()))return 1;
+ if(storageSweep&&schedulerOnly)return 1;
+ if(physical&&(schedulerOnly||poll)){std::cerr<<"Physical audio uses the driver clock, not the software clock.\n";return 1;}
  if(schedulerOnly){
   if(strict)return 1; // Never report a scheduler-only probe as strict audio qualification.
   std::cout<<"rate,frames,expected_callbacks,delivered_callbacks,skipped_callbacks,max_wake_us\n";
@@ -114,6 +130,7 @@ int main(int argc,char** argv){
   return 0;
  }
  const bool dense=!explicitSize||denseRequested;
+ if((physical||storageSweep)&&!dense){std::cerr<<"Physical qualification/storage sweep requires a dense fixture (--dense).\n";return 1;}
  std::error_code ec;if(!std::filesystem::is_directory(dir,ec)||ec)return 2;
  if(dense){auto space=std::filesystem::space(dir,ec);if(ec||space.available<size+256ull*1024*1024)return 2;}
  auto path=dir/("omnisource-large-"+std::to_string(Clock::now().time_since_epoch().count())+".omnisource");
@@ -138,9 +155,47 @@ int main(int argc,char** argv){
   if(!got||l!=float(fixtureValue(unsigned(j),9*streamPageFrames))/32768.f||r!=-l)return 7;
   maxOffset=std::max(maxOffset,sample.wave.entry.offset+sample.wave.data+frame*4);
  }
+ // Dispersed cold application-cache probes cover the middle of every
+ // resource, not just the short loop region. OS caching is not bypassed.
+ uint64_t spreadProbes=0;double spreadMaxUs=0;
+ if(storageSweep||physical){
+  if(!service->clearCacheAtQuiescence())return 7;
+  for(size_t j=0;j<8;++j){
+   auto& sample=*bank.samples[j].streamed;
+   for(uint64_t k=1;k<=16;++k){
+    const uint64_t frame=edgeFrames+(frames-2*edgeFrames)*k/17;
+    auto started=Clock::now(),deadline=started+2s;float l=0,r=0;bool got=false;
+    do{got=sample.frame(frame,l,r);if(!got)std::this_thread::sleep_for(1ms);}while(!got&&Clock::now()<deadline&&!service->failed());
+    if(!got||l!=float(fixtureValue(unsigned(j),frame))/32768.f||r!=-l)return 7;
+    ++spreadProbes;spreadMaxUs=std::max(spreadMaxUs,std::chrono::duration<double,std::micro>(Clock::now()-started).count());
+   }
+  }
+  std::cerr<<"Dense spread probes: "<<spreadProbes<<"; max application-cache reload us: "<<spreadMaxUs<<std::endl;
+ }
+ #if defined(OMNI_PHYSICAL_QA)
+ if(physical){
+  std::cout<<"file_bytes,dense,verified_load_s,stream_memory_bytes,dense_spread_probes,max_spread_probe_us,device_type,device_name,requested_rate,requested_block,actual_rate,actual_block,parts,voices,requested_seconds,expected_callbacks,rendered_callbacks,invalid_blocks,max_callback_us,callback_overruns,host_timestamps,host_timestamp_gaps,host_timestamp_invalid,max_host_interval_us,observed_span_seconds,callback_arrival_gaps,max_callback_interval_us,reference_path,xruns_before,xruns_after,cache_misses,urgent_drops,total_drops,worker_pages,evictions,finite_audio,structural_pass,strict_pass,status\n";
+  int cases=0,passed=0;bool allValid=true;
+  auto run=[&](int rate,int block){
+   if(!service->clearCacheAtQuiescence()){allValid=false;return;}
+   auto miss=service->underruns(),drop=service->droppedUrgent(),total=service->droppedRequests(),pages=service->pagesRead(),evict=service->evictedPages();
+   auto result=cosmos::qa::runPhysicalDeviceCase(bank,rate,block,seconds,deviceType,deviceName,reference);
+   miss=service->underruns()-miss;drop=service->droppedUrgent()-drop;total=service->droppedRequests()-total;pages=service->pagesRead()-pages;evict=service->evictedPages()-evict;
+   auto& t=result.timing;
+   const bool valid=t.structural(result.correctFormat,result.finiteEnergy,result.deviceStable,!service->failed(),pages);
+   const bool pass=t.strict(valid,result.xrunsBefore,result.xrunsAfter,miss,drop);
+   ++cases;allValid&=valid;passed+=pass;
+   std::cout<<fileBytes<<','<<dense<<','<<loadSec<<','<<memory<<','<<spreadProbes<<','<<spreadMaxUs<<','<<cosmos::qa::csvQuote(result.deviceType)<<','<<cosmos::qa::csvQuote(result.deviceName)<<','<<rate<<','<<block<<','<<result.actualRate<<','<<result.actualBlock<<",8,32,"<<seconds<<','<<t.expectedCallbacks<<','<<t.callbacks<<','<<t.invalidBlocks<<','<<t.maxCallbackUs<<','<<t.overruns<<','<<t.timestampCount<<','<<t.timestampGaps<<','<<t.timestampInvalid<<','<<t.maxArrivalUs<<','<<t.observedSeconds()<<','<<t.arrivalGaps<<','<<t.maxCallbackIntervalUs<<','<<reference<<','<<result.xrunsBefore<<','<<result.xrunsAfter<<','<<miss<<','<<drop<<','<<total<<','<<pages<<','<<evict<<','<<result.finiteEnergy<<','<<valid<<','<<pass<<','<<result.status<<std::endl;
+  };
+  if(matrix){for(int rate:rates)for(int block:blocks)run(rate,block);}else run(selectedRate,selectedBlock);
+  std::cerr<<"OMNISOURCE physical strict cases: "<<passed<<'/'<<cases<<"; hardware format/structural gate: "<<(allValid?"PASS":"INCOMPLETE/FAIL")<<std::endl;
+  if(!allValid||cases!=(matrix?36:1))return 9;
+  return passed==cases?0:10; // physical mode cannot soften the strict gate
+ }
+ #endif
  // The synthetic region loops for endurance. No audio device is opened:
  // the independent native synth parts are called on a paced host-like clock.
- std::cout<<"file_bytes,dense,write_s,verified_load_s,stream_memory_bytes,max_probed_offset,rate,frames,parts,voices,requested_seconds,expected_callbacks,rendered_callbacks,skipped_callbacks,p99_callback_us,max_callback_us,p99_wake_us,max_wake_us,process_cpu_pct_one_core,cache_misses,urgent_drops,total_drops,worker_pages,evictions,dsp_overruns,deadline_misses,finite_audio,strict_pass,reference_path,p50_callback_us\n";
+ std::cout<<"file_bytes,dense,write_s,verified_load_s,stream_memory_bytes,max_probed_offset,rate,frames,parts,voices,requested_seconds,expected_callbacks,rendered_callbacks,skipped_callbacks,p99_callback_us,max_callback_us,p99_wake_us,max_wake_us,process_cpu_pct_one_core,cache_misses,urgent_drops,total_drops,worker_pages,evictions,dsp_overruns,deadline_misses,finite_audio,strict_pass,reference_path,p50_callback_us,dense_spread_probes,max_spread_probe_us\n";
  int cases=0,passed=0;bool allValid=true;
  auto runCase=[&](int rate,int block){
   if(!service->clearCacheAtQuiescence()){allValid=false;return;}
@@ -177,7 +232,7 @@ int main(int argc,char** argv){
   bool valid=finite&&!service->failed()&&reads>0&&int(timings.size())+skipped==expected;
   bool pass=valid&&!skipped&&!overruns&&!deadlineMiss&&!misses&&!drops;
   ++cases;passed+=pass;allValid&=valid;
-  std::cout<<fileBytes<<','<<dense<<','<<std::fixed<<std::setprecision(3)<<writeSec<<','<<loadSec<<','<<memory<<','<<maxOffset<<','<<rate<<','<<block<<",8,32,"<<seconds<<','<<expected<<','<<timings.size()<<','<<skipped<<','<<p99<<','<<peak<<','<<wake99<<','<<wakePeak<<','<<cpu<<','<<misses<<','<<drops<<','<<totalDrops<<','<<reads<<','<<evicts<<','<<overruns<<','<<deadlineMiss<<','<<finite<<','<<pass<<','<<reference<<','<<(timings.empty()?0.:timings[timings.size()/2])<<std::endl;
+  std::cout<<fileBytes<<','<<dense<<','<<std::fixed<<std::setprecision(3)<<writeSec<<','<<loadSec<<','<<memory<<','<<maxOffset<<','<<rate<<','<<block<<",8,32,"<<seconds<<','<<expected<<','<<timings.size()<<','<<skipped<<','<<p99<<','<<peak<<','<<wake99<<','<<wakePeak<<','<<cpu<<','<<misses<<','<<drops<<','<<totalDrops<<','<<reads<<','<<evicts<<','<<overruns<<','<<deadlineMiss<<','<<finite<<','<<pass<<','<<reference<<','<<(timings.empty()?0.:timings[timings.size()/2])<<','<<spreadProbes<<','<<spreadMaxUs<<std::endl;
  };
  if(matrix){for(int rate:rates)for(int block:blocks)runCase(rate,block);}else runCase(selectedRate,selectedBlock);
  std::cerr<<"OMNISOURCE strict cases: "<<passed<<'/'<<cases<<"; finite/structural gate: "<<(allValid?"PASS":"FAIL")<<std::endl;

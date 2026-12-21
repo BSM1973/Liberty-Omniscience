@@ -53,9 +53,12 @@ jobs:
           path: |
             build/OmnisourceLargeBankQA
             build/Release/OmnisourceLargeBankQA.exe
+            build/OmnisourcePhysicalDeviceQA
+            build/Release/OmnisourcePhysicalDeviceQA.exe
             docs/OMNISOURCE-v1.1.6-QA.md
             docs/OMNISOURCE-v1.1.7-QA.md
             docs/OMNISOURCE-v1.1.7.1-QA.md
+            docs/OMNISOURCE-v1.1.7.2-QA.md
             omnisource-realtime-matrix.csv
             omnisource-scheduler-matrix.csv
           if-no-files-found: error
