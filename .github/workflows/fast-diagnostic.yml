@@ -35,6 +35,8 @@ jobs:
         run: cmake --build build --config Release --parallel 3
       - name: DSP tests
         run: ctest --test-dir build -C Release --output-on-failure
+      - name: Physical CSV validation self-test
+        run: python3 tests/verify_omnisource_physical.py --self-test
       - name: Native paced streaming matrix (structural gate, timing report)
         shell: bash
         run: |
@@ -59,6 +61,8 @@ jobs:
             docs/OMNISOURCE-v1.1.7-QA.md
             docs/OMNISOURCE-v1.1.7.1-QA.md
             docs/OMNISOURCE-v1.1.7.2-QA.md
+            docs/OMNISOURCE-v1.1.7.3-QA.md
+            tests/verify_omnisource_physical.py
             omnisource-realtime-matrix.csv
             omnisource-scheduler-matrix.csv
           if-no-files-found: error

@@ -1,5 +1,6 @@
 #include "CosmosEngine.h"
 #include "CosmosRealtimeClock.h"
+#include "OmnisourceDawFixture.h"
 #include <iostream>
 #include <iomanip>
 #include <ctime>
@@ -45,12 +46,15 @@ static constexpr uint64_t edgeFrames=262144;
 static int16_t fixtureValue(unsigned resource,uint64_t relativeFrame){
  return int16_t((int(relativeFrame%1024)-512)*int(resource+1)*4);
 }
-static bool makeBank(const std::filesystem::path& path,uint64_t target,bool dense,uint64_t& frames){
+static bool makeBank(const std::filesystem::path& path,uint64_t target,bool dense,uint64_t& frames,bool dawFixture=false){
  constexpr unsigned parts=8;frames=(target/parts)/4;if(frames<2*edgeFrames||frames*4>UINT32_MAX-36)return false;
- std::vector<uint8_t> manifest;Metadata info{"Large bank QA","QA","Liberty Music Software","Synthetic PCM, not a physical instrument",0,0};
+ std::vector<uint8_t> manifest;Metadata info{dawFixture?"OMNISOURCE DAW QA":"Large bank QA","QA","Liberty Music Software","Synthetic PCM, not a physical instrument",0,0};
  if(!encodeMetadata(info,manifest))return false;
  std::string sfz;for(unsigned j=0;j<parts;++j){
   const auto id=std::to_string(j+3);
+  if(dawFixture){
+   for(int n=0;n<4;++n)sfz+="<region> sample="+id+".wav key="+std::to_string(48+j*4+n)+" offset="+std::to_string(frames-edgeFrames)+" loop_mode=loop_continuous loop_start="+std::to_string(frames-edgeFrames)+" loop_end="+std::to_string(frames-1)+"\n";
+  }else
   sfz+="<region> sample="+id+".wav key="+std::to_string(48+j)+"\n<region> sample="+id+".wav key="+std::to_string(60+j)+" offset="+std::to_string(frames-edgeFrames)+" loop_mode=loop_continuous loop_start="+std::to_string(frames-edgeFrames)+" loop_end="+std::to_string(frames-1)+"\n";
  }
  std::vector<uint8_t> mapping(sfz.begin(),sfz.end());
@@ -95,11 +99,11 @@ static bool makeBank(const std::filesystem::path& path,uint64_t target,bool dens
  return bool(out.write(reinterpret_cast<const char*>(footer.data()),12).flush());
 }
 int main(int argc,char** argv){
- uint64_t size=64ull*1024*1024;bool denseRequested=false,explicitSize=false,strict=false,matrix=false,poll=false,reference=false,schedulerOnly=false,physical=false,listDevices=false,storageSweep=false;std::string deviceType,deviceName;int seconds=1,selectedRate=48000,selectedBlock=256;auto dir=std::filesystem::temp_directory_path();
+ uint64_t size=64ull*1024*1024;bool denseRequested=false,explicitSize=false,strict=false,matrix=false,poll=false,reference=false,schedulerOnly=false,physical=false,listDevices=false,storageSweep=false,exportDaw=false,verifyDaw=false;std::string deviceType,deviceName;int seconds=1,selectedRate=48000,selectedBlock=256;auto dir=std::filesystem::temp_directory_path();
  try{for(int i=1;i<argc;++i){std::string arg=argv[i];
   if(arg=="--gb"&&i+1<argc){auto gb=std::stoull(argv[++i]);if(gb<1||gb>20)return 1;size=gb*1000000000ull;explicitSize=true;}
   else if(arg=="--dense")denseRequested=true;else if(arg=="--strict")strict=true;else if(arg=="--matrix")matrix=true;else if(arg=="--poll")poll=true;else if(arg=="--reference")reference=true;else if(arg=="--scheduler-only")schedulerOnly=true;
-  else if(arg=="--storage-sweep")storageSweep=true;else if(arg=="--physical")physical=true;else if(arg=="--list-devices")listDevices=true;
+  else if(arg=="--export-daw")exportDaw=true;else if(arg=="--verify-daw-kit")verifyDaw=true;else if(arg=="--storage-sweep")storageSweep=true;else if(arg=="--physical")physical=true;else if(arg=="--list-devices")listDevices=true;
   else if(arg=="--device-type"&&i+1<argc)deviceType=argv[++i];
   else if(arg=="--device-name"&&i+1<argc)deviceName=argv[++i];
   else if(arg=="--seconds"&&i+1<argc){seconds=std::stoi(argv[++i]);if(seconds<1||seconds>60)return 1;}
@@ -109,6 +113,8 @@ int main(int argc,char** argv){
  }}catch(...){return 1;}
  constexpr std::array<int,6> rates{44100,48000,88200,96000,176400,192000},blocks{32,64,128,256,512,1024};
  if(std::find(rates.begin(),rates.end(),selectedRate)==rates.end()||std::find(blocks.begin(),blocks.end(),selectedBlock)==blocks.end())return 1;
+ const bool dawFixture=exportDaw||verifyDaw;
+ if(dawFixture&&(exportDaw==verifyDaw||physical||listDevices||matrix||strict||poll||schedulerOnly||reference||storageSweep))return 1;
  #if defined(OMNI_PHYSICAL_QA)
  std::unique_ptr<juce::ScopedJuceInitialiser_GUI> juceInit;
  if(physical||listDevices)juceInit=std::make_unique<juce::ScopedJuceInitialiser_GUI>();
@@ -130,18 +136,21 @@ int main(int argc,char** argv){
   return 0;
  }
  const bool dense=!explicitSize||denseRequested;
- if((physical||storageSweep)&&!dense){std::cerr<<"Physical qualification/storage sweep requires a dense fixture (--dense).\n";return 1;}
+ if((physical||storageSweep||dawFixture)&&!dense){std::cerr<<"Physical qualification/storage sweep requires a dense fixture (--dense).\n";return 1;}
  std::error_code ec;if(!std::filesystem::is_directory(dir,ec)||ec)return 2;
  if(dense){auto space=std::filesystem::space(dir,ec);if(ec||space.available<size+256ull*1024*1024)return 2;}
- auto path=dir/("omnisource-large-"+std::to_string(Clock::now().time_since_epoch().count())+".omnisource");
- struct Cleanup{std::filesystem::path file;~Cleanup(){std::error_code ec;std::filesystem::remove(file,ec);}} cleanup{path};
+ const auto stem="omnisource-"+std::to_string(Clock::now().time_since_epoch().count());
+ auto kitDir=dawFixture?dir/(stem+"-DAW-QA"):std::filesystem::path{};
+ if(dawFixture&&!std::filesystem::create_directory(kitDir,ec))return 2;
+ auto path=dawFixture?kitDir/"Omnisource-DAW-QA.omnisource":dir/(stem+".omnisource");
+ struct Cleanup{std::filesystem::path file,kit;bool keep=false;~Cleanup(){if(keep)return;std::error_code ec;std::filesystem::remove(file,ec);if(!kit.empty()){std::filesystem::remove(kit/"Omnisource-8parts-32voices.mid",ec);std::filesystem::remove(kit,ec);}}} cleanup{path,kitDir};
  // Independent check of slicing CRC versus bit-by-bit and zero-run advancement.
  std::array<uint8_t,8193> data{};for(size_t i=0;i<data.size();++i)data[i]=uint8_t(i*137+5);
  uint32_t slow=0xffffffffu;for(auto b:data){slow^=b;for(int j=0;j<8;++j)slow=(slow>>1)^((slow&1)?0xedb88320u:0u);}
  if(crc32Update(0xffffffffu,data)!=slow)return 3;
  for(size_t split:{1u,7u,8u,63u,8192u})if(crc32Update(crc32Update(0xffffffffu,std::span<const uint8_t>(data).first(split)),std::span<const uint8_t>(data).subspan(split))!=slow)return 3;
  data.fill(0);if(zeroAdvance(0x12345678,8193)!=crc32Update(0x12345678,data))return 3;
- uint64_t frames=0;auto begin=Clock::now();if(!makeBank(path,size,dense,frames))return 4;
+ uint64_t frames=0;auto begin=Clock::now();if(!makeBank(path,size,dense,frames,dawFixture))return 4;
  double writeSec=std::chrono::duration<double>(Clock::now()-begin).count();auto fileBytes=std::filesystem::file_size(path);
  LoadedInstrument bank;begin=Clock::now();if(!loadStreamedInstrument(path,bank,32u*1024*1024)||bank.samples.size()!=8||!bank.streamService)return 5;
  double loadSec=std::chrono::duration<double>(Clock::now()-begin).count();
@@ -154,6 +163,18 @@ int main(int argc,char** argv){
   do{got=sample.frame(frame,l,r);if(!got)std::this_thread::sleep_for(1ms);}while(!got&&Clock::now()<deadline&&!service->failed());
   if(!got||l!=float(fixtureValue(unsigned(j),9*streamPageFrames))/32768.f||r!=-l)return 7;
   maxOffset=std::max(maxOffset,sample.wave.entry.offset+sample.wave.data+frame*4);
+ }
+ if(dawFixture){
+  if(bank.regions.size()!=32)return 7;
+  for(int j=0;j<8;++j)for(int n=0;n<4;++n){
+   const int key=48+j*4+n;const int region=performanceRegion(bank,key,90,Trigger::attack,{});
+   if(region<0||bank.regionSamples[size_t(region)]!=size_t(j))return 7;
+   MultisampleVoice voice;if(!startInstrumentVoice(bank,key,90,48000,voice)||!voice.active||voice.step!=1.)return 7;
+  }
+  if(!cosmos::qa::saveDawMidiFixture(kitDir/"Omnisource-8parts-32voices.mid"))return 7;
+  cleanup.keep=exportDaw;
+  std::cout<<"DAW fixture verified: "<<fileBytes<<" bytes, 32 regions, 8 MIDI channels, 60 seconds. ";auto utf8=kitDir.u8string();std::cout.write(reinterpret_cast<const char*>(utf8.data()),std::streamsize(utf8.size()));std::cout<<std::endl;
+  return 0;
  }
  // Dispersed cold application-cache probes cover the middle of every
  // resource, not just the short loop region. OS caching is not bypassed.
