@@ -6,6 +6,8 @@
 #include "OmnisourceWave.h"
 #include "OmnisourceLoader.h"
 #include "OmnisourcePolyphony.h"
+#include "OmnisourceImport.h"
+#include <chrono>
 #include <iostream>
 #include <sstream>
 using namespace cosmos::omnisource;
@@ -260,6 +262,24 @@ int main(){
  ctx.legato=true;if(performanceRegion(loaded,60,127,Trigger::attack,ctx)!=3||performanceRegion(loaded,24,127,Trigger::attack,ctx)!=-1)return 128;
  for(auto bad:{"<region> sample=3.wav sw_lokey=24","<region> sample=3.wav sw_last=24","<region> sample=3.wav sw_lokey=24 sw_hikey=25 sw_default=26","<region> sample=3.wav seq_length=0","<region> sample=3.wav seq_length=2 seq_position=3","<region> sample=3.wav seq_length=33","<region> sample=3.wav pitch_random=-3","<region> sample=3.wav amp_random=inf","<region> sample=3.wav amp_random=13"})if(sfzMapping(bad,regions,error))return 129;
  if(!checkBank("<region> sample=3.wav sw_lokey=24 sw_hikey=25 <region> sample=6.wav sw_lokey=26 sw_hikey=27",false))return 130;
+ // Real file-to-sealed-bank conversion, with default_path, velocity mapping,
+ // deduplicated WAV data, and embedded artwork.
+ {
+  namespace fs=std::filesystem;
+  auto dir=fs::temp_directory_path()/("omni-sfz-import-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+  fs::create_directories(dir/"Samples");
+  struct Cleanup{fs::path p;~Cleanup(){std::error_code e;fs::remove_all(p,e);}} cleanup{dir};
+  auto write=[&](auto name,const auto& data){std::ofstream f(dir/name,std::ios::binary);f.write(reinterpret_cast<const char*>(data.data()),std::streamsize(data.size()));};
+  write(fs::path("Samples")/"Grand Piano.wav",soft);write(fs::path("Samples")/"Fortissimo.wav",hard);
+  const std::string source="<control> default_path=Samples/ <region> sample=Grand Piano.wav key=60 lovel=1 hivel=63 <region> sample=Fortissimo.wav key=60 lovel=64 hivel=127 <region> sample=Grand Piano.wav key=61";
+  write("Piano.sfz",source);
+  std::stringstream converted(std::ios::in|std::ios::out|std::ios::binary);
+  Metadata m{"Piano","Acoustic","","",0,0};LoadedInstrument imported;
+  if(!importSfz(dir/"Piano.sfz",converted,m,png,error)||!loadInstrument(converted,imported)||imported.regions.size()!=3||imported.samples.size()!=2||imported.regionSamples[0]!=imported.regionSamples[2]||imported.artwork.size()!=png.size())return 131;
+  write("Piano.sfz",std::string("<region> sample=Missing.wav key=60"));
+  std::stringstream bad(std::ios::in|std::ios::out|std::ios::binary);
+  if(importSfz(dir/"Piano.sfz",bad,m,{},error)||error.empty())return 132;
+ }
  std::cout<<"Advanced mapping: keyswitch, round robin, first/legato, deterministic bounded humanization and invalid mapping rejection passed\n";
  std::cout<<"Loop regression: inclusive points, seam interpolation, crossfade, sustain exit, stereo, extreme pitch and sealed bank bounds passed\n";
  std::cout<<"Omnisource final standalone regression passed: 64 voices, 7 sample rates, velocity layers, memory and finite output\n";

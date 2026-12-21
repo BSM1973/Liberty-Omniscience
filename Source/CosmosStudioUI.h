@@ -7,6 +7,7 @@ public:
   if(path.isNotEmpty()){auto f=juce::File(path);for(auto* ext:{"png","jpg","jpeg"}){auto image=f.withFileExtension(ext);if(image.existsAsFile()&&image.getSize()>0&&image.getSize()<=16*1024*1024){auto decoded=juce::ImageFileFormat::loadFrom(image);if(decoded.isValid()&&decoded.getWidth()<=4096&&decoded.getHeight()<=4096){picture=decoded;break;}}}}
   repaint();
  }
+ void setBank(juce::String key,juce::Image image){kind=15;variant=0;source=std::move(key);picture=std::move(image);repaint();}
  bool hasPhoto()const noexcept{return picture.isValid();}
  void paint(juce::Graphics& g)override{
   auto b=getLocalBounds().toFloat();if(b.isEmpty())return;
@@ -276,14 +277,15 @@ public:
   multiSampleImport.onClick=[this]{
     const int j=selected(),k=oscLayer.getSelectedId()-1,o=oscNumber.getSelectedId()-1;const bool grain=grainEditing;
     if(k<0||k>=4||o<0||o>=5)return;
-    juce::PopupMenu menu;menu.addItem(1,juce::String::fromUTF8("Importer WAV / AIFF / OMNISOURCE…"));menu.addItem(2,juce::String::fromUTF8("Retirer OMNISOURCE"),p.recalledMultiOmnisource(j,k,o).isNotEmpty());
+    juce::PopupMenu menu;menu.addItem(1,juce::String::fromUTF8("Importer SFZ / OMNISOURCE / WAV / AIFF…"));menu.addItem(2,juce::String::fromUTF8("Retirer OMNISOURCE"),p.recalledMultiOmnisource(j,k,o).isNotEmpty());
     auto safe=juce::Component::SafePointer<StudioMultiPage>(this);
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&multiSampleImport),[safe,j,k,o,grain](int choice){
       if(!safe||!choice)return;if(choice==2){safe->p.rememberMultiOmnisource(j,k,o,{});safe->update();return;}
-      safe->chooser=std::make_unique<juce::FileChooser>(juce::String::fromUTF8("Importer une source audio"),juce::File{},"*.wav;*.aif;*.aiff;*.omnisource");
+      safe->chooser=std::make_unique<juce::FileChooser>(juce::String::fromUTF8("Importer une source audio"),juce::File{},"*.wav;*.aif;*.aiff;*.omnisource;*.sfz");
       safe->chooser->launchAsync(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles,[safe,j,k,o,grain](const juce::FileChooser& f){
-        if(!safe||f.getResult()==juce::File{})return;const auto file=f.getResult();const bool bank=file.getFileExtension().equalsIgnoreCase(".omnisource");
-        auto error=bank?safe->p.loadMultiOmnisource(j,k,o,file):safe->p.loadMultiSample(j,k,file);
+        if(!safe||f.getResult()==juce::File{})return;const auto file=f.getResult();auto bankFile=file;const bool sfz=file.hasFileExtension("sfz");const bool bank=sfz||file.hasFileExtension("omnisource");
+        auto error=sfz?Processor::convertSfz(file,bankFile):juce::String{};
+        if(error.isEmpty())error=bank?safe->p.loadMultiOmnisource(j,k,o,bankFile):safe->p.loadMultiSample(j,k,file);
         if(error.isNotEmpty()){juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,"Omniscience",error);return;}
         if(!bank)safe->p.rememberMultiOmnisource(j,k,o,{});
         safe->p.writeMultiOsc(j,k,o,0,bank?4.f:grain?5.f:4.f);safe->p.writeMultiOsc(j,k,o,27,0);safe->p.writeMultiOsc(j,k,o,2,1);
@@ -328,7 +330,7 @@ class StudioShell final : public juce::Component, private juce::ListBoxModel {
  Processor& p;StudioLook studioLook;
  juce::Component mainPage,layerPage,rackPage;StudioArpPage arpPage;StudioMultiPage multiPage;
  juce::Label patchName;juce::TextEditor query;juce::ComboBox library,category;juce::ListBox list;
- juce::TextButton previous{"<"},next{">"},expert{juce::String::fromUTF8("ÉDITION AVANCÉE")},favorite{"FAVORI"},previewButton{juce::String::fromUTF8("PRÉÉCOUTE")};juce::ToggleButton onlyFavorites{"Favoris"};juce::ComboBox sort;juce::Label metadata;CosmosSourceArt presetArt,sourceArt;bool audition=false;
+ juce::TextButton previous{"<"},next{">"},expert{juce::String::fromUTF8("ÉDITION AVANCÉE")},favorite{"FAVORI"},previewButton{juce::String::fromUTF8("PRÉÉCOUTE")};juce::ToggleButton onlyFavorites{"Favoris"};juce::ComboBox sort;juce::Label metadata;CosmosSourceArt presetArt,sourceArt;juce::String displayedBankArt;bool audition=false;
  std::array<juce::TextButton,9> nav;
  juce::Slider master;
  std::unique_ptr<SA> masterAtt;std::array<juce::Slider,4> footerGain;std::array<std::unique_ptr<SA>,4> footerAtt;std::array<juce::TextButton,4> footerLayer;
@@ -571,7 +573,7 @@ public:
   const char* modules[]={"WAVE","UNISON","FM","RING MOD","GRAINS"};for(int j=0;j<5;++j)button(layerPage,moduleButtons[j],modules[j],[this,j]{module=j;bindModule();});
   box(layerPage,grainSource,{"Sample personnel","Cosmic Analog","Metal Resonance","Nebula Noise","Crystal Bell"});box(layerPage,grainWindow,{"Hann","Triangle",juce::String::fromUTF8("Trapèze")});add(layerPage,grainFreeze);add(layerPage,grainReverse);add(layerPage,grainSync);
   sourcePreview.onLoopEdit=[this](int handle,float q,bool begin,bool end){auto* par=p.state.getParameter(oid(layer,osc,handle==1?"gStart":"gEnd"));if(!par)return;auto z=p.patch().layer[layer].osc[osc].grain;float v=handle==1?juce::jlimit(0.f,std::max(0.f,z.loopEnd-.001f),q):juce::jlimit(std::min(1.f,z.loopStart+.001f),1.f,q);if(begin)par->beginChangeGesture();par->setValueNotifyingHost(par->convertTo0to1(v));if(end)par->endChangeGesture();};sourceName.setJustificationType(juce::Justification::centred);sourceName.setColour(juce::Label::textColourId,accent());add(layerPage,sourceName);
-  button(layerPage,sampleImport,"IMPORT AUDIO",[this]{if(importAudio)importAudio(layer,osc);});
+  button(layerPage,sampleImport,"SFZ / AUDIO",[this]{if(importAudio)importAudio(layer,osc);});
   button(layerPage,oscDetail,"OSC +",[this]{if(openAdvanced)openAdvanced(1,layer,osc);});
   button(layerPage,grainDetail,"GRAINS +",[this]{if(openAdvanced)openAdvanced(2,layer,osc);});
   button(layerPage,filterDetail,"FILTRES +",[this]{if(openAdvanced)openAdvanced(3,layer,osc);});
@@ -594,8 +596,11 @@ public:
   if(page==3)arpPage.update();if(page==4)multiPage.update();syncPreset();favorite.setToggleState(p.browserFavorites[p.getCurrentProgram()].load(),juce::dontSendNotification);
   if(page==1){const auto& l=patch.layer[layer];lfoGraph.update(patch.lfo[lfo],p.lfoPhaseView[lfo].load());miniFilter.update(l.filter1,l.filter2,p.getSampleRate()>0?p.getSampleRate():48000.);std::array<float,4> values{};for(int j=0;j<4;++j)if(auto* par=p.state.getParameter(id(layer,keys[j+4])))values[j]=par->getValue();adsrGraph.update(values);auto o=l.osc[osc];Processor::SamplePreviewSnapshot waveform;if(o.mode==cosmos::OscMode::sample||o.mode==cosmos::OscMode::granular)waveform=p.samplePreviewSnapshot(layer,o.mode==cosmos::OscMode::granular?o.grain.source:0);
    std::array<float,16> positions{};for(int i=0;i<16;++i)positions[i]=p.grainView[layer][osc][i].load(std::memory_order_relaxed);
-   sourcePreview.update(o,waveform.points,waveform.available,positions);bool audio=o.mode==cosmos::OscMode::sample||o.mode==cosmos::OscMode::granular;sourceArt.setVisible(audio);sourcePreview.setBounds(audio?juce::Rectangle<int>(535,407,333,37):juce::Rectangle<int>(535,305,333,139));if(audio)sourceArt.set(o.mode==cosmos::OscMode::granular&&o.grain.source?10+o.grain.source:15,0,o.mode==cosmos::OscMode::granular&&o.grain.source?juce::String{}:p.sampleArtworkPath(layer));
-   juce::String title=oscModeBox.getText();if(o.mode==cosmos::OscMode::sample||o.mode==cosmos::OscMode::granular)title=o.grain.source&&o.mode==cosmos::OscMode::granular?juce::String("Source granulaire d'usine"):p.sampleName(layer);else if(o.mode==cosmos::OscMode::wavetable)title=o.tableSource==2?p.tableName(layer):juce::String(juce::String::fromUTF8("Wavetable • "))+oscWaveBox.getText();else title+=juce::String::fromUTF8(" • ")+oscWaveBox.getText();sourceName.setText(title,juce::dontSendNotification);
+   sourcePreview.update(o,waveform.points,waveform.available,positions);bool audio=o.mode==cosmos::OscMode::sample||o.mode==cosmos::OscMode::granular;sourceArt.setVisible(audio);sourcePreview.setBounds(audio?juce::Rectangle<int>(535,407,333,37):juce::Rectangle<int>(535,305,333,139));if(audio&&o.mode==cosmos::OscMode::sample&&l.acoustic[osc]){
+    auto art=p.omnisourceArtwork(layer,osc,displayedBankArt);
+    if(art.first!=displayedBankArt){displayedBankArt=art.first;sourceArt.setBank(art.first,art.second);}
+   }else{displayedBankArt.clear();if(audio)sourceArt.set(o.mode==cosmos::OscMode::granular&&o.grain.source?10+o.grain.source:15,0,o.mode==cosmos::OscMode::granular&&o.grain.source?juce::String{}:p.sampleArtworkPath(layer));}
+   juce::String title=oscModeBox.getText();if(o.mode==cosmos::OscMode::sample||o.mode==cosmos::OscMode::granular)title=o.mode==cosmos::OscMode::sample&&l.acoustic[osc]?p.omnisourceName(layer,osc):o.grain.source&&o.mode==cosmos::OscMode::granular?juce::String("Source granulaire d'usine"):p.sampleName(layer);else if(o.mode==cosmos::OscMode::wavetable)title=o.tableSource==2?p.tableName(layer):juce::String(juce::String::fromUTF8("Wavetable • "))+oscWaveBox.getText();else title+=juce::String::fromUTF8(" • ")+oscWaveBox.getText();sourceName.setText(title,juce::dontSendNotification);
   }
   if(page==2){p.studioSpectrumBank.store(rack*2+bank);for(int j=0;j<4;++j){refreshRackRow(j);int slot=bank*4+j,t=rows[j].displayedType;const auto& z=patch.fx[rack].slots[slot];juce::String readout;float a=z.a;double bpm=p.studioTempo.load();if(t>=49&&t<=63)readout=juce::String(cosmos::delaySeconds(a,z.sync,bpm)*1000,0)+" ms (cible)";else if(t>=64&&t<=78)readout="RT60 cible "+juce::String(std::clamp(.25f*std::exp2(5*a)*cosmos::reverbProfiles[t-64].decay,.12f,24.f),2)+" s";else if(cosmos::creativeSpectral(t))readout="FFT "+juce::String(cosmos::fftSize(z.fftQuality));else if(t>=19&&t<=28)readout="FIR "+juce::String(1<<z.quality)+"x";else if(signatureModulation(t))readout=juce::String(cosmos::modulationHz(a,z.sync,bpm),2)+" Hz";else readout=juce::String::fromUTF8(studioFxFace(t).family);std::array<float,24> spec{};if(cosmos::creativeSpectral(t))for(int b=0;b<24;++b)spec[b]=p.studioSpectrum[rack][slot][b].load(std::memory_order_relaxed);rows[j].meter.update(t,z.enabled,p.fxPeakView[rack][slot].load(),p.fxReductionView[rack][slot].load(),readout,spec,p.fxPhaseView[rack][slot].load(),p.fxCorrView[rack][slot].load());}repaint(280,240,908,444);}else p.studioSpectrumBank.store(-1);
  }

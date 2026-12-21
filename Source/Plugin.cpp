@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "CosmosEngine.h"
+#include "OmnisourceImport.h"
 #include "MultiRenderExchange.h"
 #include "CosmosArp.h"
 #include "CosmosMotion.h"
@@ -222,13 +223,36 @@ public:
       }
       if(!loaded)return juce::String::fromUTF8("Banque invalide ou préchargement OMNISOURCE trop volumineux.");
       // PCM entering the synth/filter chain is bounded at nominal full scale.
-      size_t bytes=cosmos::omnisource::streamedMemory(*bank)+(bank->midiLookup.capacity()+bank->releaseLookup.capacity())*sizeof(int)+bank->regions.capacity()*sizeof(cosmos::omnisource::SfzRegion)+bank->candidates.capacity()*sizeof(uint16_t)+sizeof(bank->candidateOffsets)+bank->regionSamples.capacity()*sizeof(size_t)+bank->samples.capacity()*sizeof(cosmos::omnisource::DecodedWave);
+      size_t bytes=bank->artwork.capacity()+cosmos::omnisource::streamedMemory(*bank)+(bank->midiLookup.capacity()+bank->releaseLookup.capacity())*sizeof(int)+bank->regions.capacity()*sizeof(cosmos::omnisource::SfzRegion)+bank->candidates.capacity()*sizeof(uint16_t)+sizeof(bank->candidateOffsets)+bank->regionSamples.capacity()*sizeof(size_t)+bank->samples.capacity()*sizeof(cosmos::omnisource::DecodedWave);
       for(const auto& region:bank->regions)bytes+=region.sample.capacity()+1;
       for(auto& wave:bank->samples){bytes+=wave.pcm.capacity()*sizeof(float);for(auto& value:wave.pcm)value=std::clamp(value,-1.f,1.f);}
       if(bytes>acousticLimit-acousticBytes||file.getSize()!=size||file.getLastModificationTime()!=stamp)return juce::String::fromUTF8("Mémoire OMNISOURCE saturée ou fichier modifié.");
       const auto* ptr=bank.get();acousticCache.push_back({path,size,stamp,identity,bytes,std::move(bank)});acousticBytes+=bytes;
       targetPath=path;targetChecksum=identity;targetSlot.store(ptr,std::memory_order_release);return {};
     }catch(const std::exception&){return juce::String::fromUTF8("Chargement OMNISOURCE impossible.");}
+  }
+  static juce::String convertSfz(const juce::File& sfz,juce::File& result){
+    auto folder=juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("Liberty Music Software").getChildFile("Omniscience").getChildFile("OMNISOURCE");
+    if(folder.createDirectory().failed())return "Dossier OMNISOURCE inaccessible.";
+    result=folder.getNonexistentChildFile(sfz.getFileNameWithoutExtension(),".omnisource",false);
+    juce::MemoryBlock artwork;
+    for(auto ext:{".png",".jpg",".jpeg"}){auto file=sfz.withFileExtension(ext);if(!file.existsAsFile()||file.getSize()>16*1024*1024)continue;auto photo=juce::ImageFileFormat::loadFrom(file);
+      if(photo.isValid()&&photo.getWidth()<=4096&&photo.getHeight()<=4096){juce::MemoryOutputStream img;juce::PNGImageFormat png;if(png.writeImageToStream(photo,img))artwork=img.getMemoryBlock();break;}}
+    cosmos::omnisource::Metadata metadata;metadata.name=sfz.getFileNameWithoutExtension().toStdString();metadata.category="Acoustic";
+    std::string error;bool ok=false;
+    {std::ofstream out(std::filesystem::u8path(result.getFullPathName().toStdString()),std::ios::binary);
+     if(out)ok=cosmos::omnisource::importSfz(std::filesystem::u8path(sfz.getFullPathName().toStdString()),out,metadata,
+       std::span<const uint8_t>(static_cast<const uint8_t*>(artwork.getData()),artwork.getSize()),error);}
+    if(!ok){result.deleteFile();return error.empty()?juce::String("Import SFZ impossible."):juce::String::fromUTF8(error.c_str());}
+    return {};
+  }
+  std::pair<juce::String,juce::Image> omnisourceArtwork(int k,int o,const juce::String& previous)const{
+    std::lock_guard<std::mutex> lock(omnisourceRecallMutex);
+    const auto* bank=acousticSlots[k][o].load(std::memory_order_acquire);
+    auto key=omnisourcePaths[k][o]+":"+juce::String(acousticChecksums[k][o]);
+    if(key==previous)return {key,{}};
+    if(!bank||bank->artwork.empty())return {key,{}};
+    return {key,juce::ImageFileFormat::loadFrom(bank->artwork.data(),bank->artwork.size())};
   }
   juce::String loadOmnisource(int k,int o,const juce::File& file,juce::int64 expected=-1){
     if(k<0||k>=4||o<0||o>=5)return "Oscillateur invalide.";
@@ -1099,6 +1123,13 @@ public:
     if(i>=240&&i<252){set(id(0,"fMorph"),.35f+.05f*(i-240));set(id(0,"fKey"),.35f);set(id(0,"fVel"),.2f);set(id(0,"fDepth"),1.2f);}
     if(i>=252){set(id(0,"fMorph"),.2f+.15f*((i-252)%5));set(id(0,"fRes"),i==269?.99f:.45f+.1f*((i-252)%4));set(id(0,"cutoff"),i==269?330.f:450.f+150.f*((i-252)%7));set(id(0,"fDrive"),i==255||i==256?.22f:0.f);set(id(0,"gain"),.35f);}
     if(requested>=270){std::array<bool,8> families{false,false,false,false,true,true,false,false};auto batch=makeMutation(1,.40f,std::uint32_t(0x43ad123u+requested*7919u),families,true,true,true);applyMutation(batch,true);}
+    const std::array<int,10> colour={19,30,19,29,17,31,23,36,29,30};
+    const std::array<int,10> space={65,67,64,70,65,68,67,72,70,66};
+    const std::array<float,10> wet={.14f,.32f,.07f,.22f,.16f,.34f,.23f,.30f,.24f,.20f};
+    auto fx=[&](int slot,int type,float mix,float a,float b){set(fxid(4,slot,"type"),float(type));set(fxid(4,slot,"mix"),mix);set(fxid(4,slot,"a"),a);set(fxid(4,slot,"b"),b);set(fxid(4,slot,"enabled"),1);};
+    fx(0,colour[cat],.15f+.025f*var,.22f+.035f*var,.27f+.035f*(var%5));
+    if(cat!=2&&cat!=9)fx(1,cat==1||cat==5||cat==7?52:50,.09f+.012f*var,.18f+.045f*var,.22f+.02f*var);
+    fx(2,space[cat],wet[cat]+.006f*var,.22f+.04f*var,.38f+.03f*(var%5));
     program.store(requested);
   }
   void getStateInformation(juce::MemoryBlock& dest)override{
@@ -1649,17 +1680,20 @@ class Editor final:public juce::AudioProcessorEditor,public juce::DragAndDropCon
       safe->timerCallback();
     });
   }
-  void importSample(){
-    const int k=selected,o=selectedOsc;const bool importGranular=grainPage;
-    chooser=std::make_unique<juce::FileChooser>("Importer une source audio",juce::File{},"*.wav;*.aif;*.aiff");
+  void importSample(){importAudioSource(selected,selectedOsc,grainPage);}
+  void importAudioSource(int k,int o,bool importGranular){
+    chooser=std::make_unique<juce::FileChooser>("Importer une source audio",juce::File{},"*.wav;*.aif;*.aiff;*.sfz;*.omnisource");
     auto safe=juce::Component::SafePointer<Editor>(this);
     chooser->launchAsync(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles,[safe,k,o,importGranular](const juce::FileChooser& f){
       if(auto* e=safe.getComponent()){
         auto file=f.getResult();if(file==juce::File{})return;
-        auto error=e->p.loadSample(k,file);
+        auto bankFile=file;const bool sfz=file.hasFileExtension("sfz");const bool bank=sfz||file.hasFileExtension("omnisource");
+        auto error=sfz?Processor::convertSfz(file,bankFile):juce::String{};
+        if(error.isEmpty())error=bank?e->p.loadOmnisource(k,o,bankFile):e->p.loadSample(k,file);
         if(error.isNotEmpty()){juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,"Omniscience",error);return;}
-        e->p.rememberOmnisource(k,o,{});
-        if(auto* par=e->p.state.getParameter(oid(k,o,"mode")))par->setValueNotifyingHost(par->convertTo0to1(importGranular?5.f:4.f));
+        if(!bank)e->p.rememberOmnisource(k,o,{});
+        if(auto* par=e->p.state.getParameter(oid(k,o,"mode")))par->setValueNotifyingHost(par->convertTo0to1(!bank&&importGranular?5.f:4.f));
+        if(bank)if(auto* par=e->p.state.getParameter(id(k,"enabled")))par->setValueNotifyingHost(1.f);
         if(auto* par=e->p.state.getParameter(oid(k,o,"gSource")))par->setValueNotifyingHost(0.f);
         if(auto* par=e->p.state.getParameter(oid(k,o,"level")))par->setValueNotifyingHost(par->convertTo0to1(1.f));
         e->timerCallback();
@@ -1711,7 +1745,7 @@ public:
     oscMode.addItemList({"Analogique","Wavetable HD","FM / PM","AM","Sample","Granulaire"},1);add(oscMode);
     oscWave.addItemList({"Sinus","Dent de scie",juce::String::fromUTF8("Carrée"),"Triangle"},1);add(oscWave);
     importButton.setButtonText("Sources audio...");
-    importButton.onClick=[this]{juce::PopupMenu menu;menu.setLookAndFeel(&theme);menu.addItem(1,"Importer WAV / AIFF");menu.addItem(2,juce::String::fromUTF8("Charger OMNISOURCE…"));menu.addItem(3,juce::String::fromUTF8("Retirer OMNISOURCE"),p.recalledOmnisource(selected,selectedOsc).isNotEmpty());auto safe=juce::Component::SafePointer<Editor>(this);menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&importButton),[safe](int choice){if(!safe)return;if(choice==1)safe->importSample();else if(choice==2)safe->inspectOmnisource();else if(choice==3){safe->p.rememberOmnisource(safe->selected,safe->selectedOsc,{});safe->timerCallback();}});};add(importButton);label(sampleLabel,"Aucun sample",11);add(preview);
+    importButton.onClick=[this]{juce::PopupMenu menu;menu.setLookAndFeel(&theme);menu.addItem(1,"Importer SFZ / OMNISOURCE / WAV / AIFF");menu.addItem(2,juce::String::fromUTF8("Charger OMNISOURCE…"));menu.addItem(3,juce::String::fromUTF8("Retirer OMNISOURCE"),p.recalledOmnisource(selected,selectedOsc).isNotEmpty());auto safe=juce::Component::SafePointer<Editor>(this);menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&importButton),[safe](int choice){if(!safe)return;if(choice==1)safe->importSample();else if(choice==2)safe->inspectOmnisource();else if(choice==3){safe->p.rememberOmnisource(safe->selected,safe->selectedOsc,{});safe->timerCallback();}});};add(importButton);label(sampleLabel,"Aucun sample",11);add(preview);
     tableBox.addItemList({"Historique 16","Factory HD 256","WAV personnel"},1);add(tableBox);tableImport.onClick=[this]{importTable();};add(tableImport);
     preview.onLoopEdit=[this](int handle,float q,bool begin,bool end){
       auto* par=p.state.getParameter(oid(selected,selectedOsc,handle==1?"gStart":"gEnd"));if(!par)return;
@@ -1793,7 +1827,7 @@ public:
     add(studioReturn);studioReturn.onClick=[this]{canvas.setVisible(false);studio->setVisible(true);studio->update(p.patch());};
     studio=std::make_unique<StudioShell>(p);addAndMakeVisible(*studio);canvas.setVisible(false);
     studio->openAdvanced=[this](int page,int k,int o){studio->stopAudition();studio->setVisible(false);canvas.setVisible(true);setLfoPage(false);selectLayer(std::clamp(k,0,3));if(page==1||page==2){grainPage=page==2;setOscPage(true);bindOsc(o);}else if(page==3)setFilterPage(true);else if(page==4||page==5){setLfoPage(true);if(page==4){matrixPage=true;bindMatrix(matrixBank);}else{envPage=true;bindEnvelope(selectedEnv);}setOscPage(false);}else if(page==6||page==7){showNexus(true);if(page==6){fxPage=true;fxRack=k;fxSlot=o;bindFX();nexusVisibility();}}timerCallback();};
-    studio->importAudio=[this](int k,int o){studio->stopAudition();studio->setVisible(false);canvas.setVisible(true);setLfoPage(false);selectLayer(k);grainPage=false;setOscPage(true);bindOsc(o);importSample();};
+    studio->importAudio=[this](int k,int o){studio->stopAudition();importAudioSource(k,o,false);};
     setResizable(true,true);setResizeLimits(900,570,1800,1140);if(auto* c=getConstrainer())c->setFixedAspectRatio(1200./760.);setSize(1200,760);
   }
   #ifdef COSMOS_PRESET_QA
@@ -1951,7 +1985,7 @@ bool cosmosTestNativeOmnisource(juce::AudioProcessor& source,juce::AudioProcesso
   auto writeBank=[&](){std::ofstream out(std::filesystem::u8path(file.getFullPathName().toStdString()),std::ios::binary|std::ios::trunc);
     std::array<Payload,4> payloads{{{Kind::manifest,1,meta},{Kind::mapping,2,mapping},{Kind::audio,3,soft},{Kind::audio,4,hard}}};return writeVerified(out,payloads);};
   ok=ok&&writeBank();
-  a.setCurrentProgram(0);
+  a.setCurrentProgram(0);a.resetFX(); // dry mapping/stereo assertions isolate the sampler
   auto set=[&](const juce::String& key,float value){if(auto* par=a.state.getParameter(key))par->setValueNotifyingHost(par->convertTo0to1(value));else ok=false;};
   for(int k=0;k<4;++k){set(id(k,"enabled"),k==0?1.f:0.f);set(id(k,"gain"),k==0?1.f:0.f);for(int o=0;o<5;++o)set(oid(k,o,"level"),0.f);}
   set(id(0,"pan"),0);set(id(0,"tune"),0);set(id(0,"attack"),.001f);set(id(0,"decay"),.01f);set(id(0,"sustain"),1);set(id(0,"release"),.01f);set(id(0,"fModel"),1);set(id(0,"f2Model"),1);set(id(0,"fTrim"),1);set("master",1);
@@ -2004,7 +2038,7 @@ bool cosmosTestNativeOmnisource(juce::AudioProcessor& source,juce::AudioProcesso
   const auto alternate=folder.getChildFile("Alternate.omnisource");
   hard=makeWave(2,16384,-16384);ok=writeBank()&&ok;
   {auto primary=file;file=alternate;hard=makeWave(2,-16384,16384);ok=writeBank()&&ok;file=primary;}
-  a.setCurrentProgram(0);
+  a.setCurrentProgram(0);a.resetFX();
   for(int j=0;j<8;++j){
     if(j)ok=a.loadMultiPreset(j,0)&&ok;
     a.multi[j].enabled.store(true);a.multi[j].channel.store(j+1);a.multi[j].output.store(j);a.multi[j].gain.store(1);a.multi[j].pan.store(0);a.multi[j].mute.store(false);a.multi[j].solo.store(false);a.multi[j].arpPattern.store(-1);

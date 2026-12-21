@@ -28,7 +28,7 @@ struct SfzRegion {
 inline bool sfzMapping(std::string_view input,std::vector<SfzRegion>& out,std::string& error){
  out.clear();error.clear();std::vector<SfzRegion> result;
  using Fields=std::map<std::string,std::string>;
- Fields global,group,region;Fields* active=nullptr;bool pending=false, groupActive=false;
+ Fields global,group,region,control;Fields* active=nullptr;bool pending=false, groupActive=false;
  auto fail=[&](const char* msg){error=msg;return false;};
  auto note=[](const std::string& s,int& n){
    auto p=std::from_chars(s.data(),s.data()+s.size(),n);
@@ -43,7 +43,7 @@ inline bool sfzMapping(std::string_view input,std::vector<SfzRegion>& out,std::s
  auto finish=[&](){
    if(!pending)return true;
    SfzRegion x;auto sample=region.find("sample");if(sample==region.end()||sample->second.empty())return false;
-   x.sample=sample->second;std::replace(x.sample.begin(),x.sample.end(),'\\','/');
+   x.sample=sample->second; if(auto d=control.find("default_path");d!=control.end()&&!d->second.empty())x.sample=d->second+"/"+x.sample;std::replace(x.sample.begin(),x.sample.end(),'\\','/');
    if(x.sample.front()=='/'||x.sample.find(':')!=std::string::npos||x.sample.find('\0')!=std::string::npos)return false;
    for(size_t p=0;p<x.sample.size();){auto e=x.sample.find('/',p);if(x.sample.substr(p,e-p)=="..")return false;if(e==std::string::npos)break;p=e+1;}
    auto read=[&](const char* k,int& v){auto i=region.find(k);return i==region.end()||note(i->second,v);};
@@ -86,7 +86,8 @@ inline bool sfzMapping(std::string_view input,std::vector<SfzRegion>& out,std::s
    if(ws(p)){++p;continue;}
    if(input.substr(p,2)=="//"){auto e=input.find('\n',p);p=e==input.npos?input.size():e+1;continue;}
    if(input[p]=='<'){if(!finish())return fail("Invalid region");auto e=input.find('>',p);if(e==input.npos)return fail("Unclosed header");auto tag=input.substr(p+1,e-p-1);p=e+1;
-     if(tag=="global"){global.clear();group.clear();groupActive=false;active=&global;}
+     if(tag=="control"){control.clear();active=&control;}
+     else if(tag=="global"){global.clear();group.clear();groupActive=false;active=&global;}
      else if(tag=="group"){group=global;groupActive=true;active=&group;}
      else if(tag=="region"){region=groupActive?group:global;active=&region;pending=true;}
      else return fail("Unsupported SFZ header");
@@ -95,7 +96,8 @@ inline bool sfzMapping(std::string_view input,std::vector<SfzRegion>& out,std::s
    if(!active)return fail("Missing SFZ header");
    auto eq=input.find('=',p);if(eq==input.npos)return fail("Missing opcode value");auto k=input.substr(p,eq-p);
    if(k.empty()||k.find_first_of(" \t\r\n<>")!=k.npos)return fail("Invalid opcode");
-   if(k!="sample"&&k!="key"&&k!="lokey"&&k!="hikey"&&k!="pitch_keycenter"&&k!="lovel"&&k!="hivel"&&k!="offset"&&k!="end"&&k!="loop_mode"&&k!="loop_start"&&k!="loop_end"&&k!="loop_crossfade"&&k!="trigger"&&k!="sw_lokey"&&k!="sw_hikey"&&k!="sw_last"&&k!="sw_default"&&k!="seq_length"&&k!="seq_position"&&k!="pitch_random"&&k!="amp_random")return fail("Unsupported SFZ opcode");
+   if(k=="default_path"){if(active!=&control)return fail("default_path outside control");}else if(active==&control)return fail("Unsupported control opcode");
+   else if(k!="sample"&&k!="key"&&k!="lokey"&&k!="hikey"&&k!="pitch_keycenter"&&k!="lovel"&&k!="hivel"&&k!="offset"&&k!="end"&&k!="loop_mode"&&k!="loop_start"&&k!="loop_end"&&k!="loop_crossfade"&&k!="trigger"&&k!="sw_lokey"&&k!="sw_hikey"&&k!="sw_last"&&k!="sw_default"&&k!="seq_length"&&k!="seq_position"&&k!="pitch_random"&&k!="amp_random")return fail("Unsupported SFZ opcode");
    p=eq+1;size_t start=p;
    while(p<input.size()&&input[p]!='<'&&input.substr(p,2)!="//"){
      if(ws(p)){size_t q=p;while(ws(q))++q;size_t z=q;while(z<input.size()&&(std::isalnum(static_cast<unsigned char>(input[z]))||input[z]=='_'))++z;if(z>q&&z<input.size()&&input[z]=='=')break;}

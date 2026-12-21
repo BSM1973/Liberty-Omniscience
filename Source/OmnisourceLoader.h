@@ -5,6 +5,7 @@
 namespace cosmos::omnisource {
 struct LoadedInstrument {
  Metadata metadata;
+ std::vector<uint8_t> artwork;
  std::vector<SfzRegion> regions;
  std::vector<DecodedWave> samples;
  std::shared_ptr<DiskStreamer> streamService;
@@ -28,6 +29,7 @@ inline bool loadInstrument(std::istream& in,LoadedInstrument& out,size_t maxSamp
  auto read=[&](const Entry& e,size_t cap,std::vector<uint8_t>& bytes){if(e.size>cap)return false;bytes.resize(size_t(e.size));return readSlice(in,e,0,bytes);};
  std::vector<uint8_t> bytes;auto m=find(Kind::manifest),mapping=find(Kind::mapping);
  if(!m||!mapping||!read(*m,8192,bytes)||!decodeMetadata(bytes,bank.metadata)||!metadataReferences(bank.metadata,entries))return false;
+ if(bank.metadata.imageId){for(auto& e:entries)if(e.id==bank.metadata.imageId&&e.kind==Kind::image){uint32_t w,h;if(!read(e,16*1024*1024,bank.artwork)||!pngDimensions(bank.artwork,w,h))bank.artwork.clear();break;}}
  if(!read(*mapping,16*1024*1024,bytes))return false;
  std::string error;if(!sfzMapping(std::string_view(reinterpret_cast<const char*>(bytes.data()),bytes.size()),bank.regions,error)||bank.regions.size()>4096)return false;
  std::map<uint32_t,const Entry*> audio;
@@ -65,6 +67,7 @@ inline bool loadStreamedInstrument(std::ifstream&& file,const std::vector<Entry>
  auto read=[&](const Entry& e,size_t cap,std::vector<uint8_t>& bytes){if(e.size>cap)return false;bytes.resize(size_t(e.size));return readSlice(in,e,0,bytes);};
  std::vector<uint8_t> bytes,manifest;auto m=find(Kind::manifest),mapping=find(Kind::mapping);
  if(!m||!mapping||!read(*m,8192,manifest)||!decodeMetadata(manifest,bank.metadata)||!metadataReferences(bank.metadata,entries)||!read(*mapping,16*1024*1024,bytes))return false;
+ if(bank.metadata.imageId){for(auto& e:entries)if(e.id==bank.metadata.imageId&&e.kind==Kind::image){uint32_t w,h;if(!read(e,16*1024*1024,bank.artwork)||!pngDimensions(bank.artwork,w,h))bank.artwork.clear();break;}}
  std::string error;if(!sfzMapping(std::string_view(reinterpret_cast<const char*>(bytes.data()),bytes.size()),bank.regions,error)||bank.regions.size()>4096)return false;
  std::map<uint32_t,const Entry*> audio;for(auto& e:entries)if(e.kind==Kind::audio)audio.emplace(e.id,&e);
  std::map<uint32_t,size_t> loaded;std::vector<std::shared_ptr<StreamedSample>> samples;

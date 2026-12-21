@@ -12,7 +12,7 @@ import subprocess
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-LOCK = ROOT / "docs" / "OMNISOURCE-v1.2.0-lock.json"
+LOCK = ROOT / "docs" / "OMNISOURCE-v1.2.1-lock.json"
 
 def git(*args):
     return subprocess.check_output(["git", "-C", str(ROOT), *args], text=True).strip()
@@ -26,9 +26,11 @@ def load_lock():
     for identity in ("BUNDLE_ID com.libertymusicsoftware.omniscience", "PLUGIN_MANUFACTURER_CODE Lbty", "PLUGIN_CODE Omns"):
         if identity not in cmake:
             raise ValueError("Plugin identity changed: " + identity)
-    previous = json.loads((ROOT / "docs" / "OMNISOURCE-v1.1.9-lock.json").read_text(encoding="utf-8"))
-    if previous["source_git_blobs"] != manifest["source_git_blobs"]:
-        raise ValueError("Commercial release diverges from qualified Gold Master source lock")
+    previous = json.loads((ROOT / "docs" / "OMNISOURCE-v1.2.0-lock.json").read_text(encoding="utf-8"))
+    prev, now = previous["source_git_blobs"], manifest["source_git_blobs"]
+    changed = sorted(k for k in prev.keys() | now.keys() if prev.get(k) != now.get(k))
+    if changed != manifest["reviewed_changes"] or changed != ["Source/CosmosStudioUI.h","Source/OmnisourceImport.h","Source/OmnisourceLoader.h","Source/OmnisourceSfz.h","Source/Plugin.cpp"]:
+        raise ValueError("Unexpected change outside reviewed correction scope")
     evidence = manifest["previous_candidate"]
     if (evidence["release"], evidence["candidate"]) != (previous["release"], previous["candidate"]):
         raise ValueError("Previous candidate identity mismatch")
@@ -109,7 +111,7 @@ def package_manifest(manifest, archive, platform, output):
         "previous_gm_commit": manifest["baseline"],
         "previous_gm_run": manifest["baseline_ci"],
         "distribution": "development archive; not a signed/notarized installer",
-        "physical_evidence": "user-confirmed SSD and DAW tests; raw CSV and Windows hardware results not supplied",
+        "physical_evidence": "previous engine was user-tested; v1.2.1 requires new physical sound and UI validation",
     }
     output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     print("Release candidate package manifest written:", output)
@@ -129,7 +131,7 @@ def approve_packages(manifest, directory, output):
                 raise ValueError("Package provenance mismatch: " + name)
             approved.append(actual)
     result = {
-        "status": "ci-approved-commercial-candidate",
+        "status": "ci-approved-development-candidate",
         "release": manifest["release"], "candidate": manifest["candidate"],
         "commit": approved[0]["commit"], "run_id": approved[0]["run_id"],
         "previous_candidate": manifest["previous_candidate"],
@@ -173,7 +175,7 @@ def self_test(manifest):
                 final_archive.write_bytes(archive.read_bytes())
                 package_manifest(manifest, final_archive, platform, target / (name + ".json"))
             approve_packages(manifest, root, output)
-            assert json.loads(output.read_text())["status"] == "ci-approved-commercial-candidate"
+            assert json.loads(output.read_text())["status"] == "ci-approved-development-candidate"
             wrong = json.loads((target / (name + ".json")).read_text())
             wrong["commit"] = "WRONG-COMMIT"
             (target / (name + ".json")).write_text(json.dumps(wrong))

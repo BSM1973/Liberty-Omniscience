@@ -167,6 +167,7 @@ int main(int argc,char** argv){
     std::filesystem::create_directories("cosmos-preset-audio");
     std::ofstream report("cosmos-presets.csv");
     report<<"preset,name,rms,peak,finite,reference_state_max_error,automation_restored,passed\n";
+    auto fxActive=[](juce::AudioProcessor& p){int count=0;for(int slot=1;slot<=8;++slot){bool enabled=false,kind=false,wet=false;auto prefix="fx5_"+juce::String(slot)+"_";for(auto* x:p.getParameters())if(auto* q=dynamic_cast<juce::AudioProcessorParameterWithID*>(x)){if(q->paramID==prefix+"enabled")enabled=q->getValue()>.5f;if(q->paramID==prefix+"type")kind=q->getValue()>0.f;if(q->paramID==prefix+"mix")wet=q->getValue()>0.f;}count+=enabled&&kind&&wet;}return count;};
     int failed=0;
     for(int i=0;i<a->getNumPrograms();++i){
         a->setCurrentProgram(i);ma->beginChangeGesture();ma->setValueNotifyingHost(.61f);ma->endChangeGesture();
@@ -175,13 +176,21 @@ int main(int argc,char** argv){
         auto r=render(*a),s=render(*b);float maxError=0;
         const bool sameSize=r.data.size()==s.data.size();if(sameSize)for(size_t j=0;j<r.data.size();++j)maxError=std::max(maxError,std::abs(r.data[j]-s.data[j]));
         bool restored=std::abs(mb->getValue()-.61f)<1e-5f&&b->getCurrentProgram()==i;
-        bool ok=sameSize&&r.finite&&s.finite&&r.rms>1e-7&&r.peak<=1.00001f&&maxError<1e-4f&&restored;
+        bool ok=sameSize&&r.finite&&s.finite&&r.rms>1e-7&&r.peak<=1.00001f&&maxError<1e-4f&&restored&&fxActive(*a)>=2&&fxActive(*a)==fxActive(*b);
         auto name=std::to_string(i+1);name.insert(0,3-name.size(),'0');
         ok=wav(std::filesystem::path("cosmos-preset-audio")/(name+".wav"),r)&&ok;
         report<<i+1<<",\""<<a->getProgramName(i).toStdString()<<"\","<<r.rms<<','<<r.peak<<','<<r.finite<<','<<maxError<<','<<restored<<','<<ok<<'\n';
         if(!ok){++failed;std::cerr<<"Preset "<<i+1<<" failed\n";}
     }
-    std::cout<<370-failed<<"/370 presets passed automated DSP/state checks\n";
+    // A nonempty rack is not enough: verify the actual processor output changes.
+    for(int preset:{0,10,20,50,80}){
+      a->setCurrentProgram(preset);auto wet=render(*a);
+      for(auto* param:a->getParameters())if(auto* q=dynamic_cast<juce::AudioProcessorParameterWithID*>(param))if(q->paramID.startsWith("fx5_")&&q->paramID.endsWith("_enabled"))q->setValueNotifyingHost(0.f);
+      auto dry=render(*a);double residual=0,energy=0;
+      for(size_t j=0;j<wet.data.size();++j){double d=wet.data[j]-dry.data[j];residual+=d*d;energy+=double(dry.data[j])*dry.data[j];}
+      if(!wet.finite||!dry.finite||energy<=1e-12||residual/energy<1e-5){++failed;std::cerr<<"Factory FX inaudible: "<<preset<<"\n";}
+    }
+    std::cout<<370-failed<<"/370 presets passed automated DSP/state and FX checks\n";
     auto findParameter=[](juce::AudioProcessor& p,const juce::String& key)->juce::AudioProcessorParameter*{for(auto* x:p.getParameters())if(auto* id=dynamic_cast<juce::AudioProcessorParameterWithID*>(x))if(id->paramID==key)return x;return nullptr;};
     bool matrixRestored=true;a->setCurrentProgram(0);b->setCurrentProgram(0);
     const std::array<std::pair<const char*,float>,20> controls{{{"macro8",.71f},{"matrix64_enabled",1.f},{"matrix64_oscillator",.4f},{"matrix64_curve",1.f},{"matrix64_smoothing",.35f},{"modenv12_freeEnabled",1.f},{"modenv12_freeCount",.5f},{"modenv12_freeY2",.73f},{"modenv12_freeCurve1",1.f},{"matrix64_point2",.83f},{"lfo8_phase",.4f},{"modenv12_freeX2",.6f},{"nexusEnabled",1.f},{"nexusX",.3f},{"nexusY",.8f},{"nexusMacroX",.5f},{"nexusCCY",.5f},{"morphEnabled",1.f},{"morphAmount",.4f},{"morphCurve",.5f}}};
