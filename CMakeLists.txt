@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(LibertyOmniscience VERSION 0.9.6 LANGUAGES C CXX)
+project(LibertyOmniscience VERSION 1.1.8 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 if(MSVC)
@@ -79,6 +79,7 @@ if(OMNI_PLUGIN)
     list(APPEND formats AU)
   endif()
   juce_add_plugin(Omniscience
+    VERSION ${PROJECT_VERSION}
     COMPANY_NAME "Liberty Music Software"
     BUNDLE_ID com.libertymusicsoftware.omniscience
     PLUGIN_MANUFACTURER_CODE Lbty

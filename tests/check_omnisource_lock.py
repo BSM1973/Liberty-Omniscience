@@ -1,0 +1,145 @@
+"""Verify the frozen release candidate source tree and package provenance."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import plistlib
+import re
+import struct
+import tempfile
+import subprocess
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[1]
+LOCK = ROOT / "docs" / "OMNISOURCE-v1.1.8-lock.json"
+
+def git(*args):
+    return subprocess.check_output(["git", "-C", str(ROOT), *args], text=True).strip()
+
+def load_lock():
+    manifest = json.loads(LOCK.read_text(encoding="utf-8"))
+    cmake = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
+    match = re.search(r"project\(LibertyOmniscience VERSION ([0-9.]+) ", cmake)
+    if not match or match[1] != manifest["release"]:
+        raise ValueError("Release candidate version mismatch")
+    for identity in ("BUNDLE_ID com.libertymusicsoftware.omniscience", "PLUGIN_MANUFACTURER_CODE Lbty", "PLUGIN_CODE Omns"):
+        if identity not in cmake:
+            raise ValueError("Plugin identity changed: " + identity)
+    return manifest
+
+def check_source(manifest):
+    expected = manifest["source_git_blobs"]
+    if (ROOT / ".git").exists():
+        # Git objects avoid checkout line-ending conversions on Windows.
+        actual = {}
+        for line in git("ls-tree", "-r", "HEAD", "Source").splitlines():
+            meta, path = line.split("\t", 1)
+            mode, kind, sha = meta.split()
+            if kind == "blob": actual[path] = sha
+        if git("diff", "HEAD", "--name-only", "--", "Source") or git("ls-files", "--others", "--exclude-standard", "--", "Source"):
+            raise ValueError("Uncommitted source changes")
+    else:
+        actual = {}
+        for path in (ROOT / "Source").rglob("*"):
+            if path.is_file():
+                data = path.read_bytes()
+                actual[path.relative_to(ROOT).as_posix()] = hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest()
+    if actual != expected:
+        differing = sorted(k for k in actual.keys() | expected.keys() if actual.get(k) != expected.get(k))
+        raise ValueError("Frozen sources changed: " + ", ".join(differing))
+    print("OMNISOURCE source lock PASS:", len(expected), "files")
+
+def package_manifest(manifest, archive, platform, output):
+    version = manifest["release"]
+    with zipfile.ZipFile(archive) as z:
+        if z.testzip() is not None:
+            raise ValueError("Corrupt ZIP member")
+        names = z.namelist()
+        def find(suffix):
+            matches = [n for n in names if n == suffix or n.endswith("/" + suffix)]
+            if len(matches) != 1: raise ValueError("Missing or repeated package member: " + suffix)
+            return matches[0]
+        if platform == "macOS ARM64":
+            formats = ("AU", "VST3", "Standalone")
+            for bundle in ("Omniscience.component", "Omniscience.vst3", "Omniscience.app"):
+                plist = plistlib.loads(z.read(find(bundle + "/Contents/Info.plist")))
+                if plist.get("CFBundleShortVersionString") != version:
+                    raise ValueError(f"{bundle}: unexpected version {plist.get('CFBundleShortVersionString')}")
+                find(bundle + "/Contents/MacOS/Omniscience")
+            # Architecture is separately verified by lipo before packaging.
+        elif platform == "Windows x64":
+            formats = ("VST3", "Standalone")
+            for member in ("Omniscience.exe", "Omniscience.vst3/Contents/x86_64-win/Omniscience.vst3"):
+                with z.open(find(member)) as stream:
+                    header = stream.read(64)
+                    if len(header) != 64 or header[:2] != b"MZ": raise ValueError("Invalid PE image")
+                    offset = struct.unpack_from("<I", header, 60)[0]
+                    if not 64 <= offset <= 1024*1024: raise ValueError("Invalid PE header offset")
+                    stream.seek(offset)
+                    pe = stream.read(6)
+                    if pe != b"PE\0\0\x64\x86": raise ValueError("Not a Windows x64 PE image")
+        else: raise ValueError("Unknown platform")
+    sha = hashlib.sha256()
+    with archive.open("rb") as f:
+        for chunk in iter(lambda: f.read(1024*1024), b""): sha.update(chunk)
+    result = {
+        "version": version, "candidate": manifest["candidate"],
+        "platform": platform, "formats": formats,
+        "commit": os.environ.get("GITHUB_SHA") or git("rev-parse", "HEAD"),
+        "run_id": os.environ.get("GITHUB_RUN_ID"),
+        "source_lock_sha256": hashlib.sha256(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode("utf-8")).hexdigest(),
+        "archive": archive.name, "archive_size": archive.stat().st_size,
+        "archive_sha256": sha.hexdigest(),
+        "distribution": "development archive; not a signed/notarized installer",
+        "physical_evidence": "user-confirmed SSD and DAW tests; raw CSV and Windows hardware results not supplied",
+    }
+    output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    print("Release candidate package manifest written:", output)
+
+def self_test(manifest):
+    # Synthetic archive metadata only; never claim it is a real plugin build.
+    version = manifest["release"]
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        previous = os.environ.get("GITHUB_SHA")
+        os.environ["GITHUB_SHA"] = "SYNTHETIC-SELF-TEST"
+        try:
+            mac, win, output = tmp/"mac.zip", tmp/"win.zip", tmp/"manifest.json"
+            def write_mac(v):
+                with zipfile.ZipFile(mac, "w") as z:
+                    for bundle in ("Omniscience.component", "Omniscience.vst3", "Omniscience.app"):
+                        z.writestr(bundle+"/Contents/Info.plist", plistlib.dumps({"CFBundleShortVersionString":v}))
+                        z.writestr(bundle+"/Contents/MacOS/Omniscience", b"fixture")
+            def write_win(machine):
+                pe = bytearray(134);pe[:2]=b"MZ";struct.pack_into("<I",pe,60,128)
+                pe[128:132]=b"PE\0\0";struct.pack_into("<H",pe,132,machine)
+                with zipfile.ZipFile(win,"w") as z:
+                    z.writestr("Omniscience.exe",pe)
+                    z.writestr("Omniscience.vst3/Contents/x86_64-win/Omniscience.vst3",pe)
+            write_mac(version);package_manifest(manifest,mac,"macOS ARM64",output)
+            write_win(0x8664);package_manifest(manifest,win,"Windows x64",output)
+            assert json.loads(output.read_text())["archive_sha256"]==hashlib.sha256(win.read_bytes()).hexdigest()
+            for writer,arg,archive,platform in ((write_mac,"0.0.0",mac,"macOS ARM64"),(write_win,0x14c,win,"Windows x64")):
+                writer(arg)
+                try: package_manifest(manifest,archive,platform,output)
+                except ValueError: pass
+                else: raise AssertionError("Invalid fixture accepted")
+        finally:
+            if previous is None: os.environ.pop("GITHUB_SHA",None)
+            else: os.environ["GITHUB_SHA"]=previous
+    print("Release package validator self-test PASS (synthetic metadata only)")
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--self-test", action="store_true")
+    p.add_argument("--archive", type=Path)
+    p.add_argument("--platform", choices=["macOS ARM64", "Windows x64"])
+    p.add_argument("--output", type=Path)
+    args = p.parse_args()
+    m = load_lock()
+    check_source(m)
+    if args.self_test: self_test(m)
+    if args.archive:
+        if not args.platform or not args.output: p.error("--archive requires --platform and --output")
+        package_manifest(m, args.archive, args.platform, args.output)
