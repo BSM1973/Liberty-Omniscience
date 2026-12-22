@@ -1,4 +1,4 @@
-"""Compare actual PCM16 preset artifacts on the same OS, not subjective audition."""
+"""Compare dry PCM16 preset artifacts to the same-OS v0.5.5 dry reference."""
 import array, csv, math, pathlib, sys, wave
 def pcm(path):
     with wave.open(str(path),'rb') as w:
@@ -8,7 +8,7 @@ def pcm(path):
         if sys.byteorder!='little': a.byteswap()
         return fmt,a
 old=pathlib.Path("cosmos-baseline-v055/cosmos-preset-audio")
-new=pathlib.Path("cosmos-preset-audio")
+new=pathlib.Path("cosmos-preset-dry-audio")
 fail=0
 with open("cosmos-cross-version.csv","w",newline="") as f:
     w=csv.writer(f);w.writerow(["preset","max_pcm16_difference","rms_difference","passed"])
@@ -21,5 +21,5 @@ with open("cosmos-cross-version.csv","w",newline="") as f:
             d=u-v;peak=max(peak,abs(d));energy+=d*d
         ok=peak<=4
         w.writerow([i,peak,math.sqrt(energy/max(1,len(x)))/32768,ok]);fail+=not ok
-print(f"Cross-version PCM16 regression: {270-fail}/270 passed (max 4 PCM counts)")
+print(f"Cross-version dry PCM16 regression: {270-fail}/270 passed (max 4 PCM counts)")
 sys.exit(bool(fail))

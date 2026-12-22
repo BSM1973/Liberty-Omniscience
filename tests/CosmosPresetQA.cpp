@@ -165,9 +165,21 @@ int main(int argc,char** argv){
     cosmosSetReferenceDSP(*b,true);
     auto* ma=master(*a);auto* mb=master(*b);if(!ma||!mb||a->getNumPrograms()!=370||b->getNumPrograms()!=370)return 1;
     std::filesystem::create_directories("cosmos-preset-audio");
+    std::filesystem::create_directories("cosmos-preset-dry-audio");
     std::ofstream report("cosmos-presets.csv");
     report<<"preset,name,rms,peak,finite,reference_state_max_error,automation_restored,passed\n";
     auto fxActive=[](juce::AudioProcessor& p){int count=0;for(int slot=1;slot<=8;++slot){bool enabled=false,kind=false,wet=false;auto prefix="fx5_"+juce::String(slot)+"_";for(auto* x:p.getParameters())if(auto* q=dynamic_cast<juce::AudioProcessorParameterWithID*>(x)){if(q->paramID==prefix+"enabled")enabled=q->getValue()>.5f;if(q->paramID==prefix+"type")kind=q->getValue()>0.f;if(q->paramID==prefix+"mix")wet=q->getValue()>0.f;}count+=enabled&&kind&&wet;}return count;};
+    // Historical v0.5.5 audio has empty FX racks. Reset rack parameters only
+    // on the QA processor; the production preset and wet artifact stay intact.
+    auto resetRackParameters=[](juce::AudioProcessor& p){
+        for(auto* param:p.getParameters())if(auto* q=dynamic_cast<juce::AudioProcessorParameterWithID*>(param)){
+            for(int rack=1;rack<=5;++rack){
+                if(q->paramID.startsWith("fx"+juce::String(rack)+"_")||q->paramID=="fxroute"+juce::String(rack)){
+                    q->setValueNotifyingHost(q->getDefaultValue());break;
+                }
+            }
+        }
+    };
     int failed=0;
     for(int i=0;i<a->getNumPrograms();++i){
         a->setCurrentProgram(i);ma->beginChangeGesture();ma->setValueNotifyingHost(.61f);ma->endChangeGesture();
@@ -179,6 +191,14 @@ int main(int argc,char** argv){
         bool ok=sameSize&&r.finite&&s.finite&&r.rms>1e-7&&r.peak<=1.00001f&&maxError<1e-4f&&restored&&fxActive(*a)>=2&&fxActive(*a)==fxActive(*b);
         auto name=std::to_string(i+1);name.insert(0,3-name.size(),'0');
         ok=wav(std::filesystem::path("cosmos-preset-audio")/(name+".wav"),r)&&ok;
+        if(i<270){
+            resetRackParameters(*a);
+            auto dry=render(*a);
+            const bool dryOk=fxActive(*a)==0&&dry.finite&&dry.rms>1e-7&&dry.peak<=1.00001f
+                &&wav(std::filesystem::path("cosmos-preset-dry-audio")/(name+".wav"),dry);
+            if(!dryOk)std::cerr<<"Historical dry render failed: "<<i+1<<'\n';
+            ok=ok&&dryOk;
+        }
         report<<i+1<<",\""<<a->getProgramName(i).toStdString()<<"\","<<r.rms<<','<<r.peak<<','<<r.finite<<','<<maxError<<','<<restored<<','<<ok<<'\n';
         if(!ok){++failed;std::cerr<<"Preset "<<i+1<<" failed\n";}
     }

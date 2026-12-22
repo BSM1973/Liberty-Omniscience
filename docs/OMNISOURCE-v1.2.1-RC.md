@@ -26,3 +26,12 @@ secondary MULTI voices. Both secondary preset and factory setup paths now
 initialize empty independent racks, as before factory FX were introduced.
 Primary preset FX and explicit secondary rack editing/recall are unchanged.
 The MULTI qualification now also asserts that all secondary slots start empty.
+
+Second RC1 CI correction: both platforms passed the 370 preset, processor and
+editor checks, then failed the historical v0.5.5 PCM16 comparison (0/270),
+because the historical audio was dry and the new factory presets contain FX.
+QA now exports separate dry renders of the first 270 presets with rack
+parameters reset for the historical comparison, retaining the original wet
+renders and all FX/state checks. The immutable reference artifact, same-OS
+comparison, 270-preset coverage and maximum four-PCM-count limit are unchanged.
+No production source is modified by this correction.

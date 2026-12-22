@@ -159,6 +159,7 @@ jobs:
             cosmos-multi-concurrent-publication.csv
             cosmos-multi-deferred-reclaim.csv
             cosmos-preset-audio/
+            cosmos-preset-dry-audio/
             cosmos-ui-qa/
           if-no-files-found: warn
       - uses: actions/upload-artifact@v4
@@ -173,7 +174,7 @@ jobs:
           run-id: 46022563236
           github-token: ${{ github.token }}
           path: cosmos-baseline-v055
-      - name: Compare factory audio against v0.5.5
+      - name: Compare dry factory audio against v0.5.5 (unchanged PCM16 threshold)
         shell: bash
         run: python3 tests/compare_factory_audio.py
       - uses: actions/upload-artifact@v4
