@@ -224,7 +224,7 @@ public:
       if(!loaded)return juce::String::fromUTF8("Banque invalide ou préchargement OMNISOURCE trop volumineux.");
       // PCM entering the synth/filter chain is bounded at nominal full scale.
       size_t bytes=bank->artwork.capacity()+cosmos::omnisource::streamedMemory(*bank)+(bank->midiLookup.capacity()+bank->releaseLookup.capacity())*sizeof(int)+bank->regions.capacity()*sizeof(cosmos::omnisource::SfzRegion)+bank->candidates.capacity()*sizeof(uint16_t)+sizeof(bank->candidateOffsets)+bank->regionSamples.capacity()*sizeof(size_t)+bank->samples.capacity()*sizeof(cosmos::omnisource::DecodedWave);
-      for(const auto& region:bank->regions)bytes+=region.sample.capacity()+1;
+      for(const auto& region:bank->regions)bytes+=region.sample.capacity()+region.globalLabel.capacity()+region.groupLabel.capacity()+3;
       for(auto& wave:bank->samples){bytes+=wave.pcm.capacity()*sizeof(float);for(auto& value:wave.pcm)value=std::clamp(value,-1.f,1.f);}
       if(bytes>acousticLimit-acousticBytes||file.getSize()!=size||file.getLastModificationTime()!=stamp)return juce::String::fromUTF8("Mémoire OMNISOURCE saturée ou fichier modifié.");
       const auto* ptr=bank.get();acousticCache.push_back({path,size,stamp,identity,bytes,std::move(bank)});acousticBytes+=bytes;
@@ -236,7 +236,7 @@ public:
     if(folder.createDirectory().failed())return "Dossier OMNISOURCE inaccessible.";
     result=folder.getNonexistentChildFile(sfz.getFileNameWithoutExtension(),".omnisource",false);
     juce::MemoryBlock artwork;
-    for(auto ext:{".png",".jpg",".jpeg"}){auto file=sfz.withFileExtension(ext);if(!file.existsAsFile()||file.getSize()>16*1024*1024)continue;auto photo=juce::ImageFileFormat::loadFrom(file);
+    for(auto ext:{".png",".jpg",".jpeg"}){auto file=sfz.withFileExtension(ext);if(!file.existsAsFile())file=sfz.getSiblingFile(sfz.getFileNameWithoutExtension()+"-artwork"+ext);if(!file.existsAsFile()||file.getSize()>16*1024*1024)continue;auto photo=juce::ImageFileFormat::loadFrom(file);
       if(photo.isValid()&&photo.getWidth()<=4096&&photo.getHeight()<=4096){juce::MemoryOutputStream img;juce::PNGImageFormat png;if(png.writeImageToStream(photo,img))artwork=img.getMemoryBlock();break;}}
     cosmos::omnisource::Metadata metadata;metadata.name=sfz.getFileNameWithoutExtension().toStdString();metadata.category="Acoustic";
     std::string error;bool ok=false;

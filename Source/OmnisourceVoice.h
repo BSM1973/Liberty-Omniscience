@@ -29,13 +29,20 @@ inline bool validRegionPlayback(SampleView s,const SfzRegion& r){
 struct MultisampleVoice {
  SampleView sample{};double position=0,step=0,limit=0,loopBegin=0,loopLimit=0,overlap=0,gain=1;
  uint64_t prefetched=UINT64_MAX,overlapPrefetched=UINT64_MAX;float streamGain=1,lastStreamL=0,lastStreamR=0;
+ double envTime=0,envStep=0,attack=0,decay=0,sustain=1,releaseTime=0,attackShape=0,releaseFrom=1,envelope=1,panL=1,panR=1,bendUp=200,bendDown=-200;
+ bool shaped=false;
  bool active=false,released=false,finishOverlap=false;LoopMode loop=LoopMode::noLoop;
- bool start(SampleView s,const SfzRegion& region,int note,double outputRate){
+ bool start(SampleView s,const SfzRegion& region,int note,double outputRate,int velocity=127){
   *this={};
   if(!validRegionPlayback(s,region)||region.root<0||region.root>127||note<0||note>127||!std::isfinite(outputRate)||outputRate<8000||outputRate>384000)return false;
   sample=s;position=double(region.offset);limit=double(region.end==unspecifiedFrame?s.frames():region.end+1);
   loop=region.loop;if(loop!=LoopMode::noLoop){loopBegin=double(region.loopStart);loopLimit=double(region.loopEnd+1);overlap=region.crossfadeSeconds*s.rate;}
-  step=double(s.rate)/outputRate*std::exp2(double(note-region.root)/12.0);active=true;return true;
+  step=double(s.rate)/outputRate*std::exp2((double(note-region.root)+region.tune/100.)/12.0);
+  gain=std::pow(10.,region.volume/20.);if(region.hasCurve)gain*=region.velocityCurve[std::clamp(velocity,1,127)];
+  panL=1.-std::max(0.,region.pan/100.);panR=1.+std::min(0.,region.pan/100.);
+  bendUp=region.bendUp;bendDown=region.bendDown;
+  shaped=region.hasEnvelope;attack=region.attack;decay=region.decay;sustain=region.sustain/100.;releaseTime=region.release;attackShape=region.attackShape;
+  envStep=1./outputRate;envelope=shaped&&attack>0?0:1;active=true;return true;
  }
  bool start(SampleView s,int root,int note,double outputRate){SfzRegion r;r.root=root;return start(s,r,note,outputRate);}
  bool looping()const{return loop==LoopMode::continuous||(loop==LoopMode::sustain&&(!released||finishOverlap));}
@@ -43,12 +50,14 @@ struct MultisampleVoice {
   if(released)return;
   // Finish an overlap already being heard before exiting on the next pass.
   finishOverlap=active&&loop==LoopMode::sustain&&overlap>0&&position>=loopLimit-overlap&&position<loopLimit;
+  if(shaped){releaseFrom=envelope;envTime=0;}
   released=true;
  }
  void stop(){active=false;}
- void next(float& left,float& right,double pitchRatio=1){
+ void next(float& left,float& right,double pitchRatio=1,double bend=0){
   left=right=0;if(!active)return;
   if(position>=limit){active=false;return;}
+  if(bend!=0)pitchRatio*=std::exp2(((bend>=0?bend*bendUp/200.:-bend*bendDown/200.)-bend)/12.);
   const bool wrap=looping();
   auto read=[&](double pos,unsigned ch,bool wrapEdge){
    auto a=size_t(pos),b=std::min(a+1,size_t(limit)-1);float t=float(pos-double(a));
@@ -90,7 +99,14 @@ struct MultisampleVoice {
    else{left=lastStreamL;right=lastStreamR;streamGain=std::max(0.f,streamGain-fade);}
    left*=streamGain;right*=streamGain;
   }
-  if(gain!=1){constexpr double lim=std::numeric_limits<float>::max();left=float(std::clamp(double(left)*gain,-lim,lim));right=float(std::clamp(double(right)*gain,-lim,lim));}
+  if(shaped){
+   if(released){envelope=releaseTime>0?releaseFrom*std::max(0.,1.-envTime/releaseTime):0.;if(envelope<=0){active=false;left=right=0;return;}}
+   else if(attack>0&&envTime<attack){double t=envTime/attack;envelope=std::pow(t,std::exp2(-attackShape/5.));}
+   else if(decay>0&&envTime<attack+decay)envelope=1.+(sustain-1.)*(envTime-attack)/decay;
+   else envelope=sustain;
+   envTime+=envStep;
+  }
+  if(gain!=1||shaped||panL!=1||panR!=1){constexpr double lim=std::numeric_limits<float>::max();left=float(std::clamp(double(left)*gain*envelope*panL,-lim,lim));right=float(std::clamp(double(right)*gain*envelope*panR,-lim,lim));}
   position+=step*(std::isfinite(pitchRatio)?std::clamp(pitchRatio,1./256.,256.):1.);
   if(wrap&&position>=loopLimit){
    double excess=position-loopLimit;const double begin=loopBegin+overlap;

@@ -1,5 +1,6 @@
 #pragma once
 #include <string>
+#include <array>
 #include <string_view>
 #include <vector>
 #include <map>
@@ -23,13 +24,18 @@ struct SfzRegion {
  int switchLow=-1,switchHigh=-1,switchLast=-1,switchDefault=-1;
  int seqLength=1,seqPosition=1;
  double pitchRandom=0,ampRandom=0;
+ std::string globalLabel,groupLabel;
+ double volume=0,tune=0,bendUp=200,bendDown=-200,attack=0,decay=0,sustain=100,release=0,attackShape=0,pan=0;
+ bool hasEnvelope=false,hasCurve=false,extended=false;
+ std::array<float,128> velocityCurve{};
+
  bool advanced()const{return switchLow>=0||switchLast>=0||seqLength>1||trigger==Trigger::first||trigger==Trigger::legato||pitchRandom>0||ampRandom>0;}
 };
 inline bool sfzMapping(std::string_view input,std::vector<SfzRegion>& out,std::string& error){
  out.clear();error.clear();std::vector<SfzRegion> result;
  using Fields=std::map<std::string,std::string>;
  Fields global,group,region,control;Fields* active=nullptr;bool pending=false, groupActive=false;
- auto fail=[&](const char* msg){error=msg;return false;};
+ auto fail=[&](std::string msg){error=std::move(msg);return false;};
  auto note=[](const std::string& s,int& n){
    auto p=std::from_chars(s.data(),s.data()+s.size(),n);
    if(p.ec==std::errc{}&&p.ptr==s.data()+s.size())return n>=0&&n<=127;
@@ -63,11 +69,22 @@ inline bool sfzMapping(std::string_view input,std::vector<SfzRegion>& out,std::s
     else if(i->second=="first")x.trigger=Trigger::first;
     else if(i->second=="legato")x.trigger=Trigger::legato;else return false;
    }
-   auto real=[&](const char* k,double& v,double max){
+   auto real=[&](const char* k,double& v,double max,double min=0.){
     auto i=region.find(k);if(i==region.end())return true;
     std::istringstream value(i->second);value.imbue(std::locale::classic());value>>std::noskipws>>v;
-    return value&&value.peek()==std::char_traits<char>::eof()&&std::isfinite(v)&&v>=0&&v<=max;
+    return value&&value.peek()==std::char_traits<char>::eof()&&std::isfinite(v)&&v>=min&&v<=max;
    };
+   if(auto i=region.find("global_label");i!=region.end())x.globalLabel=i->second;
+   if(auto i=region.find("group_label");i!=region.end())x.groupLabel=i->second;
+   x.hasEnvelope=region.count("ampeg_attack")||region.count("ampeg_decay")||region.count("ampeg_sustain")||region.count("ampeg_release")||region.count("ampeg_attack_shape");
+   x.extended=x.hasEnvelope||region.count("volume")||region.count("tune")||region.count("pan")||region.count("bend_up")||region.count("bend_down");
+   if(!real("volume",x.volume,24,-144)||!real("tune",x.tune,1200,-1200)||!real("pan",x.pan,100,-100)||
+      !real("bend_up",x.bendUp,9600,-9600)||!real("bend_down",x.bendDown,9600,-9600)||
+      !real("ampeg_attack",x.attack,100)||!real("ampeg_decay",x.decay,100)||!real("ampeg_sustain",x.sustain,100)||
+      !real("ampeg_release",x.release,100)||!real("ampeg_attack_shape",x.attackShape,10,-10))return false;
+   std::array<double,128> points;points.fill(-1);points[0]=0;
+   for(int v=1;v<=127;++v){auto key="amp_velcurve_"+std::to_string(v);if(region.count(key)){x.hasCurve=true;if(!real(key.c_str(),points[v],1))return false;}}
+   if(x.hasCurve){x.extended=true;if(points[127]<0)points[127]=1;int lo=0;for(int hi=1;hi<=127;++hi)if(points[hi]>=0){for(int v=lo;v<=hi;++v)x.velocityCurve[v]=float(points[lo]+(points[hi]-points[lo])*double(v-lo)/(hi-lo));lo=hi;}}
    if(!real("loop_crossfade",x.crossfadeSeconds,10)||!real("pitch_random",x.pitchRandom,1200)||!real("amp_random",x.ampRandom,12))return false;
    if(!read("sw_lokey",x.switchLow)||!read("sw_hikey",x.switchHigh)||!read("sw_last",x.switchLast)||!read("sw_default",x.switchDefault))return false;
    if((x.switchLow<0)!=(x.switchHigh<0)||x.switchLow>x.switchHigh)return false;
@@ -80,32 +97,34 @@ inline bool sfzMapping(std::string_view input,std::vector<SfzRegion>& out,std::s
    }else if(x.crossfadeSeconds!=0)return false;
    if(result.size()>=65536)return false;result.push_back(std::move(x));pending=false;return true;
  };
- if(input.size()>16*1024*1024)return fail("SFZ too large");
+ if(input.size()>16*1024*1024)return fail("Fichier SFZ trop volumineux");
+ if(input.substr(0,3)=="\xef\xbb\xbf")input.remove_prefix(3);
  size_t p=0;auto ws=[&](size_t i){return i<input.size()&&std::isspace(static_cast<unsigned char>(input[i]));};
  while(p<input.size()){
    if(ws(p)){++p;continue;}
    if(input.substr(p,2)=="//"){auto e=input.find('\n',p);p=e==input.npos?input.size():e+1;continue;}
-   if(input[p]=='<'){if(!finish())return fail("Invalid region");auto e=input.find('>',p);if(e==input.npos)return fail("Unclosed header");auto tag=input.substr(p+1,e-p-1);p=e+1;
+   if(input[p]=='<'){if(!finish())return fail("Région SFZ invalide avant la ligne "+std::to_string(1+std::count(input.begin(),input.begin()+p,'\n')));auto e=input.find('>',p);if(e==input.npos)return fail("En-tête SFZ non fermé");auto tag=input.substr(p+1,e-p-1);p=e+1;
      if(tag=="control"){control.clear();active=&control;}
      else if(tag=="global"){global.clear();group.clear();groupActive=false;active=&global;}
      else if(tag=="group"){group=global;groupActive=true;active=&group;}
      else if(tag=="region"){region=groupActive?group:global;active=&region;pending=true;}
-     else return fail("Unsupported SFZ header");
+     else return fail("En-tête SFZ non pris en charge : "+std::string(tag));
      continue;
    }
-   if(!active)return fail("Missing SFZ header");
-   auto eq=input.find('=',p);if(eq==input.npos)return fail("Missing opcode value");auto k=input.substr(p,eq-p);
-   if(k.empty()||k.find_first_of(" \t\r\n<>")!=k.npos)return fail("Invalid opcode");
-   if(k=="default_path"){if(active!=&control)return fail("default_path outside control");}else if(active==&control)return fail("Unsupported control opcode");
-   else if(k!="sample"&&k!="key"&&k!="lokey"&&k!="hikey"&&k!="pitch_keycenter"&&k!="lovel"&&k!="hivel"&&k!="offset"&&k!="end"&&k!="loop_mode"&&k!="loop_start"&&k!="loop_end"&&k!="loop_crossfade"&&k!="trigger"&&k!="sw_lokey"&&k!="sw_hikey"&&k!="sw_last"&&k!="sw_default"&&k!="seq_length"&&k!="seq_position"&&k!="pitch_random"&&k!="amp_random")return fail("Unsupported SFZ opcode");
+   if(!active)return fail("En-tête SFZ manquant");
+   auto eq=input.find('=',p);if(eq==input.npos)return fail("Valeur d’opcode manquante");auto k=input.substr(p,eq-p);
+   if(k.empty()||k.find_first_of(" \t\r\n<>")!=k.npos)return fail("Opcode invalide");
+   if(k=="default_path"){if(active!=&control)return fail("default_path hors de control");}else if(active==&control)return fail("Opcode control non pris en charge");
+   else if(k.starts_with("amp_velcurve_")){int v=0;auto a=k.substr(13);auto q=std::from_chars(a.data(),a.data()+a.size(),v);if(q.ec!=std::errc{}||q.ptr!=a.data()+a.size()||v<1||v>127)return fail("Opcode SFZ invalide : "+std::string(k));}
+   else if(k!="global_label"&&k!="group_label"&&k!="volume"&&k!="tune"&&k!="pan"&&k!="bend_up"&&k!="bend_down"&&k!="ampeg_attack"&&k!="ampeg_decay"&&k!="ampeg_sustain"&&k!="ampeg_release"&&k!="ampeg_attack_shape"&&k!="sample"&&k!="key"&&k!="lokey"&&k!="hikey"&&k!="pitch_keycenter"&&k!="lovel"&&k!="hivel"&&k!="offset"&&k!="end"&&k!="loop_mode"&&k!="loop_start"&&k!="loop_end"&&k!="loop_crossfade"&&k!="trigger"&&k!="sw_lokey"&&k!="sw_hikey"&&k!="sw_last"&&k!="sw_default"&&k!="seq_length"&&k!="seq_position"&&k!="pitch_random"&&k!="amp_random")return fail("Opcode SFZ non pris en charge : "+std::string(k)+" (ligne "+std::to_string(1+std::count(input.begin(),input.begin()+p,'\n'))+")");
    p=eq+1;size_t start=p;
    while(p<input.size()&&input[p]!='<'&&input.substr(p,2)!="//"){
      if(ws(p)){size_t q=p;while(ws(q))++q;size_t z=q;while(z<input.size()&&(std::isalnum(static_cast<unsigned char>(input[z]))||input[z]=='_'))++z;if(z>q&&z<input.size()&&input[z]=='=')break;}
      ++p;
    }
    auto v=input.substr(start,p-start);while(!v.empty()&&std::isspace(static_cast<unsigned char>(v.back())))v.remove_suffix(1);
-   if(v.empty())return fail("Empty opcode");(*active)[std::string(k)]=std::string(v);
+   if(v.empty())return fail("Opcode vide");(*active)[std::string(k)]=std::string(v);
  }
- if(!finish()||result.empty())return fail("No valid regions");out.swap(result);return true;
+ if(!finish()||result.empty())return fail("Aucune région SFZ valide ou dernière région invalide");out.swap(result);return true;
 }
 }
