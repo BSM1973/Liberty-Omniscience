@@ -20,3 +20,9 @@ photo assets must be licensed or supplied. Large SFZ imports, broader SFZ dialec
 and manual artwork assignment remain follow-up items.
 
 Development archives only, not a commercial installer or a physical approval.
+
+RC1 CI correction: new factory FX exposed residual disabled rack types on
+secondary MULTI voices. Both secondary preset and factory setup paths now
+initialize empty independent racks, as before factory FX were introduced.
+Primary preset FX and explicit secondary rack editing/recall are unchanged.
+The MULTI qualification now also asserts that all secondary slots start empty.

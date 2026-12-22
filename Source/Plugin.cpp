@@ -540,8 +540,8 @@ public:
   bool loadMultiPreset(int part,int preset){
     if(factoryOnly||part<1||part>7||preset<0||preset>=370)return false;
     auto source=std::make_unique<Processor>(true);source->setCurrentProgram(preset);auto q=source->patch();
-    // Factory programs currently contain no active rack FX. Extra parts use only the synthesis path.
-    for(auto& rack:q.fx)for(auto& fx:rack.slots)fx.enabled=false;
+    // Secondary parts start with an independent, empty FX rack; saved user FX are restored separately.
+    q.fx={};
     auto voice=std::make_shared<MultiVoice>(q);
     RetiredVoices retired;
     for(;;){
@@ -574,7 +574,7 @@ public:
     // Construct all secondary voices before publishing. No allocation or file I/O in processBlock.
     std::array<std::shared_ptr<MultiVoice>,8> prepared;RetiredVoices retired;
     auto source=std::make_unique<Processor>(true);
-    for(int j=1;j<q.count;++j){source->setCurrentProgram(q.preset[j]);auto p=source->patch();for(auto& rack:p.fx)for(auto& fx:rack.slots)fx.enabled=false;prepared[j]=std::make_shared<MultiVoice>(p);}
+    for(int j=1;j<q.count;++j){source->setCurrentProgram(q.preset[j]);auto p=source->patch();p.fx={};prepared[j]=std::make_shared<MultiVoice>(p);}
     source.reset();
     for(;;){double rate;{std::lock_guard<std::mutex> lock(multiMutex);rate=multiRate;}
       for(int j=1;j<q.count;++j)prepared[j]->prepare(rate);
@@ -1174,6 +1174,7 @@ public:
     // Mute/solo are now ramped over 5 ms. Test silence after settling, without discarding the transition from the DSP path.
     auto settleMixer=[&](){for(int block=0;block<3;++block){juce::AudioBuffer<float> audio(4,128);juce::MidiBuffer midi;processBlock(audio,midi);for(int ch=0;ch<4;++ch)for(int i=0;i<128;++i)ok&=std::isfinite(audio.getSample(ch,i));}};
     if(ok){auto a=measure(2);ok&=a[1]>1e-8&&a[0]<1e-10;auto b=measure(3);ok&=b[0]>1e-8&&b[1]<1e-10;multi[1].mute.store(true);settleMixer();ok&=multiGainRamp[1][0].current==0&&multiGainRamp[1][1].current==0&&multiGainRamp[1][0].remaining==0&&multiGainRamp[1][1].remaining==0;auto c=measure(2);ok&=c[0]+c[1]<1e-10;multi[1].mute.store(false);multi[1].solo.store(true);settleMixer();ok&=multiGainRamp[2][0].current==0&&multiGainRamp[2][1].current==0&&multiGainRamp[2][0].remaining==0&&multiGainRamp[2][1].remaining==0;auto e=measure(3);ok&=e[0]+e[1]<1e-10;multi[1].solo.store(false);settleMixer();multi[1].arpPattern.store(0);auto arped=measure(2);ok&=arped[1]>1e-8&&arped[0]<1e-10;multi[1].arpSync.store(true);writeMultiArpLength(1,32);writeMultiArpStep(1,0,3,7);writeMultiArpStep(1,31,4,.25f);writeMultiArpStep(1,31,5,3);writeMultiArpStep(1,0,6,3);writeMultiArpStep(1,0,7,4);writeMultiArpStep(1,0,8,7);writeMultiArpStep(1,0,10,1);writeMultiArpStep(1,0,11,.5f);writeMultiArpStep(1,0,14,.25f);writeMultiGroove(1,false,2);writeMultiGroove(1,true,.5f);auto edited=multiArpConfig(multi[1],0,true);ok&=edited.length==32&&edited.steps[0].pitch==7&&edited.steps[31].probability==.25f&&edited.steps[31].ratchet==3&&edited.steps[0].voices==3&&edited.steps[0].extra[0]==4&&edited.steps[0].extra[1]==7&&edited.steps[0].independent&&edited.steps[0].extraVelocity[0]==.5f&&edited.steps[0].extraGate[0]==.25f&&edited.groove==2&&edited.grooveAmount==.5f&&readMultiArpStep(2,0,3)!=7;auto audible=measure(2);ok&=audible[1]>1.e-8&&audible[0]<1.e-10&&multi[1].voice->arp.config.steps[0].pitch==7;}
+    for(int part:{1,2})for(int slot=0;slot<8;++slot){auto f=readMultiFx(part,slot);ok&=f.type==0&&!f.enabled;}
     cosmos::FxParams testFx;testFx.type=79;testFx.enabled=true;testFx.mix=0;testFx.fftQuality=0;ok&=writeMultiFx(1,0,testFx);timerCallback();ok&=multiExtraLatency.load()==512&&getLatencySamples()==512;auto f=readMultiFx(1,0);ok&=f.enabled&&f.type==79&&f.mix==0;testFx.enabled=false;ok&=writeMultiFx(1,1,testFx);ok&=readMultiFx(2,0).type==0;
     juce::MemoryBlock saved;getStateInformation(saved);multi[1].gain.store(0);multiOn.store(false);setStateInformation(saved.getData(),int(saved.getSize()));ok&=multiOn.load()&&multi[1].loaded.load()&&multi[1].preset.load()==21&&multi[2].preset.load()==103&&multi[1].channel.load()==2&&multi[1].output.load()==1&&std::abs(multi[1].gain.load()-.65f)<.001f&&std::abs(multi[1].pan.load()+.2f)<.001f&&std::abs(readMultiLayer(1,0,1)-.37f)<.001f&&std::abs(readMultiLayer(1,0,4)-4321.f)<.01f&&multi[1].arpPattern.load()==0&&multi[1].arpSync.load()&&readMultiFx(1,0).type==79&&readMultiFx(1,0).enabled&&multiExtraLatency.load()==512&&readMultiOsc(1,3,4,3)==7.f&&readMultiOsc(1,3,4,14)==123.f&&readMultiOsc(1,3,4,4)==3.f&&readMultiArpLength(1)==32&&readMultiArpStep(1,0,3)==7&&readMultiArpStep(1,31,4)==.25f&&readMultiArpStep(1,31,5)==3&&readMultiArpStep(1,0,6)==3&&readMultiArpStep(1,0,7)==4&&readMultiArpStep(1,0,11)==.5f&&readMultiArpStep(1,0,14)==.25f&&readMultiGroove(1,false)==2&&readMultiGroove(1,true)==.5f;
     setStateInformation(before.getData(),int(before.getSize()));setBusesLayout(originalLayout);timerCallback();juce::Logger::writeToLog(ok?"MULTI independent MIDI, stereo buses, mute/solo and state: passed":"MULTI processor qualification FAILED");return ok;
