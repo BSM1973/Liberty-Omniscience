@@ -1,5 +1,7 @@
 """Verify the frozen Gold Master source tree and package provenance."""
 import argparse
+import csv
+import math
 import hashlib
 import json
 import os
@@ -12,7 +14,7 @@ import subprocess
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
-LOCK = ROOT / "docs" / "OMNISOURCE-v1.2.2-lock.json"
+LOCK = ROOT / "docs" / "OMNISOURCE-v1.2.3-lock.json"
 
 def git(*args):
     return subprocess.check_output(["git", "-C", str(ROOT), *args], text=True).strip()
@@ -26,10 +28,10 @@ def load_lock():
     for identity in ("BUNDLE_ID com.libertymusicsoftware.omniscience", "PLUGIN_MANUFACTURER_CODE Lbty", "PLUGIN_CODE Omns"):
         if identity not in cmake:
             raise ValueError("Plugin identity changed: " + identity)
-    previous = json.loads((ROOT / "docs" / "OMNISOURCE-v1.2.1-lock.json").read_text(encoding="utf-8"))
+    previous = json.loads((ROOT / "docs" / "OMNISOURCE-v1.2.2-lock.json").read_text(encoding="utf-8"))
     prev, now = previous["source_git_blobs"], manifest["source_git_blobs"]
     changed = sorted(k for k in prev.keys() | now.keys() if prev.get(k) != now.get(k))
-    if changed != manifest["reviewed_changes"] or changed != ["Source/CosmosEngine.h","Source/OmnisourceImport.h","Source/OmnisourceLoader.h","Source/OmnisourceSfz.h","Source/OmnisourceVoice.h","Source/Plugin.cpp"]:
+    if changed != manifest["reviewed_changes"] or changed != ["Source/FactoryPresetGain.h","Source/Plugin.cpp"]:
         raise ValueError("Unexpected change outside reviewed correction scope")
     evidence = manifest["previous_candidate"]
     if (evidence["release"], evidence["candidate"]) != (previous["release"], previous["candidate"]):
@@ -43,6 +45,26 @@ def load_lock():
     approval = evidence["approval"]
     if approval["conclusion"] != "success" or not re.fullmatch(r"sha256:[0-9a-f]{64}", approval["digest"]) or approval["id"] <= 0 or approval["job_id"] <= 0:
         raise ValueError("Missing prior Gold Master approval")
+    # Recompute the checked-in table from measured, cross-platform QA inputs.
+    with (ROOT / "docs" / "OMNISOURCE-v1.2.3-gain-calibration.csv").open(encoding="utf-8", newline="") as stream:
+        rows = list(csv.DictReader(stream))
+    header = (ROOT / "Source" / "FactoryPresetGain.h").read_text(encoding="utf-8")
+    gains = [float(x) for x in re.findall(r"([0-9]+\.[0-9]+)f", header)]
+    if len(rows) != 370 or len(gains) != 370:
+        raise ValueError("Factory gain table must cover all 370 presets")
+    for i, row in enumerate(rows):
+        if int(row["preset"]) != i + 1:
+            raise ValueError("Factory gain preset order mismatch")
+        rms = max(float(row["windows_rms"]), float(row["mac_rms"]))
+        peak = max(float(row["windows_peak"]), float(row["mac_peak"]))
+        cat = ((i - 270 if i >= 270 else i) % 100) // 10
+        target = -29 if cat in (1, 5, 7, 9) and not 200 <= i < 270 else -26
+        master = 20 * math.log10(.7 / .61)
+        trim = math.floor(10 * max(0, min(30, target - 20 * math.log10(rms) - master,
+                                          -16 - 20 * math.log10(peak) - master))) / 10
+        if not (0 < rms <= peak <= 1 and int(row["target_rms_dbfs"]) == target
+                and trim == float(row["trim_db"]) == gains[i]):
+            raise ValueError("Factory gain calibration mismatch: " + str(i + 1))
     return manifest
 
 def check_source(manifest):
@@ -111,7 +133,7 @@ def package_manifest(manifest, archive, platform, output):
         "previous_gm_commit": manifest["baseline"],
         "previous_gm_run": manifest["baseline_ci"],
         "distribution": "development archive; not a signed/notarized installer",
-        "physical_evidence": "v1.2.2 requires physical sound and UI validation with original Cello WAVs",
+        "physical_evidence": "v1.2.3 requires physical musical gain validation and original Cello WAVs",
     }
     output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     print("Release candidate package manifest written:", output)

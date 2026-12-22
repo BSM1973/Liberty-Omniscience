@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <chrono>
 #include <array>
+#include "../Source/FactoryPresetGain.h"
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter();
 void cosmosSetReferenceDSP(juce::AudioProcessor&,bool);
@@ -18,14 +19,14 @@ bool cosmosTestNativeOmnisource(juce::AudioProcessor&,juce::AudioProcessor&);
 constexpr int block=128, blocks=375, frames=block*blocks;
 constexpr double sr=48000.;
 struct Render {std::vector<float> data;double rms=0;float peak=0;bool finite=true;};
-Render render(juce::AudioProcessor& p){
+Render render(juce::AudioProcessor& p,int notes=1,float velocity=.75f){
     p.releaseResources();p.prepareToPlay(sr,block);
     Render out;out.data.reserve(frames*2);double sum=0;
     juce::AudioBuffer<float> audio(2,block);
     for(int i=0;i<blocks;++i){
         juce::MidiBuffer midi;
-        if(i==0)midi.addEvent(juce::MidiMessage::noteOn(1,60,.75f),0);
-        if(i==300)midi.addEvent(juce::MidiMessage::noteOff(1,60),0);
+        if(i==0)for(int j=0;j<notes;++j)midi.addEvent(juce::MidiMessage::noteOn(1,60+3*j,velocity),0);
+        if(i==300)for(int j=0;j<notes;++j)midi.addEvent(juce::MidiMessage::noteOff(1,60+3*j),0);
         audio.clear();p.processBlock(audio,midi);
         for(int j=0;j<block;++j)for(int ch=0;ch<2;++ch){
             float x=audio.getSample(ch,j);out.finite&=std::isfinite(x);out.peak=std::max(out.peak,std::abs(x));sum+=double(x)*x;out.data.push_back(x);
@@ -180,19 +181,38 @@ int main(int argc,char** argv){
             }
         }
     };
+    auto gainParam=[](juce::AudioProcessor& p)->juce::RangedAudioParameter*{
+        for(auto* x:p.getParameters())if(auto* q=dynamic_cast<juce::RangedAudioParameter*>(x))if(q->paramID=="presetGain")return q;
+        return nullptr;
+    };
+    auto* ga=gainParam(*a);auto* gb=gainParam(*b);if(!ga||!gb)return 1;
+    std::ofstream gainReport("cosmos-preset-gain-staging.csv");
+    gainReport<<"preset,trim_db,old_rms,new_rms,new_peak,chord_peak,passed\n";
     int failed=0;
     for(int i=0;i<a->getNumPrograms();++i){
-        a->setCurrentProgram(i);ma->beginChangeGesture();ma->setValueNotifyingHost(.61f);ma->endChangeGesture();
+        a->setCurrentProgram(i);
+        const float db=ga->convertFrom0to1(ga->getValue());
+        auto staged=render(*a);
+        float chordPeak=0;bool chordOK=true;
+        if(i%10==0||i==269){auto chord=render(*a,4,.95f);chordPeak=chord.peak;chordOK=chord.finite&&chord.peak<=1.f;}
+        ga->setValueNotifyingHost(ga->getDefaultValue());auto original=render(*a);
+        ga->setValueNotifyingHost(ga->convertTo0to1(db));
+        const double ratio=staged.rms/std::max(original.rms,1e-20);
+        const bool gainOK=std::abs(db-cosmos::factoryPresetGainDb[size_t(i)])<.051f&&staged.finite&&original.finite&&original.rms>1e-8
+            &&ratio>=1.0&&ratio>=std::pow(10.,db/20.)*.90&&staged.peak<.5f&&chordOK;
+        gainReport<<i+1<<','<<db<<','<<original.rms<<','<<staged.rms<<','<<staged.peak<<','<<chordPeak<<','<<gainOK<<'\n';
+        if(!gainOK)std::cerr<<"Factory gain staging failed: "<<i+1<<" trim "<<db<<" ratio "<<ratio<<" peak "<<staged.peak<<'\n';
+        ma->beginChangeGesture();ma->setValueNotifyingHost(.61f);ma->endChangeGesture();
         juce::MemoryBlock state;a->getStateInformation(state);
         b->setCurrentProgram((i+1)%370);b->setStateInformation(state.getData(),int(state.getSize()));
         auto r=render(*a),s=render(*b);float maxError=0;
         const bool sameSize=r.data.size()==s.data.size();if(sameSize)for(size_t j=0;j<r.data.size();++j)maxError=std::max(maxError,std::abs(r.data[j]-s.data[j]));
-        bool restored=std::abs(mb->getValue()-.61f)<1e-5f&&b->getCurrentProgram()==i;
-        bool ok=sameSize&&r.finite&&s.finite&&r.rms>1e-7&&r.peak<=1.00001f&&maxError<1e-4f&&restored&&fxActive(*a)>=2&&fxActive(*a)==fxActive(*b);
+        bool restored=std::abs(mb->getValue()-.61f)<1e-5f&&b->getCurrentProgram()==i&&std::abs(gb->getValue()-ga->getValue())<1e-6f;
+        bool ok=gainOK&&sameSize&&r.finite&&s.finite&&r.rms>1e-7&&r.peak<=1.00001f&&maxError<1e-4f&&restored&&fxActive(*a)>=2&&fxActive(*a)==fxActive(*b);
         auto name=std::to_string(i+1);name.insert(0,3-name.size(),'0');
         ok=wav(std::filesystem::path("cosmos-preset-audio")/(name+".wav"),r)&&ok;
         if(i<270){
-            resetRackParameters(*a);
+            resetRackParameters(*a);ga->setValueNotifyingHost(ga->getDefaultValue());
             auto dry=render(*a);
             const bool dryOk=fxActive(*a)==0&&dry.finite&&dry.rms>1e-7&&dry.peak<=1.00001f
                 &&wav(std::filesystem::path("cosmos-preset-dry-audio")/(name+".wav"),dry);
@@ -209,6 +229,15 @@ int main(int argc,char** argv){
       auto dry=render(*a);double residual=0,energy=0;
       for(size_t j=0;j<wet.data.size();++j){double d=wet.data[j]-dry.data[j];residual+=d*d;energy+=double(dry.data[j])*dry.data[j];}
       if(!wet.finite||!dry.finite||energy<=1e-12||residual/energy<1e-5){++failed;std::cerr<<"Factory FX inaudible: "<<preset<<"\n";}
+    }
+    // Schema 36 projects must not inherit the currently selected factory trim.
+    a->setCurrentProgram(0);juce::MemoryBlock legacy;a->getStateInformation(legacy);
+    auto legacyXml=juce::AudioProcessor::getXmlFromBinary(legacy.getData(),int(legacy.getSize()));
+    if(!legacyXml)++failed;
+    else {
+        auto tree=juce::ValueTree::fromXml(*legacyXml);tree.setProperty("schema",36,nullptr);
+        for(int j=tree.getNumChildren()-1;j>=0;--j)if(tree.getChild(j).getProperty("id").toString()=="presetGain")tree.removeChild(j,nullptr);
+        if(auto xml=tree.createXml()){juce::AudioProcessor::copyXmlToBinary(*xml,legacy);b->setCurrentProgram(141);b->setStateInformation(legacy.getData(),int(legacy.getSize()));if(gb->getValue()!=gb->getDefaultValue())++failed;}else ++failed;
     }
     std::cout<<370-failed<<"/370 presets passed automated DSP/state and FX checks\n";
     auto findParameter=[](juce::AudioProcessor& p,const juce::String& key)->juce::AudioProcessorParameter*{for(auto* x:p.getParameters())if(auto* id=dynamic_cast<juce::AudioProcessorParameterWithID*>(x))if(id->paramID==key)return x;return nullptr;};
@@ -232,5 +261,5 @@ int main(int argc,char** argv){
     auto guiDir=juce::File::getCurrentWorkingDirectory().getChildFile("cosmos-ui-qa");
     bool layout=guiDir.createDirectory().wasOk()&&cosmosTestLayout(*a,guiDir);
     std::cout<<"Editor geometry and fifty-four screenshots: "<<(layout?"passed":"FAILED")<<'\n';
-    return failed||!report||!qualified||!imported||!layout?1:0;
+    return failed||!report||!gainReport||!qualified||!imported||!layout?1:0;
 }
