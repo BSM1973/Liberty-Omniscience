@@ -22,7 +22,7 @@
     "Source/CosmosStudioUI.h": "a3d915987226735c24c66c1f8731a01398b8af94",
     "Source/CosmosTrajectory.h": "1b7f39d57368afad5668a4c38c67872717da71a9",
     "Source/FactoryPresetDesign.h": "3d4f429505b3b220f938f6b31ed159869ad34df4",
-    "Source/FactoryPresetDesignGain.h": "b8ec4eede41f2891f74d1b87c504f66b6f4dad13",
+    "Source/FactoryPresetDesignGain.h": "0f72618d2977f716aaab6122f70974d6eeff0699",
     "Source/FactoryPresetGain.h": "28b9b374c8078ac979083cbf6b9a9611416b3091",
     "Source/GranularEngine.h": "a04d2c226dcaa9c6f6db3d6f1392a70c85b65c27",
     "Source/HybridOscillator.h": "223fb59f2f1bf543754d123db3af21dd8c7c9969",
@@ -76,49 +76,28 @@
     "Source/Plugin.cpp"
   ],
   "design_calibration": {
-    "stage": "provisional_recovery",
-    "source_run": 51064511458,
-    "source_commit": "a3256b750bb1de9ec4b15abb6d7896e7e9489770",
+    "stage": "measured_frozen",
+    "source_run": 51073716617,
+    "source_commit": "4fc5c121ed7b22547702dc8daae66e10522c8a11",
     "artifacts": {
       "macOS ARM64": {
-        "id": 17551186395,
-        "digest": "sha256:0702e65bfc916e50c4e28fa235042076d4b4a943da0f6101b21db94cb18c43e0",
-        "report_sha256": "3e30605a567c37ede2d581fc7a25cd359341badf19e4ab547f5793dfade237e2",
+        "id": 17553618640,
+        "digest": "sha256:b434a0ccdc3e9fc61e0328d1cdbdbc592ecec4bb5f332c93ea7bee727fbf451d",
+        "report_sha256": "de5ba696632ecd9772ad4d21f01dc44d1b5388599edc3d7ac01d3b49b1b5ef64",
         "failed_presets": [
-          243,
-          244,
-          245,
-          250,
-          258,
-          259,
-          260
+          176
         ]
       },
       "Windows x64": {
-        "id": 17552441318,
-        "digest": "sha256:5b2ac786bb9be9ec58113da2f251df4092874a0f2b351fc15fbb5f72892fc920",
-        "report_sha256": "93a06df099f7e8b92b090150093fb95d37ba31308ee9694b1bfb5f28d16020c0",
+        "id": 17555064144,
+        "digest": "sha256:5aea24b80bd9a8fd9a42daee8af47c517a5c6410f824d3d0748798ebcb61716b",
+        "report_sha256": "cfa336f21dbff9572b27c1d4b88e7bb305eeb6c1698c556d702643c4138648bb",
         "failed_presets": [
-          243,
-          244,
-          245,
-          250,
-          258,
-          259,
-          260
+          176
         ]
       }
     },
-    "csv_sha256": "a331c8005658f1af319a7d60b0186a200eb81df4bbe9a8de74b057c90920b411",
-    "remeasure_presets": [
-      174,
-      175,
-      176,
-      177,
-      178,
-      179,
-      180,
-      243
-    ]
+    "csv_sha256": "c4badfed36f29bf630725fb704c2ccbd642984422250286dc031b08e6475fca7",
+    "remeasure_presets": []
   }
 }

@@ -244,7 +244,7 @@ int main(int argc,char** argv){
         const bool changed=i<200||i>=270||(i>=228&&i<260);
         const bool wasQuiet=std::find(quiet.begin(),quiet.end(),i+1)!=quiet.end();
         const bool designOk=designed.finite&&raw.finite&&recalled.finite&&chordFinite&&raw.rms>1e-8
-            &&designed.rms>1e-7&&designed.peak<.5f&&designChord<=1.f
+            &&designed.rms>1e-7&&designed.peak<.5f&&designed.peak<=.159f&&designChord<=1.f
             &&std::abs(designDb-cosmos::factoryPresetDesignGainDb[size_t(i)])<.051f
             &&recallError<1e-4f&&fxActive(*a)>=2&&fxActive(*a)==fxActive(*b)
             &&std::abs(ga->getValue()-gb->getValue())<1e-6f

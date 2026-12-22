@@ -18,6 +18,21 @@ HEADER_PATH = "Source/FactoryPresetDesignGain.h"
 PRESET_COUNT = 370
 REMEASURE = {174, 175, 176, 177, 178, 179, 180, 243}
 FAILED_INITIAL = {243, 244, 245, 250, 258, 259, 260}
+INITIAL_SOURCE = (51064511458, "a3256b750bb1de9ec4b15abb6d7896e7e9489770")
+RECOVERY_SOURCE = (51073716617, "4fc5c121ed7b22547702dc8daae66e10522c8a11")
+WEAK = {232, 233, 240, 243, 244, 245, 250, 251, 252, 258, 259, 260} | set(range(174, 181))
+
+
+def expected_failures(stage, run, commit):
+    # A red source run can supply measurements, not approval. Only accept
+    # these exact known runs/presets, never arbitrary failing native reports.
+    if stage == "provisional_recovery":
+        if (run, commit) != INITIAL_SOURCE:
+            raise ValueError("Unexpected provisional source")
+        return FAILED_INITIAL
+    if (run, commit) == RECOVERY_SOURCE:
+        return {176}
+    return set()
 
 
 def target_for(i):
@@ -33,7 +48,7 @@ def derive_trim(i, rms, peak):
                                       -16 - 20 * math.log10(peak)))) / 10
 
 
-def verify_report(path, artifact_id, expected_sha, provisional):
+def verify_report(path, artifact_id, expected_sha, allowed_failures):
     expected_sha = expected_sha.removeprefix("sha256:")
     h = hashlib.sha256()
     with Path(path).open("rb") as f:
@@ -58,7 +73,20 @@ def verify_report(path, artifact_id, expected_sha, provisional):
         for key in ("new_rms", "new_peak", "legacy_rms", "chord_peak", "shape_difference", "recall_error"):
             if not math.isfinite(float(row[key])):
                 raise ValueError(f"Nonfinite {key} at preset {i+1}")
-    if failures != (FAILED_INITIAL if provisional else set()):
+        if i+1 == 176 and allowed_failures == {176}:
+            # The single source failure was RMS at the old provisional trim;
+            # verify the report supports a gain-only correction before freezing.
+            rms, peak = float(row["raw_rms"]), float(row["raw_peak"])
+            trim = derive_trim(i, rms, peak)
+            if not (row["passed"] == "0" and float(row["trim_db"]) == 20
+                    and 0 < float(row["new_rms"]) < .01
+                    and 0 < float(row["new_peak"]) < .5
+                    and float(row["shape_difference"]) > 1e-4
+                    and 0 <= float(row["recall_error"]) < 1e-4
+                    and rms * 10**(trim/20) >= .01
+                    and peak * 10**(trim/20) <= 10**(-16/20)):
+                raise ValueError("Preset 176 source does not support gain-only recovery")
+    if failures != allowed_failures:
         raise ValueError(f"Unexpected native QA failures: {sorted(failures)}")
     return rows, {"id": artifact_id, "digest": "sha256:"+expected_sha,
                   "report_sha256": hashlib.sha256(data).hexdigest(), "failed_presets": sorted(failures)}
@@ -85,10 +113,11 @@ def verify_frozen(root, calibration):
     platforms = calibration["artifacts"]
     if set(platforms) != {"macOS ARM64", "Windows x64"}:
         raise ValueError("Both native measurements required")
+    allowed_failures = expected_failures(stage, calibration["source_run"], calibration["source_commit"])
     for a in platforms.values():
         if not (a["id"] > 0 and re.fullmatch(r"sha256:[0-9a-f]{64}", a["digest"])
                 and re.fullmatch(r"[0-9a-f]{64}", a["report_sha256"])
-                and a["failed_presets"] == (sorted(FAILED_INITIAL) if stage == "provisional_recovery" else [])):
+                and a["failed_presets"] == sorted(allowed_failures)):
             raise ValueError("Invalid artifact provenance")
     data = (root / CSV_PATH).read_bytes().replace(b"\r\n", b"\n")  # Canonical LF on every runner.
     if hashlib.sha256(data).hexdigest() != calibration["csv_sha256"]:
@@ -107,6 +136,12 @@ def verify_frozen(root, calibration):
         derive_trim(i, win_rms, win_peak)
         measured = derive_trim(i, max(mac_rms,win_rms), max(mac_peak,win_peak))
         actual = applied_trim(i, measured, stage)
+        if stage == "measured_frozen":
+            factor = 10**(actual/20)
+            if max(mac_peak,win_peak) * factor > 10**(-16/20) + 1e-9:
+                raise ValueError(f"Projected peak exceeds -16 dBFS at preset {i+1}")
+            if i+1 in WEAK and min(mac_rms,win_rms) * factor < .01:
+                raise ValueError(f"Projected weak preset below -40 dBFS: {i+1}")
         pending = int(i+1 in expected)
         if not (int(row["target_rms_dbfs"]) == target_for(i)
                 and measured == float(row["measured_trim_db"])
@@ -127,8 +162,9 @@ def main():
     p.add_argument("--provisional-recovery", action="store_true")
     args = p.parse_args()
     stage = "provisional_recovery" if args.provisional_recovery else "measured_frozen"
-    mac, mac_evidence = verify_report(args.mac_zip,args.mac_id,args.mac_sha256,args.provisional_recovery)
-    win, win_evidence = verify_report(args.windows_zip,args.windows_id,args.windows_sha256,args.provisional_recovery)
+    allowed_failures = expected_failures(stage, args.run, args.commit)
+    mac, mac_evidence = verify_report(args.mac_zip,args.mac_id,args.mac_sha256,allowed_failures)
+    win, win_evidence = verify_report(args.windows_zip,args.windows_id,args.windows_sha256,allowed_failures)
     path = args.root / CSV_PATH
     gains = []
     with path.open("w", encoding="utf-8", newline="") as stream:
