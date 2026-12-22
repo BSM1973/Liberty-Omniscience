@@ -5,6 +5,7 @@
 #include "CosmosEngine.h"
 #include "FactoryPresetGain.h"
 #include "FactoryPresetDesign.h"
+#include "FactoryPresetDesignGain.h"
 #include "OmnisourceImport.h"
 #include "MultiRenderExchange.h"
 #include "CosmosArp.h"
@@ -1186,15 +1187,27 @@ public:
         fx(0,d.colour,.12f+.015f*var,.21f+.03f*var,.28f+.02f*var);
         if(cat!=2)fx(1,d.delay,.06f+.009f*var,.15f+.03f*var,.22f+.025f*var);
         fx(2,d.space,d.wet,.22f+.035f*var,.38f+.03f*(var%5));
-        // Initial gain for changed recipes is deliberately conservative until
-        // measured on both native runners. Frozen v1.2.3 trim is retained in legacy mode.
-        set("presetGain",std::min(cosmos::factoryPresetGainDb[size_t(requested)],wide||granular?14.f:10.f));
+        // Both native reports show seven weak granular textures (174..180)
+        // after their band-pass redesign. Retain the two granular layers and
+        // use the existing third layer as a quiet pitched low-pass support.
+        if(i>=173&&i<=179){
+          set(id(2,"gain"),.18f);set(id(2,"wave"),3);
+          set(id(2,"tune"),0);set(id(2,"fModel"),4);
+          set(id(2,"cutoff"),1700.f+130.f*var);set(id(2,"fRes"),.10f);
+          set(oid(2,0,"mode"),0);set(oid(2,0,"unison"),1);set(oid(2,0,"detune"),0);
+        }
       }else if(cosmos::isQuietFilter(i)){
         set(id(0,"gain"),.62f);set(id(0,"fTrim"),1.5f);
         set(id(0,"f2Model"),2);set(id(0,"f2Cutoff"),2600.f+180.f*var);
         set(id(0,"fRoute"),1);set(id(0,"fMix"),.20f);
-        set("presetGain",std::min(cosmos::factoryPresetGainDb[size_t(requested)],16.f));
+        // Preset 243 is peak-limited even with the computed gain. Lengthen
+        // its envelope and slightly reinforce the parallel low-pass support.
+        // The selected Morph BP HP model remains active.
+        if(i==242){set(id(0,"sustain"),.50f);set(id(0,"decay"),.45f);set(id(0,"fMix"),.30f);}
       }
+      // Separate native design table: existing saved project state and
+      // historical/MULTI factory voicings keep their prior gain parameters.
+      set("presetGain",cosmos::factoryPresetDesignGainDb[size_t(requested)]);
     }
     program.store(requested);
   }

@@ -12,6 +12,7 @@ import struct
 import tempfile
 import subprocess
 import zipfile
+from calibrate_factory_design import verify_frozen
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCK = ROOT / "docs" / "OMNISOURCE-v1.2.4-lock.json"
@@ -31,7 +32,7 @@ def load_lock():
     previous = json.loads((ROOT / "docs" / "OMNISOURCE-v1.2.3-lock.json").read_text(encoding="utf-8"))
     prev, now = previous["source_git_blobs"], manifest["source_git_blobs"]
     changed = sorted(k for k in prev.keys() | now.keys() if prev.get(k) != now.get(k))
-    if changed != manifest["reviewed_changes"] or changed != ["Source/FactoryPresetDesign.h","Source/Plugin.cpp"]:
+    if changed != manifest["reviewed_changes"] or changed != ["Source/FactoryPresetDesign.h","Source/FactoryPresetDesignGain.h","Source/Plugin.cpp"]:
         raise ValueError("Unexpected change outside reviewed correction scope")
     evidence = manifest["previous_candidate"]
     if (evidence["release"], evidence["candidate"]) != (previous["release"], previous["candidate"]):
@@ -65,6 +66,7 @@ def load_lock():
         if not (0 < rms <= peak <= 1 and int(row["target_rms_dbfs"]) == target
                 and trim == float(row["trim_db"]) == gains[i]):
             raise ValueError("Factory gain calibration mismatch: " + str(i + 1))
+    verify_frozen(ROOT, manifest["design_calibration"])
     return manifest
 
 def check_source(manifest):
@@ -133,7 +135,8 @@ def package_manifest(manifest, archive, platform, output):
         "previous_gm_commit": manifest["baseline"],
         "previous_gm_run": manifest["baseline_ci"],
         "distribution": "development archive; not a signed/notarized installer",
-        "physical_evidence": "v1.2.4 requires physical musical sound design and original Cello WAVs; native design gain recalibration pending",
+        "design_calibration_stage": manifest["design_calibration"]["stage"],
+        "physical_evidence": "v1.2.4 requires physical musical sound design and original Cello WAVs",
     }
     output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     print("Release candidate package manifest written:", output)
@@ -157,6 +160,7 @@ def approve_packages(manifest, directory, output):
         "release": manifest["release"], "candidate": manifest["candidate"],
         "commit": approved[0]["commit"], "run_id": approved[0]["run_id"],
         "previous_candidate": manifest["previous_candidate"],
+        "design_calibration_stage": manifest["design_calibration"]["stage"],
         "packages": approved,
         "distribution": "not published; commercial signing and notarization pending",
         "physical_evidence": approved[0]["physical_evidence"],

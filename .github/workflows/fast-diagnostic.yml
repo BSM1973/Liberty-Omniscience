@@ -76,6 +76,8 @@ jobs:
             docs/OMNISOURCE-v1.2.3-RC.md
             docs/OMNISOURCE-v1.2.4-lock.json
             docs/OMNISOURCE-v1.2.4-RC.md
+            docs/OMNISOURCE-v1.2.4-design-gain-calibration.csv
+            tests/calibrate_factory_design.py
             docs/OMNISOURCE-v1.2.3-gain-calibration.csv
             tests/verify_omnisource_physical.py
             omnisource-realtime-matrix.csv

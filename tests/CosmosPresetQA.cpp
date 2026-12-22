@@ -10,6 +10,7 @@
 #include <chrono>
 #include <array>
 #include "../Source/FactoryPresetGain.h"
+#include "../Source/FactoryPresetDesignGain.h"
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter();
 void cosmosSetLegacyPresetQA(juce::AudioProcessor&,bool);
@@ -244,10 +245,12 @@ int main(int argc,char** argv){
         const bool wasQuiet=std::find(quiet.begin(),quiet.end(),i+1)!=quiet.end();
         const bool designOk=designed.finite&&raw.finite&&recalled.finite&&chordFinite&&raw.rms>1e-8
             &&designed.rms>1e-7&&designed.peak<.5f&&designChord<=1.f
+            &&std::abs(designDb-cosmos::factoryPresetDesignGainDb[size_t(i)])<.051f
             &&recallError<1e-4f&&fxActive(*a)>=2&&fxActive(*a)==fxActive(*b)
             &&std::abs(ga->getValue()-gb->getValue())<1e-6f
             &&(!changed||difference>1e-4)
-            &&(!wasQuiet||(designed.rms>=.01&&designed.rms>r.rms));
+            &&(!wasQuiet||(designed.rms>=.01&&designed.rms>r.rms))
+            &&(!(i>=173&&i<=179)||designed.rms>=.01);
         designReport<<i+1<<','<<designDb<<','<<raw.rms<<','<<raw.peak<<','<<designed.rms<<','<<designed.peak<<','<<designChord<<','<<r.rms<<','<<difference<<','<<recallError<<','<<designOk<<'\n';
         if(!designOk||!wav(std::filesystem::path("cosmos-preset-design-audio")/(name+".wav"),designed)){++failed;std::cerr<<"Factory sound design failed: "<<i+1<<" rms "<<designed.rms<<" peak "<<designed.peak<<" difference "<<difference<<" recall "<<recallError<<'\n';}
         cosmosSetLegacyPresetQA(*a,true);cosmosSetLegacyPresetQA(*b,true);
