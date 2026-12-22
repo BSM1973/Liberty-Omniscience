@@ -12,6 +12,7 @@
 #include "../Source/FactoryPresetGain.h"
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter();
+void cosmosSetLegacyPresetQA(juce::AudioProcessor&,bool);
 void cosmosSetReferenceDSP(juce::AudioProcessor&,bool);
 bool cosmosTestMidiLearn(juce::AudioProcessor&);
 bool cosmosTestOmnisourceRecall(juce::AudioProcessor&,juce::AudioProcessor&);
@@ -106,7 +107,7 @@ bool qualifyImports(){
     auto file=dir.getChildFile("cycle.wav");Render cycle;cycle.data.resize(4096);
     for(int i=0;i<2048;++i)cycle.data[2*i]=cycle.data[2*i+1]=.5f*float(std::sin(6.283185307179586*i/2048.));
     bool ok=wav(std::filesystem::path(file.getFullPathName().toStdString()),cycle);
-    auto p=std::unique_ptr<juce::AudioProcessor>(createPluginFilter());
+    auto p=std::unique_ptr<juce::AudioProcessor>(createPluginFilter());cosmosSetLegacyPresetQA(*p,true);
     ok=ok&&cosmosTestImport(*p,file,false)&&cosmosTestImport(*p,file,true)&&cosmosTestAssets(*p,true);
     juce::MemoryBlock state;p->getStateInformation(state);
     auto restored=std::unique_ptr<juce::AudioProcessor>(createPluginFilter());
@@ -139,7 +140,7 @@ bool cosmosTestRealtimeMac(juce::AudioProcessor&);
 int main(int argc,char** argv){
     juce::ScopedJuceInitialiser_GUI gui;
     if(argc==2&&std::string(argv[1])=="--ah12-realtime"){
-        auto p=std::unique_ptr<juce::AudioProcessor>(createPluginFilter());
+        auto p=std::unique_ptr<juce::AudioProcessor>(createPluginFilter());cosmosSetLegacyPresetQA(*p,true);
 #if JUCE_MAC
         return cosmosTestRealtimeMac(*p)?0:1;
 #else
@@ -147,12 +148,13 @@ int main(int argc,char** argv){
 #endif
     }
     {
-        auto p=std::unique_ptr<juce::AudioProcessor>(createPluginFilter());
+        auto p=std::unique_ptr<juce::AudioProcessor>(createPluginFilter());cosmosSetLegacyPresetQA(*p,true);
         const bool ok=cosmosTestMultiContinuity(*p);
         std::cout<<"MULTI held notes, note-off and concurrent preset changes: "<<(ok?"passed":"FAILED")<<std::endl;
         if(!ok)return 1;
     }
     auto a=std::unique_ptr<juce::AudioProcessor>(createPluginFilter()),b=std::unique_ptr<juce::AudioProcessor>(createPluginFilter());
+    cosmosSetLegacyPresetQA(*a,true);cosmosSetLegacyPresetQA(*b,true);
     auto master=[](juce::AudioProcessor& p)->juce::AudioProcessorParameter*{
         for(auto* x:p.getParameters())if(auto* id=dynamic_cast<juce::AudioProcessorParameterWithID*>(x))if(id->paramID=="master")return x;
         return nullptr;
@@ -188,6 +190,10 @@ int main(int argc,char** argv){
     auto* ga=gainParam(*a);auto* gb=gainParam(*b);if(!ga||!gb)return 1;
     std::ofstream gainReport("cosmos-preset-gain-staging.csv");
     gainReport<<"preset,trim_db,old_rms,new_rms,new_peak,chord_peak,passed\n";
+    std::ofstream designReport("cosmos-preset-sound-design.csv");
+    designReport<<"preset,trim_db,raw_rms,raw_peak,new_rms,new_peak,chord_peak,legacy_rms,shape_difference,recall_error,passed\n";
+    std::filesystem::create_directories("cosmos-preset-design-audio");
+    const std::array<int,12> quiet={{232,233,240,243,244,245,250,251,252,258,259,260}};
     int failed=0;
     for(int i=0;i<a->getNumPrograms();++i){
         a->setCurrentProgram(i);
@@ -221,6 +227,31 @@ int main(int argc,char** argv){
         }
         report<<i+1<<",\""<<a->getProgramName(i).toStdString()<<"\","<<r.rms<<','<<r.peak<<','<<r.finite<<','<<maxError<<','<<restored<<','<<ok<<'\n';
         if(!ok){++failed;std::cerr<<"Preset "<<i+1<<" failed\n";}
+        // The historical checks above must remain byte-compatible. Now exercise
+        // the production recipe, including a real render and project recall.
+        cosmosSetLegacyPresetQA(*a,false);cosmosSetLegacyPresetQA(*b,false);
+        a->setCurrentProgram(i);const float designDb=ga->convertFrom0to1(ga->getValue());
+        auto designed=render(*a);float designChord=0;bool chordFinite=true;
+        if(i%10==0||i==269){auto chord=render(*a,4,.95f);designChord=chord.peak;chordFinite=chord.finite;}
+        ga->setValueNotifyingHost(ga->getDefaultValue());auto raw=render(*a);
+        ga->setValueNotifyingHost(ga->convertTo0to1(designDb));
+        juce::MemoryBlock designedState;a->getStateInformation(designedState);
+        b->setCurrentProgram((i+1)%370);b->setStateInformation(designedState.getData(),int(designedState.getSize()));auto recalled=render(*b);
+        double xx=0,yy=0,xy=0;float recallError=0;
+        for(size_t j=0;j<designed.data.size();++j){const double x=designed.data[j],y=r.data[j];xx+=x*x;yy+=y*y;xy+=x*y;recallError=std::max(recallError,std::abs(designed.data[j]-recalled.data[j]));}
+        const double difference=1.-std::abs(xy)/std::sqrt(std::max(xx*yy,1e-30));
+        const bool changed=i<200||i>=270||(i>=228&&i<260);
+        const bool wasQuiet=std::find(quiet.begin(),quiet.end(),i+1)!=quiet.end();
+        const bool designOk=designed.finite&&raw.finite&&recalled.finite&&chordFinite&&raw.rms>1e-8
+            &&designed.rms>1e-7&&designed.peak<.5f&&designChord<=1.f
+            &&recallError<1e-4f&&fxActive(*a)>=2&&fxActive(*a)==fxActive(*b)
+            &&std::abs(ga->getValue()-gb->getValue())<1e-6f
+            &&(!changed||difference>1e-4)
+            &&(!wasQuiet||(designed.rms>=.01&&designed.rms>r.rms));
+        designReport<<i+1<<','<<designDb<<','<<raw.rms<<','<<raw.peak<<','<<designed.rms<<','<<designed.peak<<','<<designChord<<','<<r.rms<<','<<difference<<','<<recallError<<','<<designOk<<'\n';
+        if(!designOk||!wav(std::filesystem::path("cosmos-preset-design-audio")/(name+".wav"),designed)){++failed;std::cerr<<"Factory sound design failed: "<<i+1<<" rms "<<designed.rms<<" peak "<<designed.peak<<" difference "<<difference<<" recall "<<recallError<<'\n';}
+        cosmosSetLegacyPresetQA(*a,true);cosmosSetLegacyPresetQA(*b,true);
+
     }
     // A nonempty rack is not enough: verify the actual processor output changes.
     for(int preset:{0,10,20,50,80}){
@@ -230,6 +261,15 @@ int main(int argc,char** argv){
       for(size_t j=0;j<wet.data.size();++j){double d=wet.data[j]-dry.data[j];residual+=d*d;energy+=double(dry.data[j])*dry.data[j];}
       if(!wet.finite||!dry.finite||energy<=1e-12||residual/energy<1e-5){++failed;std::cerr<<"Factory FX inaudible: "<<preset<<"\n";}
     }
+    cosmosSetLegacyPresetQA(*a,false);
+    for(int preset:{0,10,20,30,40,50,60,70,80,90,100,170,244,300}){
+      a->setCurrentProgram(preset);auto wet=render(*a);
+      resetRackParameters(*a);auto dry=render(*a);
+      double residual=0,energy=0;
+      for(size_t j=0;j<wet.data.size();++j){const double d=wet.data[j]-dry.data[j];residual+=d*d;energy+=double(dry.data[j])*dry.data[j];}
+      if(!wet.finite||!dry.finite||energy<=1e-12||residual/energy<1e-5){++failed;std::cerr<<"Redesigned factory FX inaudible: "<<preset<<"\n";}
+    }
+    cosmosSetLegacyPresetQA(*a,true);
     // Schema 36 projects must not inherit the currently selected factory trim.
     a->setCurrentProgram(0);juce::MemoryBlock legacy;a->getStateInformation(legacy);
     auto legacyXml=juce::AudioProcessor::getXmlFromBinary(legacy.getData(),int(legacy.getSize()));
@@ -261,5 +301,5 @@ int main(int argc,char** argv){
     auto guiDir=juce::File::getCurrentWorkingDirectory().getChildFile("cosmos-ui-qa");
     bool layout=guiDir.createDirectory().wasOk()&&cosmosTestLayout(*a,guiDir);
     std::cout<<"Editor geometry and fifty-four screenshots: "<<(layout?"passed":"FAILED")<<'\n';
-    return failed||!report||!gainReport||!qualified||!imported||!layout?1:0;
+    return failed||!report||!gainReport||!designReport||!qualified||!imported||!layout?1:0;
 }

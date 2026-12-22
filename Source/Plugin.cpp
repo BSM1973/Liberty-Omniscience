@@ -4,6 +4,7 @@
 #include <juce_audio_utils/juce_audio_utils.h>
 #include "CosmosEngine.h"
 #include "FactoryPresetGain.h"
+#include "FactoryPresetDesign.h"
 #include "OmnisourceImport.h"
 #include "MultiRenderExchange.h"
 #include "CosmosArp.h"
@@ -541,7 +542,7 @@ public:
   void restoreMultiFx(int part,const juce::ValueTree& tree){for(int j=0;j<tree.getNumChildren();++j){auto v=tree.getChild(j);if(!v.hasType("FX"))continue;cosmos::FxParams f;f.type=int(v.getProperty("type",0));f.enabled=bool(v.getProperty("enabled",false));f.mix=float(v.getProperty("mix",1));f.a=float(v.getProperty("a",.5f));f.b=float(v.getProperty("b",.5f));f.input=float(v.getProperty("input",1));f.output=float(v.getProperty("output",1));f.quality=int(v.getProperty("quality",0));f.fftQuality=int(v.getProperty("fft",0));writeMultiFx(part,int(v.getProperty("slot",-1)),f);}}
   bool loadMultiPreset(int part,int preset){
     if(factoryOnly||part<1||part>7||preset<0||preset>=370)return false;
-    auto source=std::make_unique<Processor>(true);source->setCurrentProgram(preset);auto q=source->patch();
+    auto source=std::make_unique<Processor>(true);source->loadFactoryProgram(preset,true);auto q=source->patch();
     // Secondary parts start with an independent, empty FX rack; saved user FX are restored separately.
     q.fx={};
     auto voice=std::make_shared<MultiVoice>(q);
@@ -576,13 +577,13 @@ public:
     // Construct all secondary voices before publishing. No allocation or file I/O in processBlock.
     std::array<std::shared_ptr<MultiVoice>,8> prepared;RetiredVoices retired;
     auto source=std::make_unique<Processor>(true);
-    for(int j=1;j<q.count;++j){source->setCurrentProgram(q.preset[j]);auto p=source->patch();p.fx={};prepared[j]=std::make_shared<MultiVoice>(p);}
+    for(int j=1;j<q.count;++j){source->loadFactoryProgram(q.preset[j],true);auto p=source->patch();p.fx={};prepared[j]=std::make_shared<MultiVoice>(p);}
     source.reset();
     for(;;){double rate;{std::lock_guard<std::mutex> lock(multiMutex);rate=multiRate;}
       for(int j=1;j<q.count;++j)prepared[j]->prepare(rate);
       std::unique_lock<std::mutex> lock(multiMutex);if(rate!=multiRate)continue;
       // Disable MULTI while the primary program changes; this is a preset load, not a seamless transition.
-      multiOn.store(false);lock.unlock();setCurrentProgram(q.preset[0]);lock.lock();
+      multiOn.store(false);lock.unlock();loadFactoryProgram(q.preset[0],true);lock.lock();
       if(rate!=multiRate){lock.unlock();continue;}
       for(int j=0;j<8;++j){auto& slot=multi[j];if(j){slot.voice=std::move(prepared[j]);clearMultiArpEdits(slot);}
         slot.preset.store(q.preset[j]);slot.loaded.store(j<q.count);slot.enabled.store(j<q.count);slot.channel.store(q.channel[j]);slot.output.store(q.output[j]);slot.gain.store(q.gain[j]);slot.pan.store(q.pan[j]);slot.mute.store(false);slot.solo.store(false);slot.peak.store(0);slot.arpPattern.store(-1);slot.arpSync.store(false);}
@@ -1083,7 +1084,9 @@ public:
   int getNumPrograms()override{return 370;} int getCurrentProgram()override{return juce::jmax(0,program.load());}
   const juce::String getProgramName(int i)override{return presetName(juce::jlimit(0,369,i));}
   void changeProgramName(int,const juce::String&)override{}
-  void setCurrentProgram(int i)override{
+  bool legacyPresetQA=false;
+  void setCurrentProgram(int i)override{loadFactoryProgram(i,legacyPresetQA||factoryOnly);}
+  void loadFactoryProgram(int i,bool legacy){
     if(i<0||i>=370)return;clearOmnisources();resetArpParameters();resetFX();int requested=i;if(i>=270)i-=270;mutationEpoch.fetch_add(1);for(auto key:mutationKeys)if(auto* par=state.getParameter(key))par->setValueNotifyingHost(par->getDefaultValue());
     for(auto key:qcKeys)if(auto* par=state.getParameter(key))par->setValueNotifyingHost(par->getDefaultValue());
     clearSnapshots();saveTrajectory(cosmos::factoryTrajectory(0));for(auto key:snapshotKeys)if(auto* par=state.getParameter(key))par->setValueNotifyingHost(par->getDefaultValue());
@@ -1139,6 +1142,60 @@ public:
     fx(0,colour[cat],.15f+.025f*var,.22f+.035f*var,.27f+.035f*(var%5));
     if(cat!=2&&cat!=9)fx(1,cat==1||cat==5||cat==7?52:50,.09f+.012f*var,.18f+.045f*var,.22f+.02f*var);
     fx(2,space[cat],wet[cat]+.006f*var,.22f+.04f*var,.38f+.03f*(var%5));
+    if(!legacy){
+      const auto& d=cosmos::factoryVoiceDesigns[size_t(cat)];
+      const auto& v=cosmos::factoryArticulations[size_t(var)];
+      const bool granular=i>=100&&i<200,mutation=requested>=270;
+      if(i<200){
+        // A core voice, a complementary pitched voice, and a quiet stereo layer
+        // for the broad families. Bass and pluck preserve focused transients.
+        const bool wide=cat==1||cat==5||cat==7;
+        for(int k=0;k<4;++k){
+          const bool active=k<2||(wide&&k==2);
+          set(id(k,"enabled"),active);set(id(k,"gain"),k==0?.62f:k==1?.24f:.12f);
+          set(id(k,"pan"),k==0?0.f:k==1?-v.spread:v.spread);
+          set(id(k,"tune"),k==0?0.f:k==1?float(cat==2?-12:d.companionTune):12.f);
+          set(id(k,"attack"),std::max(.001f,d.attack*v.attack*(1+.25f*k)));
+          set(id(k,"decay"),d.decay*v.decay);set(id(k,"sustain"),std::min(1.f,d.sustain*v.sustain));
+          set(id(k,"release"),d.release*v.release);set(id(k,"fModel"),float(d.filter));
+          set(id(k,"cutoff"),std::clamp(d.cutoff*v.brightness*(1+.15f*k),100.f,18000.f));
+          set(id(k,"fRes"),d.res);set(id(k,"fDrive"),cat==0||cat==6?.07f:0.f);
+          set(id(k,"fKey"),.22f);set(id(k,"fVel"),.10f);
+          set(id(k,"fDepth"),cat==2||cat==4?1.1f:.25f);
+          set(id(k,"fDecay"),d.decay*v.decay);set(id(k,"fSustain"),.25f);
+          set(id(k,"wave"),float(k==0?d.wave:d.companionWave));
+          if(!(granular&&k<2)){
+            set(oid(k,0,"mode"),float(k==0?d.mode:d.companionMode));
+            set(oid(k,0,"morph"),.10f+.085f*var);
+            set(oid(k,0,"ratio"),d.ratio);set(oid(k,0,"depth"),d.depth);
+            set(oid(k,0,"unison"),wide?2.f:1.f);set(oid(k,0,"detune"),wide?8.f+var:0.f);
+          }else{
+            set(oid(k,0,"gPosition"),.08f+.085f*var);set(oid(k,0,"gSize"),30.f+27.f*cat+17.f*var);
+            set(oid(k,0,"gDensity"),14.f+3.f*var);set(oid(k,0,"gSpread"),v.spread);
+          }
+          // Supplemental oscillator adds true timbral variation, not gain-only differences.
+          set(oid(k,1,"level"),k==0?d.companionLevel*v.companion:0.f);
+          set(oid(k,1,"mode"),float(d.companionMode));set(oid(k,1,"wave"),float(d.companionWave));
+          set(oid(k,1,"tune"),float(cat==2?-12:(var%3==1?d.companionTune:v.interval)));
+          set(oid(k,1,"ratio"),d.ratio);set(oid(k,1,"depth"),d.depth);set(oid(k,1,"morph"),.15f+.07f*var);
+        }
+        set(lid(0,"shape"),float(var%2));set(lid(0,"destination"),wide?4.f:1.f);
+        set(lid(0,"layer"),wide?0.f:1.f);set(lid(0,"rate"),v.modRate);set(lid(0,"depth"),v.modDepth);
+        if(mutation){set(oid(0,0,"morph"),.18f+.07f*((var+3)%10));set(oid(0,1,"mode"),var%2?2.f:3.f);set(oid(0,1,"ratio"),1.5f+.5f*var);set(oid(0,1,"depth"),.14f+.025f*var);}
+        resetFX();
+        fx(0,d.colour,.12f+.015f*var,.21f+.03f*var,.28f+.02f*var);
+        if(cat!=2)fx(1,d.delay,.06f+.009f*var,.15f+.03f*var,.22f+.025f*var);
+        fx(2,d.space,d.wet,.22f+.035f*var,.38f+.03f*(var%5));
+        // Initial gain for changed recipes is deliberately conservative until
+        // measured on both native runners. Frozen v1.2.3 trim is retained in legacy mode.
+        set("presetGain",std::min(cosmos::factoryPresetGainDb[size_t(requested)],wide||granular?14.f:10.f));
+      }else if(cosmos::isQuietFilter(i)){
+        set(id(0,"gain"),.62f);set(id(0,"fTrim"),1.5f);
+        set(id(0,"f2Model"),2);set(id(0,"f2Cutoff"),2600.f+180.f*var);
+        set(id(0,"fRoute"),1);set(id(0,"fMix"),.20f);
+        set("presetGain",std::min(cosmos::factoryPresetGainDb[size_t(requested)],16.f));
+      }
+    }
     program.store(requested);
   }
   void getStateInformation(juce::MemoryBlock& dest)override{
@@ -2112,6 +2169,7 @@ bool cosmosTestNativeOmnisource(juce::AudioProcessor& source,juce::AudioProcesso
   folder.deleteRecursively();return ok;
 }
 bool cosmosTestMidiLearn(juce::AudioProcessor& p){auto& x=static_cast<Processor&>(p);x.prepareToPlay(48000,128);x.learnRow.store(63);juce::AudioBuffer<float> b(2,128);juce::MidiBuffer midi;midi.addEvent(juce::MidiMessage::controllerEvent(1,74,100),17);x.processBlock(b,midi);bool matrix=x.consumeLearn()==63*128+74&&int(x.state.getRawParameterValue(mid(63,"source"))->load())==101;x.fxLearn.store(39);juce::MidiBuffer fxMidi;fxMidi.addEvent(juce::MidiMessage::controllerEvent(1,21,100),23);x.processBlock(b,fxMidi);x.timerCallback();bool fx=int(x.state.getRawParameterValue(fxid(4,7,"cc"))->load())==21;auto* type=x.state.getParameter(fxid(4,7,"type"));auto* enabled=x.state.getParameter(fxid(4,7,"enabled"));auto* quality=x.state.getParameter(fxid(4,7,"fftQuality"));type->setValueNotifyingHost(type->convertTo0to1(80.f));enabled->setValueNotifyingHost(1.f);quality->setValueNotifyingHost(quality->convertTo0to1(3.f));x.timerCallback();bool latency=x.getLatencySamples()==4096;x.resetFX();x.timerCallback();return matrix&&fx&&latency&&x.getLatencySamples()==0;}
+void cosmosSetLegacyPresetQA(juce::AudioProcessor& p,bool legacy){static_cast<Processor&>(p).legacyPresetQA=legacy;}
 void cosmosSetReferenceDSP(juce::AudioProcessor& p,bool ref){static_cast<Processor&>(p).referenceDSPForQA=ref;}
 bool cosmosTestMultiImports(juce::AudioProcessor& p,const juce::File& wav,const juce::File& aiff){
   auto& x=static_cast<Processor&>(p);bool ok=x.loadMultiPreset(1,0)&&x.loadMultiPreset(2,0);
