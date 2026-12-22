@@ -36,7 +36,19 @@ inline bool importSfz(const std::filesystem::path& source,std::ostream& out,
     total+=n;id=uint32_t(samples.size()+3);ids.emplace(path,id);samples.push_back({path,n,layout});
    }else id=it->second;
    const auto& layout=samples[id-3].layout;
-   if(r.offset>=layout.frames||(r.end!=unspecifiedFrame&&r.end>=layout.frames)||(r.loop!=LoopMode::noLoop&&(r.loopEnd>=layout.frames||r.crossfadeSeconds*layout.rate>double(r.loopEnd-r.loopStart+1)*.5))){error="Limites WAV invalides : "+r.sample;return false;}
+   // Some exporters use a sample count as the inclusive SFZ end. Accept
+   // exactly one-past-EOF at import, not arbitrary out-of-range values.
+   // Preserve strict bounds in sealed banks and all playback paths.
+   if(r.end==layout.frames&&layout.frames>0)r.end=layout.frames-1;
+   auto boundsError=[&](const std::string& field,uint64_t value){
+    error="Limites WAV invalides : "+r.sample+" ("+field+"="+std::to_string(value)+", trames="+std::to_string(layout.frames)+", frequence="+std::to_string(layout.rate)+" Hz)";return false;
+   };
+   if(r.offset>=layout.frames)return boundsError("offset",r.offset);
+   if(r.end!=unspecifiedFrame&&(r.end>=layout.frames||r.offset>r.end))return boundsError("end",r.end);
+   if(r.loop!=LoopMode::noLoop){
+    if(r.loopEnd>=layout.frames||(r.end!=unspecifiedFrame&&r.loopEnd>r.end))return boundsError("loop_end",r.loopEnd);
+    if(r.crossfadeSeconds*layout.rate>double(r.loopEnd-r.loopStart+1)*.5){error="Fondu de boucle trop long : "+r.sample;return false;}
+   }
    if(!r.globalLabel.empty())metadata.name=r.globalLabel;
    mapping<<"<region> sample="<<id<<".wav lokey="<<r.low<<" hikey="<<r.high<<" pitch_keycenter="<<r.root<<" lovel="<<r.lowVel<<" hivel="<<r.highVel<<" offset="<<r.offset;
    if(r.end!=unspecifiedFrame)mapping<<" end="<<r.end;

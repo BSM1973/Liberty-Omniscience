@@ -110,6 +110,16 @@ bool qualifyImports(){
     bool ok=wav(std::filesystem::path(file.getFullPathName().toStdString()),cycle);
     auto p=std::unique_ptr<juce::AudioProcessor>(createPluginFilter());cosmosSetLegacyPresetQA(*p,true);
     ok=ok&&cosmosTestImport(*p,file,false)&&cosmosTestImport(*p,file,true)&&cosmosTestAssets(*p,true);
+    {
+      auto contaminated=std::unique_ptr<juce::AudioProcessor>(createPluginFilter());
+      auto clean=std::unique_ptr<juce::AudioProcessor>(createPluginFilter());
+      bool resetOK=cosmosTestImport(*contaminated,file,false)&&cosmosTestImport(*contaminated,file,true)&&cosmosTestAssets(*contaminated,true);
+      contaminated->setCurrentProgram(365);clean->setCurrentProgram(365);
+      resetOK&=cosmosTestAssets(*contaminated,false);
+      auto x=render(*contaminated),y=render(*clean);
+      resetOK&=x.finite&&y.finite&&x.rms>=.031622&&std::abs(x.rms-y.rms)<1e-6&&std::abs(x.peak-y.peak)<1e-6;
+      std::cout<<"Factory preset after personal WAV/table reset: "<<(resetOK?"passed":"FAILED")<<'\n';ok&=resetOK;
+    }
     juce::MemoryBlock state;p->getStateInformation(state);
     auto restored=std::unique_ptr<juce::AudioProcessor>(createPluginFilter());
     for(int i=0;i<12;++i){restored->setStateInformation(state.getData(),int(state.getSize()));ok=ok&&cosmosTestAssets(*restored,true)&&cosmosTestCache(*restored);}
@@ -188,7 +198,13 @@ int main(int argc,char** argv){
         for(auto* x:p.getParameters())if(auto* q=dynamic_cast<juce::RangedAudioParameter*>(x))if(q->paramID=="presetGain")return q;
         return nullptr;
     };
-    auto* ga=gainParam(*a);auto* gb=gainParam(*b);if(!ga||!gb)return 1;
+    auto* ga=gainParam(*a);auto* gb=gainParam(*b);
+    auto outputParam=[](juce::AudioProcessor& p)->juce::RangedAudioParameter*{
+      for(auto* x:p.getParameters())if(auto* q=dynamic_cast<juce::RangedAudioParameter*>(x))if(q->paramID=="factoryOutputGain")return q;return nullptr;
+    };
+    auto* oa=outputParam(*a);auto* ob=outputParam(*b);if(!ga||!gb||!oa||!ob)return 1;
+    std::ofstream outputReport("cosmos-preset-output-recovery.csv");
+    outputReport<<"preset,baseline_rms,output_rms,output_peak,chord_peak,makeup_db,recall_error,passed\n";
     std::ofstream gainReport("cosmos-preset-gain-staging.csv");
     gainReport<<"preset,trim_db,old_rms,new_rms,new_peak,chord_peak,passed\n";
     std::ofstream designReport("cosmos-preset-sound-design.csv");
@@ -232,7 +248,16 @@ int main(int argc,char** argv){
         // the production recipe, including a real render and project recall.
         cosmosSetLegacyPresetQA(*a,false);cosmosSetLegacyPresetQA(*b,false);
         a->setCurrentProgram(i);const float designDb=ga->convertFrom0to1(ga->getValue());
-        auto designed=render(*a);float designChord=0;bool chordFinite=true;
+        const float outputDb=oa->convertFrom0to1(oa->getValue());
+        auto amplified=render(*a);auto amplifiedChord=render(*a,4,.95f);
+        juce::MemoryBlock outputState;a->getStateInformation(outputState);b->setStateInformation(outputState.getData(),int(outputState.getSize()));auto amplifiedRecall=render(*b);
+        float outputRecallError=0;for(size_t j=0;j<amplified.data.size();++j)outputRecallError=std::max(outputRecallError,std::abs(amplified.data[j]-amplifiedRecall.data[j]));
+        // Retest the unchanged v1.2.4 calibration independently of the new output gain.
+        oa->setValueNotifyingHost(oa->getDefaultValue());
+        auto designed=render(*a);
+        const bool outputOK=std::abs(outputDb-10.f)<.051f&&amplified.finite&&amplifiedChord.finite&&amplifiedRecall.finite&&amplified.rms>=.031622f&&amplified.rms>=designed.rms*3.1&&amplified.peak<.51f&&amplifiedChord.peak<=1.f&&outputRecallError<1e-4f&&std::abs(ob->getValue()-1.f*oa->convertTo0to1(outputDb))<1e-6f;
+        outputReport<<i+1<<','<<designed.rms<<','<<amplified.rms<<','<<amplified.peak<<','<<amplifiedChord.peak<<','<<outputDb<<','<<outputRecallError<<','<<outputOK<<'\n';
+        if(!outputOK){++failed;std::cerr<<"Factory output recovery failed: "<<i+1<<" RMS "<<amplified.rms<<" peak "<<amplified.peak<<" chord "<<amplifiedChord.peak<<" recall "<<outputRecallError<<'\n';}float designChord=0;bool chordFinite=true;
         if(i%10==0||i==269){auto chord=render(*a,4,.95f);designChord=chord.peak;chordFinite=chord.finite;}
         ga->setValueNotifyingHost(ga->getDefaultValue());auto raw=render(*a);
         ga->setValueNotifyingHost(ga->convertTo0to1(designDb));
@@ -280,7 +305,7 @@ int main(int argc,char** argv){
     else {
         auto tree=juce::ValueTree::fromXml(*legacyXml);tree.setProperty("schema",36,nullptr);
         for(int j=tree.getNumChildren()-1;j>=0;--j)if(tree.getChild(j).getProperty("id").toString()=="presetGain")tree.removeChild(j,nullptr);
-        if(auto xml=tree.createXml()){juce::AudioProcessor::copyXmlToBinary(*xml,legacy);b->setCurrentProgram(141);b->setStateInformation(legacy.getData(),int(legacy.getSize()));if(gb->getValue()!=gb->getDefaultValue())++failed;}else ++failed;
+        if(auto xml=tree.createXml()){juce::AudioProcessor::copyXmlToBinary(*xml,legacy);cosmosSetLegacyPresetQA(*b,false);b->setCurrentProgram(141);b->setStateInformation(legacy.getData(),int(legacy.getSize()));if(gb->getValue()!=gb->getDefaultValue()||ob->getValue()!=ob->getDefaultValue())++failed;cosmosSetLegacyPresetQA(*b,true);}else ++failed;
     }
     std::cout<<370-failed<<"/370 presets passed automated DSP/state and FX checks\n";
     auto findParameter=[](juce::AudioProcessor& p,const juce::String& key)->juce::AudioProcessorParameter*{for(auto* x:p.getParameters())if(auto* id=dynamic_cast<juce::AudioProcessorParameterWithID*>(x))if(id->paramID==key)return x;return nullptr;};

@@ -276,6 +276,14 @@ int main(){
   std::stringstream converted(std::ios::in|std::ios::out|std::ios::binary);
   Metadata m{"Piano","Acoustic","","",0,0};LoadedInstrument imported;
   if(!importSfz(dir/"Piano.sfz",converted,m,png,error)||!loadInstrument(converted,imported)||imported.regions.size()!=3||imported.samples.size()!=2||imported.regionSamples[0]!=imported.regionSamples[2]||imported.artwork.size()!=png.size())return 131;
+  // The actual Cello exporter uses an exclusive sample count as end.
+  // Four mono 16-bit frames: normalize end=4 to the final inclusive index 3.
+  write("Piano.sfz",std::string("<control> default_path=Samples/ <region> sample=Grand Piano.wav key=60 end=4 <region> sample=Grand Piano.wav key=60 trigger=release offset=2 end=4"));
+  std::stringstream eof(std::ios::in|std::ios::out|std::ios::binary);
+  if(!importSfz(dir/"Piano.sfz",eof,m,{},error)||!loadInstrument(eof,imported)||imported.regions.size()!=2||imported.regions[0].end!=3||imported.regions[1].end!=3)return 133;
+  write("Piano.sfz",std::string("<control> default_path=Samples/ <region> sample=Grand Piano.wav key=60 end=5"));
+  std::stringstream tooFar(std::ios::in|std::ios::out|std::ios::binary);
+  if(importSfz(dir/"Piano.sfz",tooFar,m,{},error)||error.find("end=5")==std::string::npos||error.find("trames=4")==std::string::npos)return 134;
   write("Piano.sfz",std::string("<region> sample=Missing.wav key=60"));
   std::stringstream bad(std::ios::in|std::ios::out|std::ios::binary);
   if(importSfz(dir/"Piano.sfz",bad,m,{},error)||error.empty())return 132;
