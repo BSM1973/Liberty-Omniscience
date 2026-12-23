@@ -60,7 +60,19 @@ inline size_t streamedMemory(const LoadedInstrument& bank){
  size_t n=DiskStreamer::cacheBytes()+bank.streamService->indexBytes();
  for(auto& w:bank.samples)if(w.streamed)n+=w.streamed->residentBytes();return n;
 }
-inline bool loadStreamedInstrument(std::ifstream&& file,const std::vector<Entry>& entries,uint32_t verified,LoadedInstrument& out,size_t maxBytes){
+// Account for immutable mapping, lookup and PCM descriptors before optional
+// read-ahead. The same accounting is used by the processor-wide bank cache.
+inline size_t instrumentMetadataMemory(const LoadedInstrument& bank){
+ size_t n=bank.artwork.capacity()+(bank.midiLookup.capacity()+bank.releaseLookup.capacity())*sizeof(int)+bank.regions.capacity()*sizeof(SfzRegion)+bank.candidates.capacity()*sizeof(uint16_t)+sizeof(bank.candidateOffsets)+bank.regionSamples.capacity()*sizeof(size_t)+bank.samples.capacity()*sizeof(DecodedWave);
+ for(const auto& r:bank.regions)n+=r.sample.capacity()+r.globalLabel.capacity()+r.groupLabel.capacity()+3;
+ return n;
+}
+inline size_t instrumentMemory(const LoadedInstrument& bank){
+ size_t n=instrumentMetadataMemory(bank)+streamedMemory(bank);
+ for(auto& w:bank.samples)n+=w.pcm.capacity()*sizeof(float);return n;
+}
+inline bool loadStreamedInstrument(std::ifstream&& file,const std::vector<Entry>& entries,uint32_t verified,LoadedInstrument& out,size_t maxBytes,std::string* diagnostic=nullptr){
+ if(diagnostic)*diagnostic="Structure, index ou limites OMNISOURCE invalides.";
  out={};if(maxBytes<DiskStreamer::cacheBytes()||entries.empty()||entries.back().offset>streamContainerLimit||entries.back().size>streamContainerLimit-entries.back().offset)return false;
  LoadedInstrument bank;bank.streamService=std::make_shared<DiskStreamer>(std::move(file));auto& service=*bank.streamService;auto& in=service.file();
  auto find=[&](Kind kind)->const Entry*{for(auto& e:entries)if(e.kind==kind)return &e;return nullptr;};
@@ -93,13 +105,16 @@ inline bool loadStreamedInstrument(std::ifstream&& file,const std::vector<Entry>
    if(region.crossfadeSeconds>0)pin(uint64_t(double(region.loopEnd+1)-region.crossfadeSeconds*w.rate));
   }
  }
+ if(!prepareMidiLookup(bank)){if(diagnostic)*diagnostic="Mapping OMNISOURCE incompatible (zones MIDI, articulations ou plus de 24 couches simultanées).";return false;}
  // Mandatory attack and loop pages are pinned; add one lookahead page when
  // the global decoded-memory budget permits. All other pages are evictable.
- size_t budget=maxBytes-DiskStreamer::cacheBytes();
+ size_t budget=maxBytes;
+ if(diagnostic)*diagnostic="Mémoire OMNISOURCE insuffisante pour les pages obligatoires (attaque, relâchement, boucle).";
  auto reserve=[&](size_t n){if(n>budget)return false;budget-=n;return true;};
+ if(!reserve(DiskStreamer::cacheBytes())||!reserve(service.indexBytes(true))||!reserve(instrumentMetadataMemory(bank)))return false;
  for(size_t i=0;i<samples.size();++i){
   auto& p=preload[i];const auto& w=samples[i]->wave;std::sort(p.begin(),p.end());p.erase(std::unique(p.begin(),p.end()),p.end());
-  if(!reserve(size_t(w.pages())*(sizeof(uint32_t)+sizeof(std::atomic<uint16_t>))+sizeof(StreamedSample)))return false;
+  if(!reserve(sizeof(StreamedSample)))return false;
   for(auto page:p)if(!reserve(w.pageSamples(page)*sizeof(float)+sizeof(std::pair<uint64_t,std::vector<float>>)))return false;
  }
  for(size_t i=0;i<samples.size();++i){
@@ -108,9 +123,10 @@ inline bool loadStreamedInstrument(std::ifstream&& file,const std::vector<Entry>
   std::sort(p.begin(),p.end());p.erase(std::unique(p.begin(),p.end()),p.end());
  }
  std::vector<DiskStreamer::ResidentPages*> resident;for(auto& sample:samples)resident.push_back(&sample->resident);
+ if(diagnostic)*diagnostic="Vérification du contenu OMNISOURCE échouée (lecture, intégrité ou PCM).";
  if(!service.scanVerified(entries,verified,manifest,bytes,preload,resident))return false;
- if(!prepareMidiLookup(bank)||streamedMemory(bank)>maxBytes)return false;
- service.start();out=std::move(bank);return true;
+ if(instrumentMemory(bank)>maxBytes){if(diagnostic)*diagnostic="Mémoire OMNISOURCE insuffisante après vérification.";return false;}
+ service.start();out=std::move(bank);if(diagnostic)diagnostic->clear();return true;
 }
 inline bool loadStreamedInstrument(const std::filesystem::path& path,LoadedInstrument& out,size_t maxBytes,uint32_t* checksum=nullptr){
  out={};std::error_code ec;const auto size=std::filesystem::file_size(path,ec);if(ec||size>streamContainerLimit||maxBytes<DiskStreamer::cacheBytes())return false;

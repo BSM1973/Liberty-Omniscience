@@ -74,8 +74,8 @@ jobs:
             docs/OMNISOURCE-v1.2.2-RC.md
             docs/OMNISOURCE-v1.2.3-lock.json
             docs/OMNISOURCE-v1.2.3-RC.md
-            docs/OMNISOURCE-v1.2.5-lock.json
-            docs/OMNISOURCE-v1.2.5-RC.md
+            docs/OMNISOURCE-v1.2.6-lock.json
+            docs/OMNISOURCE-v1.2.6-RC.md
             docs/OMNISOURCE-v1.2.4-lock.json
             docs/OMNISOURCE-v1.2.4-RC.md
             docs/OMNISOURCE-v1.2.4-design-gain-calibration.csv
@@ -305,7 +305,7 @@ jobs:
           ditto AU/Omniscience.component "$RUNNER_TEMP/omniscience/Omniscience.component"
           ditto VST3/Omniscience.vst3 "$RUNNER_TEMP/omniscience/Omniscience.vst3"
           ditto Standalone/Omniscience.app "$RUNNER_TEMP/omniscience/Omniscience.app"
-          ditto -c -k --keepParent "$RUNNER_TEMP/omniscience" "$GITHUB_WORKSPACE/Omniscience-v1.2.5-RC1-macOS-ARM64.zip"
+          ditto -c -k --keepParent "$RUNNER_TEMP/omniscience" "$GITHUB_WORKSPACE/Omniscience-v1.2.6-RC1-macOS-ARM64.zip"
       - name: Package Windows development binaries
         if: runner.os == 'Windows'
         shell: pwsh
@@ -314,31 +314,31 @@ jobs:
           $vst = "$root/VST3/Omniscience.vst3"
           $exe = "$root/Standalone/Omniscience.exe"
           if (!(Test-Path $vst) -or !(Test-Path $exe)) { throw "Missing plugin binaries" }
-          Compress-Archive -Path $vst,$exe -DestinationPath Omniscience-v1.2.5-RC1-Windows-x64.zip
+          Compress-Archive -Path $vst,$exe -DestinationPath Omniscience-v1.2.6-RC1-Windows-x64.zip
       - name: Validate Gold Master archive and write provenance
         shell: bash
         run: |
           set -euo pipefail
           if [[ "$RUNNER_OS" == "Windows" ]]; then
-            python3 tests/check_omnisource_lock.py --archive Omniscience-v1.2.5-RC1-Windows-x64.zip --platform "Windows x64" --output Omniscience-v1.2.5-RC1-Windows-x64.json
+            python3 tests/check_omnisource_lock.py --archive Omniscience-v1.2.6-RC1-Windows-x64.zip --platform "Windows x64" --output Omniscience-v1.2.6-RC1-Windows-x64.json
           else
-            python3 tests/check_omnisource_lock.py --archive Omniscience-v1.2.5-RC1-macOS-ARM64.zip --platform "macOS ARM64" --output Omniscience-v1.2.5-RC1-macOS-ARM64.json
+            python3 tests/check_omnisource_lock.py --archive Omniscience-v1.2.6-RC1-macOS-ARM64.zip --platform "macOS ARM64" --output Omniscience-v1.2.6-RC1-macOS-ARM64.json
           fi
       - uses: actions/upload-artifact@v4
         if: runner.os == 'macOS'
         with:
-          name: Omniscience-v1.2.5-RC1-macOS-ARM64
+          name: Omniscience-v1.2.6-RC1-macOS-ARM64
           path: |
-            Omniscience-v1.2.5-RC1-macOS-ARM64.zip
-            Omniscience-v1.2.5-RC1-macOS-ARM64.json
+            Omniscience-v1.2.6-RC1-macOS-ARM64.zip
+            Omniscience-v1.2.6-RC1-macOS-ARM64.json
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Windows'
         with:
-          name: Omniscience-v1.2.5-RC1-Windows-x64
+          name: Omniscience-v1.2.6-RC1-Windows-x64
           path: |
-            Omniscience-v1.2.5-RC1-Windows-x64.zip
-            Omniscience-v1.2.5-RC1-Windows-x64.json
+            Omniscience-v1.2.6-RC1-Windows-x64.zip
+            Omniscience-v1.2.6-RC1-Windows-x64.json
           if-no-files-found: error
   gold-master-approval:
     name: Development candidate final CI approval
@@ -348,12 +348,12 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          pattern: Omniscience-v1.2.5-RC1-*
+          pattern: Omniscience-v1.2.6-RC1-*
           path: gm-packages
       - name: Independently revalidate both platform packages
-        run: python3 tests/check_omnisource_lock.py --approve-dir gm-packages --output Omniscience-v1.2.5-RC1-approval.json
+        run: python3 tests/check_omnisource_lock.py --approve-dir gm-packages --output Omniscience-v1.2.6-RC1-approval.json
       - uses: actions/upload-artifact@v4
         with:
-          name: Omniscience-v1.2.5-RC1-final-approval
-          path: Omniscience-v1.2.5-RC1-approval.json
+          name: Omniscience-v1.2.6-RC1-final-approval
+          path: Omniscience-v1.2.6-RC1-approval.json
           if-no-files-found: error

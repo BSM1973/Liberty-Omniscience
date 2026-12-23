@@ -130,7 +130,7 @@ public:
  ~DiskStreamer(){stopping.store(true,std::memory_order_release);if(worker.joinable())worker.join();}
  DiskStreamer(const DiskStreamer&)=delete;DiskStreamer& operator=(const DiskStreamer&)=delete;
  static constexpr size_t cacheBytes(){return slotCount*sizeof(Slot)+sizeof(DiskStreamer);}
- size_t indexBytes()const{size_t n=resources.capacity()*sizeof(Resource);for(auto& r:resources)n+=r.crc.capacity()*sizeof(uint32_t)+size_t(r.wave.pages())*sizeof(std::atomic<uint16_t>);return n;}
+ size_t indexBytes(bool planned=false)const{size_t n=resources.capacity()*sizeof(Resource);for(auto& r:resources)n+=(planned?std::max(r.crc.capacity(),size_t(r.wave.pages())):r.crc.capacity())*sizeof(uint32_t)+size_t(r.wave.pages())*sizeof(std::atomic<uint16_t>);return n;}
  std::istream& file(){return input;} // loader only, before start
  size_t addResource(WaveLayout wave){resources.push_back({wave,{},{}});return resources.size()-1;}
  using ResidentPages=std::vector<std::pair<uint64_t,std::vector<float>>>;

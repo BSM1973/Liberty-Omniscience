@@ -332,7 +332,7 @@ class StudioShell final : public juce::Component, private juce::ListBoxModel {
  juce::Label patchName;juce::TextEditor query;juce::ComboBox library,category;juce::ListBox list;
  juce::TextButton previous{"<"},next{">"},expert{juce::String::fromUTF8("ÉDITION AVANCÉE")},favorite{"FAVORI"},previewButton{juce::String::fromUTF8("PRÉÉCOUTE")};juce::ToggleButton onlyFavorites{"Favoris"};juce::ComboBox sort;juce::Label metadata;CosmosSourceArt presetArt,sourceArt;juce::String displayedBankArt;bool audition=false;
  std::array<juce::TextButton,9> nav;
- juce::Slider master;
+ juce::Slider master;juce::TextButton outputControl{"SORTIE / 0 dB"};
  std::unique_ptr<SA> masterAtt;std::array<juce::Slider,4> footerGain;std::array<std::unique_ptr<SA>,4> footerAtt;std::array<juce::TextButton,4> footerLayer;
  std::vector<int> visible;bool selecting=false;int shownProgram=-1,page=0,layer=0,osc=0,lfo=0,rack=4,bank=0;
  struct Strip {
@@ -554,6 +554,18 @@ public:
   button(*this,previous,"<",[this]{step(-1);});button(*this,next,">",[this]{step(1);});
   button(*this,expert,juce::String::fromUTF8("AVANCÉ"),[this]{if(openAdvanced)openAdvanced(page==2?6:page==1?0:7,page==2?rack:layer,page==2?bank*4:osc);});
   knob(*this,master);masterAtt=std::make_unique<SA>(p.state,"master",master);format(master);
+  button(*this,outputControl,"SORTIE / 0 dB",[this]{
+   juce::PopupMenu menu;const auto level=juce::Decibels::gainToDecibels(p.finalOutputPeak.load(),-100.f);
+   menu.addSectionHeader("Sortie moteur : "+juce::String(level,1)+" dBFS");
+   menu.addSectionHeader("Gain usine actif : "+juce::String(p.appliedFactoryGainDb.load(),1)+" dB");
+   juce::PopupMenu general,acoustic;
+   for(int i=0;i<7;++i){int db=i*6;general.addItem(i+1,juce::String("+")+juce::String(db)+" dB",true,std::abs(p.userOutputGain->load()-db)<.01f);acoustic.addItem(i+11,juce::String("+")+juce::String(db)+" dB",true,std::abs(p.acousticOutputGain->load()-db)<.01f);}
+   menu.addSubMenu("Compensation générale",general,!p.multiOn.load());
+   menu.addSubMenu("Compensation SFZ / OMNISOURCE",acoustic,!p.multiOn.load());
+   auto safe=juce::Component::SafePointer<StudioShell>(this);
+   menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&outputControl),[safe](int result){if(safe&&result>0)if(auto* par=safe->p.state.getParameter(result>=11?"acousticOutputGain":"userOutputGain"))par->setValueNotifyingHost(par->convertTo0to1(float((result-(result>=11?11:1))*6)));});
+  });
+  outputControl.setTooltip(juce::String::fromUTF8("Niveau mesuré avant le périphérique audio. Cliquer pour régler la compensation supplémentaire."));
   const char* titles[]={"NEXUS","MAIN","A","B","C","D","FX","ARP","MULTI"};
   for(int j=0;j<9;++j)button(*this,nav[j],titles[j],[this,j]{if(j==0){if(openAdvanced)openAdvanced(7,layer,0);}else if(j==1)showPage(0);else if(j==6)showPage(2);else if(j==7)showPage(3);else if(j==8)showPage(4);else{layer=j-2;osc=0;bindLayer();showPage(1);}});
   for(int k=0;k<4;++k){footerGain[k].setSliderStyle(juce::Slider::LinearHorizontal);footerGain[k].setTextBoxStyle(juce::Slider::NoTextBox,false,0,0);footerGain[k].setTooltip("Niveau de la couche "+letter(k));addAndMakeVisible(footerGain[k]);footerAtt[k]=std::make_unique<SA>(p.state,id(k,"gain"),footerGain[k]);button(*this,footerLayer[k],letter(k),[this,k]{layer=k;osc=0;bindLayer();showPage(1);});}
@@ -593,6 +605,7 @@ public:
  void stopAudition(){arpPage.stopPreview();p.studioSpectrumBank.store(-1);audition=false;previewButton.setToggleState(false,juce::dontSendNotification);p.requestBrowserPreview(-1);}
  void showPage(int which){if(which!=3)arpPage.stopPreview();if(which!=2)p.studioSpectrumBank.store(-1);page=which;mainPage.setVisible(which==0);layerPage.setVisible(which==1);rackPage.setVisible(which==2);arpPage.setVisible(which==3);multiPage.setVisible(which==4);for(int j=0;j<9;++j)nav[j].setToggleState(j==(which==0?1:which==1?layer+2:which==2?6:which==3?7:8),juce::dontSendNotification);repaint();}
  void update(const cosmos::Patch& patch){
+  const auto peak=juce::Decibels::gainToDecibels(p.finalOutputPeak.load(),-100.f);outputControl.setButtonText("SORTIE "+(peak<=-99.f?juce::String("--"):juce::String(peak,1))+" dBFS / +"+juce::String(p.appliedUserGainDb.load(),0)+" dB");
   if(page==3)arpPage.update();if(page==4)multiPage.update();syncPreset();favorite.setToggleState(p.browserFavorites[p.getCurrentProgram()].load(),juce::dontSendNotification);
   if(page==1){const auto& l=patch.layer[layer];lfoGraph.update(patch.lfo[lfo],p.lfoPhaseView[lfo].load());miniFilter.update(l.filter1,l.filter2,p.getSampleRate()>0?p.getSampleRate():48000.);std::array<float,4> values{};for(int j=0;j<4;++j)if(auto* par=p.state.getParameter(id(layer,keys[j+4])))values[j]=par->getValue();adsrGraph.update(values);auto o=l.osc[osc];Processor::SamplePreviewSnapshot waveform;if(o.mode==cosmos::OscMode::sample||o.mode==cosmos::OscMode::granular)waveform=p.samplePreviewSnapshot(layer,o.mode==cosmos::OscMode::granular?o.grain.source:0);
    std::array<float,16> positions{};for(int i=0;i<16;++i)positions[i]=p.grainView[layer][osc][i].load(std::memory_order_relaxed);
@@ -612,7 +625,7 @@ public:
   g.setGradientFill(juce::ColourGradient(juce::Colour(0xff333d6b),272,4,juce::Colour(0xff242a4a),1196,155,false));g.fillRoundedRectangle(272,4,924,151,5);
   textAt(g,"LIBERTY MUSIC SOFTWARE",288,12,276,22,12.f,accent());
   textAt(g,"O M N I S C I E N C E",377,36,715,48,32.f);
-  textAt(g,"HYBRID POWER SYNTHESIZER",285,87,220,18,11.f);
+
   textAt(g,"MASTER",1096,11,88,17,11.f);
   if(page==0)paintMain(g);else if(page==1){textAt(g,"COUCHE "+letter(layer)+juce::String::fromUTF8("   /   SYNTHÈSE HYBRIDE"),280,164,896,28,18.f,accent());paintLayer(g);}else if(page==2)paintRack(g);
   g.setColour(juce::Colour(0xff282e45));g.fillRoundedRectangle(272,695,924,57,4);
@@ -620,7 +633,7 @@ public:
  }
  void resized()override{
   library.setBounds(14,67,240,30);category.setBounds(14,119,240,30);query.setBounds(14,157,240,30);presetArt.setBounds(14,198,240,108);metadata.setBounds(14,309,240,19);sort.setBounds(14,333,130,26);onlyFavorites.setBounds(149,333,105,26);list.setBounds(14,365,240,304);favorite.setBounds(14,674,116,29);previewButton.setBounds(138,674,116,29);previous.setBounds(14,709,116,32);next.setBounds(138,709,116,32);
-  patchName.setBounds(510,87,531,29);master.setBounds(1106,28,76,77);expert.setBounds(1060,118,124,29);
+  outputControl.setBounds(285,87,220,25);patchName.setBounds(510,87,531,29);master.setBounds(1106,28,76,77);expert.setBounds(1060,118,124,29);
   for(int j=0;j<9;++j)nav[j].setBounds(280+j*85,118,80,29);arpPage.setBounds(280,168,908,520);multiPage.setBounds(280,168,908,520);
   for(int j=0;j<4;++j){footerLayer[j].setBounds(287+224*j,719,38,25);footerGain[j].setBounds(331+224*j,719,169,25);}
   for(auto* c:{&mainPage,&layerPage,&rackPage})c->setBounds(0,0,1200,760);
