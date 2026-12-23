@@ -103,7 +103,7 @@
   },
   "qualification_git_blobs": {
     "CMakeLists.txt": "2b36ee22a48c0a89ddb69dba3a31efcdbcbadc29",
-    "tests/OmnisourceLosslessQA.cpp": "efb9574632f1147e937973cfacf0a860987027ac",
+    "tests/OmnisourceLosslessQA.cpp": "ac60382e7e05897c585c885e2fc9bdcfe55fe3cb",
     "tests/OmnisourceProtectedQA.cpp": "e9b406f131b1b2bf74ec3db9502f0ede8e8072d0",
     "tests/verify_omnisource_lossless.py": "ca26c06211d176865067cdc3e103f960e0f8940e",
     "tests/check_omnisource_lock.py": "a4432aedec017e03c07a660b871e59382cbc2288",

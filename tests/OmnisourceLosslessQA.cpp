@@ -115,7 +115,7 @@ int main(int argc,char** argv){
  {
   pb::Header h{};std::copy_n(packed.data(),h.size(),h.data());pb::Key derived;if(!pb::derive(key,h,derived))return fail("derive");
   pb::PageIndex entry{};std::copy_n(packed.data()+pb::headerBytes,entry.size(),entry.data());
-  const auto off=pb::get64(entry.data()),n=size_t(pb::get64(entry.data()+8));
+  const uint64_t off=pb::get64(entry.data());const size_t n=size_t(pb::get64(entry.data()+8));
   if(pb::get64(entry.data()+24)!=1)return fail("fixture compressed");
   std::vector<uint8_t> invalid(n,0xff),cipher(n);std::array<uint8_t,pb::tagBytes> tag{};
   if(!pb::crypt(true,derived,h,0,invalid,cipher,tag,entry))return fail("fixture tag");
