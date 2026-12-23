@@ -44,15 +44,15 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
-      - name: Configure macOS (static OpenSSL)
+      - name: Configure macOS (static OpenSSL; zlib)
         if: runner.os == 'macOS'
         shell: bash
         run: cmake -S . -B build -DOMNI_PLUGIN=OFF ${{ matrix.args }} -DOPENSSL_ROOT_DIR="$(brew --prefix openssl@3)"
-      - name: Configure Windows (static OpenSSL)
+      - name: Configure Windows (static OpenSSL; zlib)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          vcpkg install openssl:x64-windows-static-md
+          vcpkg install openssl:x64-windows-static-md zlib:x64-windows-static-md
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake -S . -B build -DOMNI_PLUGIN=OFF ${{ matrix.args }} "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake" -DVCPKG_TARGET_TRIPLET=x64-windows-static-md
       - name: Build qualification tool

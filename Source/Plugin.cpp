@@ -214,7 +214,7 @@ public:
     const auto path=file.getFullPathName();const auto size=file.getSize();const auto stamp=file.getLastModificationTime();
     if(!file.existsAsFile()||!path.endsWithIgnoreCase(".omnisource")||path.length()>4096||size<=0||size>juce::int64(cosmos::omnisource::protected_bank::maxFile))return juce::String::fromUTF8("Banque absente ou supérieure à 64 Gio.");
     try{
-      bool encrypted=false;auto opened=cosmos::omnisource::protected_bank::open(std::filesystem::u8path(path.toStdString()),encrypted);
+      bool encrypted=false;size_t protectedBytes=0;auto opened=cosmos::omnisource::protected_bank::open(std::filesystem::u8path(path.toStdString()),encrypted,&protectedBytes);
       if(!opened)return juce::String::fromUTF8(encrypted?"Banque protégée : clé absente, incorrecte ou contenu altéré.":"Banque inaccessible.");
       auto& input=*opened;
       if(!encrypted&&uint64_t(size)>cosmos::omnisource::streamContainerLimit)return juce::String::fromUTF8("Banque supérieure à 64 Gio.");
@@ -244,7 +244,7 @@ public:
       if(!encrypted&&uint64_t(size)<=cosmos::omnisource::streamThreshold)
         loaded=cosmos::omnisource::loadInstrument(input,*bank,std::min<size_t>(budget,16777216),&decodedIdentity)&&decodedIdentity==identity;
       if(!loaded){
-        input.clear();loaded=cosmos::omnisource::loadStreamedInstrument(std::move(opened),index,identity,*bank,available,&diagnostic,encrypted?cosmos::omnisource::protected_bank::readerBudget:0);
+        input.clear();loaded=cosmos::omnisource::loadStreamedInstrument(std::move(opened),index,identity,*bank,available,&diagnostic,protectedBytes);
       }
       if(!loaded)return juce::String::fromUTF8(diagnostic.c_str())+"\nMémoire disponible : "+juce::String(double(available)/1048576.,1)+" Mio sur 128 Mio.";
       // PCM entering the synth/filter chain is bounded at nominal full scale.

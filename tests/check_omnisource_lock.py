@@ -15,7 +15,7 @@ import zipfile
 from calibrate_factory_design import verify_frozen
 
 ROOT = Path(__file__).resolve().parents[1]
-LOCK = ROOT / "docs" / "OMNISOURCE-v1.3.1-lock.json"
+LOCK = ROOT / "docs" / "OMNISOURCE-v1.3.2-lock.json"
 
 def git(*args):
     return subprocess.check_output(["git", "-C", str(ROOT), *args], text=True).strip()
@@ -29,10 +29,10 @@ def load_lock():
     for identity in ("BUNDLE_ID com.libertymusicsoftware.omniscience", "PLUGIN_MANUFACTURER_CODE Lbty", "PLUGIN_CODE Omns"):
         if identity not in cmake:
             raise ValueError("Plugin identity changed: " + identity)
-    previous = json.loads((ROOT / "docs" / "OMNISOURCE-v1.3.0-lock.json").read_text(encoding="utf-8"))
+    previous = json.loads((ROOT / "docs" / "OMNISOURCE-v1.3.1-lock.json").read_text(encoding="utf-8"))
     prev, now = previous["source_git_blobs"], manifest["source_git_blobs"]
     changed = sorted(k for k in prev.keys() | now.keys() if prev.get(k) != now.get(k))
-    if changed != manifest["reviewed_changes"] or changed != ["Source/OmnisourceLibrary.h","Source/OmnisourceLoader.h","Source/OmnisourceProtected.h","Source/OmnisourceStream.h","Source/Plugin.cpp"]:
+    if changed != manifest["reviewed_changes"] or changed != ["Source/OmnisourceProtected.h","Source/Plugin.cpp"]:
         raise ValueError("Unexpected change outside reviewed correction scope")
     evidence = manifest["previous_candidate"]
     if (evidence["release"], evidence["candidate"]) != (previous["release"], previous["candidate"]):
@@ -91,6 +91,14 @@ def check_source(manifest):
     if actual != expected:
         differing = sorted(k for k in actual.keys() | expected.keys() if actual.get(k) != expected.get(k))
         raise ValueError("Frozen sources changed: " + ", ".join(differing))
+    for path, digest in manifest["qualification_git_blobs"].items():
+        if (ROOT / ".git").exists():
+            if git("rev-parse", "HEAD:" + path) != digest or git("diff", "HEAD", "--name-only", "--", path):
+                raise ValueError("Frozen qualification changed: " + path)
+        else:
+            data = (ROOT / path).read_bytes()
+            if hashlib.sha1(b"blob " + str(len(data)).encode() + b"\0" + data).hexdigest() != digest:
+                raise ValueError("Frozen qualification changed: " + path)
     print("OMNISOURCE source lock PASS:", len(expected), "files")
 
 def package_manifest(manifest, archive, platform, output):
@@ -138,7 +146,7 @@ def package_manifest(manifest, archive, platform, output):
         "previous_gm_run": manifest["baseline_ci"],
         "distribution": "development archive; not a signed/notarized installer",
         "design_calibration_stage": manifest["design_calibration"]["stage"],
-        "physical_evidence": "v1.3.1 requires physical musical and audio-device validation; protected format tested locally; no private bank or production keys bundled",
+        "physical_evidence": "v1.3.2 requires physical musical and audio-device validation; lossless format and private reference tested locally; no private bank or production keys bundled",
     }
     output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     print("Release candidate package manifest written:", output)
