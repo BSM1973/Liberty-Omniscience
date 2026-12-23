@@ -7,6 +7,7 @@
 #include "FactoryPresetDesign.h"
 #include "FactoryPresetDesignGain.h"
 #include "OmnisourceImport.h"
+#include "OmnisourceLibrary.h"
 #include "MultiRenderExchange.h"
 #include "CosmosArp.h"
 #include "CosmosMotion.h"
@@ -251,8 +252,42 @@ public:
       targetPath=path;targetChecksum=identity;targetSlot.store(ptr,std::memory_order_release);return {};
     }catch(const std::exception&){return juce::String::fromUTF8("Chargement OMNISOURCE impossible.");}
   }
+  static juce::File librarySettings(){
+    return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("Liberty Music Software").getChildFile("Omniscience").getChildFile("OMNISOURCE-location.txt");
+  }
+  static juce::File libraryRoot(){
+    auto settings=librarySettings();
+    if(settings.existsAsFile()&&settings.getSize()<16384){
+      auto path=settings.loadFileAsString().trim();
+      if(juce::File::isAbsolutePath(path))return juce::File(path);
+    }
+    return settings.getParentDirectory().getChildFile("OMNISOURCE");
+  }
+  static bool setLibraryRoot(const juce::File& root){
+    if(!root.isDirectory())return false;
+    auto settings=librarySettings();
+    if(settings.getParentDirectory().createDirectory().failed())return false;
+    juce::TemporaryFile temp(settings);
+    return temp.getFile().replaceWithText(root.getFullPathName())&&temp.overwriteTargetFileWithTemporary();
+  }
+  static juce::String libraryRelative(const juce::String& path){
+    using namespace cosmos::omnisource::library;
+    if(!juce::File::isAbsolutePath(path))return {};
+    try{auto relative=relativeTo(fs::u8path(libraryRoot().getFullPathName().toStdString()),fs::u8path(path.toStdString()));
+      auto utf8=relative.generic_u8string();return juce::String::fromUTF8(reinterpret_cast<const char*>(utf8.c_str()));}
+    catch(...){return {};}
+  }
+  static juce::File libraryResolve(const juce::String& relative){
+    using namespace cosmos::omnisource::library;
+    if(relative.isEmpty()||relative.length()>4096)return {};
+    try{auto file=resolve(fs::u8path(libraryRoot().getFullPathName().toStdString()),fs::u8path(relative.toStdString()));
+      if(file){auto utf8=file->u8string();return juce::File(juce::String::fromUTF8(reinterpret_cast<const char*>(utf8.c_str())));}}
+    catch(...){}
+    return {};
+  }
   static juce::String convertSfz(const juce::File& sfz,juce::File& result){
-    auto folder=juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory).getChildFile("Liberty Music Software").getChildFile("Omniscience").getChildFile("OMNISOURCE");
+    auto folder=libraryRoot();
+    if(librarySettings().existsAsFile()&&!folder.isDirectory())return juce::String::fromUTF8("Bibliothèque OMNISOURCE déconnectée. Reconnectez le disque ou choisissez son emplacement.");
     if(folder.createDirectory().failed())return "Dossier OMNISOURCE inaccessible.";
     result=folder.getNonexistentChildFile(sfz.getFileNameWithoutExtension(),".omnisource",false);
     juce::MemoryBlock artwork;
@@ -300,7 +335,7 @@ public:
       if(k<0||k>=4||o<0||o>=5||path.length()>4096||!path.endsWithIgnoreCase(".omnisource"))continue;
       auto checksum=juce::int64(ref.getProperty("crc32",juce::int64(-1)));if(checksum<0||checksum>juce::int64(UINT32_MAX))checksum=-1;
       rememberOmnisource(k,o,path,checksum);
-      if(juce::File::isAbsolutePath(path))loadOmnisource(k,o,juce::File(path),checksum);
+      if(juce::File::isAbsolutePath(path)){auto original=juce::File(path);if(original.existsAsFile())loadOmnisource(k,o,original,checksum);else if(checksum>=0){auto moved=libraryResolve(ref.getProperty("libraryRelative").toString());if(moved!=juce::File{})loadOmnisource(k,o,moved,checksum);}}
     }
   }
   cosmos::Engine engine;
@@ -449,14 +484,14 @@ public:
     }
   }
   static void saveMultiOsc(juce::ValueTree& layer,const MultiVoice& slot,int k){
-    for(int o=0;o<5;++o){juce::ValueTree node("OSC");node.setProperty("index",o,nullptr);for(int f=0;f<multiOscFields;++f)node.setProperty(multiOscKeys[f],slot.osc[k][o][f].load(),nullptr);if(slot.acousticPaths[k][o].isNotEmpty()){node.setProperty("omnisourcePath",slot.acousticPaths[k][o],nullptr);if(slot.acousticChecksums[k][o]>=0)node.setProperty("omnisourceCRC",slot.acousticChecksums[k][o],nullptr);}layer.addChild(node,-1,nullptr);}
+    for(int o=0;o<5;++o){juce::ValueTree node("OSC");node.setProperty("index",o,nullptr);for(int f=0;f<multiOscFields;++f)node.setProperty(multiOscKeys[f],slot.osc[k][o][f].load(),nullptr);if(slot.acousticPaths[k][o].isNotEmpty()){node.setProperty("omnisourcePath",slot.acousticPaths[k][o],nullptr);if(slot.acousticChecksums[k][o]>=0){node.setProperty("omnisourceCRC",slot.acousticChecksums[k][o],nullptr);auto relative=libraryRelative(slot.acousticPaths[k][o]);if(relative.isNotEmpty())node.setProperty("libraryRelative",relative,nullptr);}}layer.addChild(node,-1,nullptr);}
   }
   void restoreMultiOsc(int j,int k,const juce::ValueTree& layer){
     for(int n=0;n<layer.getNumChildren();++n){auto node=layer.getChild(n);if(!node.hasType("OSC"))continue;int o=int(node.getProperty("index",-1));if(o<0||o>=5)continue;for(int f=0;f<multiOscFields;++f)if(node.hasProperty(multiOscKeys[f]))writeMultiOsc(j,k,o,f,float(node.getProperty(multiOscKeys[f])));
       auto path=node.getProperty("omnisourcePath").toString();
       if(path.isNotEmpty()&&path.length()<=4096&&path.endsWithIgnoreCase(".omnisource")){
         auto crc=juce::int64(node.getProperty("omnisourceCRC",juce::int64(-1)));if(crc<0||crc>juce::int64(UINT32_MAX))crc=-1;
-        rememberMultiOmnisource(j,k,o,path,crc);if(juce::File::isAbsolutePath(path))loadMultiOmnisource(j,k,o,juce::File(path),crc);
+        rememberMultiOmnisource(j,k,o,path,crc);if(juce::File::isAbsolutePath(path)){auto original=juce::File(path);if(original.existsAsFile())loadMultiOmnisource(j,k,o,original,crc);else if(crc>=0){auto moved=libraryResolve(node.getProperty("libraryRelative").toString());if(moved!=juce::File{})loadMultiOmnisource(j,k,o,moved,crc);}}
       }
     }
   }
@@ -1266,7 +1301,7 @@ public:
   void getStateInformation(juce::MemoryBlock& dest)override{
     auto tree=state.copyState();tree.setProperty("program",program.load(),nullptr);tree.setProperty("schema",39,nullptr);juce::String favPresets;for(auto& f:browserFavorites)favPresets+=f.load()?"1":"0";tree.setProperty("browserFavorites",favPresets,nullptr);juce::String favFX;for(auto& f:fxFav)favFX+=f.load()?"1":"0";tree.setProperty("fxFavorites",favFX,nullptr);{std::lock_guard<std::mutex> lock(snapshotMutex);if(auto old=tree.getChildWithName("COSMOS_SNAPSHOTS");old.isValid())tree.removeChild(old,nullptr);tree.addChild(snapshotBank.createCopy(),-1,nullptr);}auto tr=readTrajectory();juce::ValueTree geom("TRAJECTORY_GEOMETRY");geom.setProperty("closed",tr.closed,nullptr);geom.setProperty("curve",tr.curve,nullptr);for(int j=0;j<tr.count;++j){juce::ValueTree pt("P");pt.setProperty("x",tr.x[j],nullptr);pt.setProperty("y",tr.y[j],nullptr);geom.addChild(pt,-1,nullptr);}if(auto old=tree.getChildWithName("TRAJECTORY_GEOMETRY");old.isValid())tree.removeChild(old,nullptr);tree.addChild(geom,-1,nullptr);tree.setProperty("trajFactory",trajectoryFactory.load(),nullptr);tree.setProperty("trajClosed",trajectoryClosed.load(),nullptr);tree.setProperty("trajCurve",trajectoryCurve.load(),nullptr);juce::String fav;for(int j=0;j<50;++j)fav+=trajectoryFav[j].load()?"1":"0";tree.setProperty("trajFav",fav,nullptr);auto motion=readMotion();juce::ValueTree mt("NEXUS_MOTION");mt.setProperty("duration",motion.duration,nullptr);mt.setProperty("sync",motion.sync,nullptr);for(int j=0;j<motion.count;++j){juce::ValueTree point("P");point.setProperty("x",motion.x[j],nullptr);point.setProperty("y",motion.y[j],nullptr);mt.addChild(point,-1,nullptr);}if(auto old=tree.getChildWithName("NEXUS_MOTION");old.isValid())tree.removeChild(old,nullptr);tree.addChild(mt,-1,nullptr);
     {std::lock_guard<std::mutex> lock(sampleMutex);for(int k=0;k<4;++k){tree.setProperty(juce::Identifier("sample"+juce::String(k)),samplePaths[k],nullptr);tree.setProperty(juce::Identifier("table"+juce::String(k)),tablePaths[k],nullptr);}}
-    {std::lock_guard<std::mutex> lock(omnisourceRecallMutex);juce::ValueTree refs("OMNISOURCE_RECALL");for(int k=0;k<4;++k)for(int o=0;o<5;++o)if(omnisourcePaths[k][o].isNotEmpty()){juce::ValueTree ref("SOURCE");ref.setProperty("layer",k,nullptr);ref.setProperty("osc",o,nullptr);ref.setProperty("path",omnisourcePaths[k][o],nullptr);if(acousticChecksums[k][o]>=0)ref.setProperty("crc32",acousticChecksums[k][o],nullptr);refs.addChild(ref,-1,nullptr);}if(auto old=tree.getChildWithName("OMNISOURCE_RECALL");old.isValid())tree.removeChild(old,nullptr);tree.addChild(refs,-1,nullptr);}
+    {std::lock_guard<std::mutex> lock(omnisourceRecallMutex);juce::ValueTree refs("OMNISOURCE_RECALL");for(int k=0;k<4;++k)for(int o=0;o<5;++o)if(omnisourcePaths[k][o].isNotEmpty()){juce::ValueTree ref("SOURCE");ref.setProperty("layer",k,nullptr);ref.setProperty("osc",o,nullptr);ref.setProperty("path",omnisourcePaths[k][o],nullptr);if(acousticChecksums[k][o]>=0){ref.setProperty("crc32",acousticChecksums[k][o],nullptr);auto relative=libraryRelative(omnisourcePaths[k][o]);if(relative.isNotEmpty())ref.setProperty("libraryRelative",relative,nullptr);}refs.addChild(ref,-1,nullptr);}if(auto old=tree.getChildWithName("OMNISOURCE_RECALL");old.isValid())tree.removeChild(old,nullptr);tree.addChild(refs,-1,nullptr);}
     {std::lock_guard<std::mutex> lock(multiMutex);saveMulti(tree);}if(auto xml=tree.createXml())copyXmlToBinary(*xml,dest);
   }
   void setStateInformation(const void* data,int size)override{
@@ -1853,9 +1888,37 @@ class Editor final:public juce::AudioProcessorEditor,public juce::DragAndDropCon
     if(p.state.getRawParameterValue(id(k,"gain"))->load()<=.001f)set(id(k,"gain"),.6f);
     if(p.acousticOutputGain->load()<=.001f)set("acousticOutputGain",30.f);
   }
+  void chooseOmnisourceRoot(){
+    chooser=std::make_unique<juce::FileChooser>(juce::String::fromUTF8("Choisir le dossier OMNISOURCE (interne ou externe)"),Processor::libraryRoot());
+    auto safe=juce::Component::SafePointer<Editor>(this);
+    chooser->launchAsync(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectDirectories,[safe](const juce::FileChooser& f){
+      if(!safe||f.getResult()==juce::File{})return;
+      if(!Processor::setLibraryRoot(f.getResult()))juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,"OMNISOURCE",juce::String::fromUTF8("Impossible d’enregistrer cet emplacement."));
+    });
+  }
+  void browseOmnisource(){
+    auto root=Processor::libraryRoot();
+    if(!root.isDirectory()){juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,"OMNISOURCE",juce::String::fromUTF8("Bibliothèque absente. Choisissez son dossier ou reconnectez le disque."));return;}
+    std::vector<cosmos::omnisource::library::Bank> banks;
+    try{banks=cosmos::omnisource::library::scan(std::filesystem::u8path(root.getFullPathName().toStdString()));}
+    catch(...){juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,"OMNISOURCE","Lecture du catalogue impossible.");return;}
+    if(banks.empty()){juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::InfoIcon,"OMNISOURCE",juce::String::fromUTF8("Aucune banque installée dans ce dossier. Importez un SFZ ou copiez une banque .omnisource."));return;}
+    juce::PopupMenu menu;menu.setLookAndFeel(&theme);
+    for(size_t i=0;i<banks.size();++i){auto& b=banks[i];auto path=b.relative.generic_u8string();menu.addItem(int(i)+1,juce::String::fromUTF8(b.metadata.name.c_str())+" — "+juce::String::fromUTF8(reinterpret_cast<const char*>(path.c_str())));}
+    const int k=selected,o=selectedOsc;
+    auto safe=juce::Component::SafePointer<Editor>(this);
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&importButton),[safe,k,o,root,banks=std::move(banks)](int choice){
+      if(!safe||choice<=0||size_t(choice)>banks.size()||root!=Processor::libraryRoot())return;
+      auto& bank=banks[size_t(choice-1)];auto relative=bank.relative.generic_u8string();
+      auto file=Processor::libraryResolve(juce::String::fromUTF8(reinterpret_cast<const char*>(relative.c_str())));
+      auto error=safe->p.loadOmnisource(k,o,file,bank.checksum);
+      if(error.isNotEmpty()){juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,"OMNISOURCE",error);return;}
+      safe->activateAcousticImport(k,o);safe->timerCallback();
+    });
+  }
   void inspectOmnisource(){
     const int k=selected,o=selectedOsc;
-    chooser=std::make_unique<juce::FileChooser>(juce::String::fromUTF8("Charger une banque OMNISOURCE"),juce::File{},"*.omnisource");
+    chooser=std::make_unique<juce::FileChooser>(juce::String::fromUTF8("Charger une banque OMNISOURCE"),Processor::libraryRoot(),"*.omnisource");
     auto safe=juce::Component::SafePointer<Editor>(this);
     chooser->launchAsync(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles,[safe,k,o](const juce::FileChooser& f){
       if(!safe||f.getResult()==juce::File{})return;
@@ -1931,7 +1994,7 @@ public:
     oscMode.addItemList({"Analogique","Wavetable HD","FM / PM","AM","Sample","Granulaire"},1);add(oscMode);
     oscWave.addItemList({"Sinus","Dent de scie",juce::String::fromUTF8("Carrée"),"Triangle"},1);add(oscWave);
     importButton.setButtonText("Sources audio...");
-    importButton.onClick=[this]{juce::PopupMenu menu;menu.setLookAndFeel(&theme);menu.addItem(1,"Importer SFZ / OMNISOURCE / WAV / AIFF");menu.addItem(2,juce::String::fromUTF8("Charger OMNISOURCE…"));menu.addItem(3,juce::String::fromUTF8("Retirer OMNISOURCE"),p.recalledOmnisource(selected,selectedOsc).isNotEmpty());auto safe=juce::Component::SafePointer<Editor>(this);menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&importButton),[safe](int choice){if(!safe)return;if(choice==1)safe->importSample();else if(choice==2)safe->inspectOmnisource();else if(choice==3){safe->p.rememberOmnisource(safe->selected,safe->selectedOsc,{});safe->timerCallback();}});};add(importButton);label(sampleLabel,"Aucun sample",11);add(preview);
+    importButton.onClick=[this]{juce::PopupMenu menu;menu.setLookAndFeel(&theme);menu.addItem(1,"Importer SFZ / OMNISOURCE / WAV / AIFF");menu.addItem(2,juce::String::fromUTF8("Charger OMNISOURCE…"));menu.addItem(3,juce::String::fromUTF8("Retirer OMNISOURCE"),p.recalledOmnisource(selected,selectedOsc).isNotEmpty());menu.addSeparator();menu.addItem(4,juce::String::fromUTF8("Bibliothèque OMNISOURCE…"));menu.addItem(5,juce::String::fromUTF8("Choisir le dossier OMNISOURCE…"));auto safe=juce::Component::SafePointer<Editor>(this);menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&importButton),[safe](int choice){if(!safe)return;if(choice==1)safe->importSample();else if(choice==2)safe->inspectOmnisource();else if(choice==4)safe->browseOmnisource();else if(choice==5)safe->chooseOmnisourceRoot();else if(choice==3){safe->p.rememberOmnisource(safe->selected,safe->selectedOsc,{});safe->timerCallback();}});};add(importButton);label(sampleLabel,"Aucun sample",11);add(preview);
     tableBox.addItemList({"Historique 16","Factory HD 256","WAV personnel"},1);add(tableBox);tableImport.onClick=[this]{importTable();};add(tableImport);
     preview.onLoopEdit=[this](int handle,float q,bool begin,bool end){
       auto* par=p.state.getParameter(oid(selected,selectedOsc,handle==1?"gStart":"gEnd"));if(!par)return;
