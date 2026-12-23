@@ -251,7 +251,7 @@ public:
    z.channel.addItem("Omni",1);for(int k=1;k<=16;++k)z.channel.addItem(juce::String(k),k+1);z.channel.onChange=[this,j]{p.multi[j].channel.store(std::max(0,strips[j].channel.getSelectedId()-1));};
    z.out.addItem("Main",1);for(int k=2;k<=8;++k)z.out.addItem("Out "+juce::String(k),k);z.out.setEnabled(j>0);z.out.onChange=[this,j]{p.multi[j].output.store(std::max(0,strips[j].out.getSelectedId()-1));};
    z.on.onClick=[this,j]{if(j>0&&strips[j].on.getToggleState()&&!p.multi[j].loaded.load())p.loadMultiPreset(j,0);p.multi[j].enabled.store(strips[j].on.getToggleState());};z.mute.onClick=[this,j]{p.multi[j].mute.store(strips[j].mute.getToggleState());};z.solo.onClick=[this,j]{p.multi[j].solo.store(strips[j].solo.getToggleState());};
-   z.gain.setSliderStyle(juce::Slider::LinearVertical);z.gain.setTextBoxStyle(juce::Slider::TextBoxBelow,false,52,20);z.gain.setRange(0,1.5,.01);z.gain.onValueChange=[this,j]{p.multi[j].gain.store(float(strips[j].gain.getValue()));};
+   z.gain.setSliderStyle(juce::Slider::LinearVertical);z.gain.setTextBoxStyle(juce::Slider::TextBoxBelow,false,52,20);z.gain.setRange(0,1.5,.01);z.gain.setDoubleClickReturnValue(true,1.f);z.gain.setTooltip(juce::String::fromUTF8("Double-clic : 0 dB (gain unitaire). 0 = silence."));z.gain.onValueChange=[this,j]{p.multi[j].gain.store(float(strips[j].gain.getValue()));};
    z.pan.setSliderStyle(juce::Slider::RotaryHorizontalVerticalDrag);z.pan.setTextBoxStyle(juce::Slider::TextBoxBelow,false,48,18);z.pan.setRange(-1,1,.01);z.pan.onValueChange=[this,j]{p.multi[j].pan.store(float(strips[j].pan.getValue()));};
   }
   for(auto* c:std::array<juce::Component*,6>{&edit,&save,&load,&part,&arpPattern,&arpSync})addAndMakeVisible(*c);
@@ -560,10 +560,15 @@ public:
    menu.addSectionHeader("Gain usine actif : "+juce::String(p.appliedFactoryGainDb.load(),1)+" dB");
    juce::PopupMenu general,acoustic;
    for(int i=0;i<7;++i){int db=i*6;general.addItem(i+1,juce::String("+")+juce::String(db)+" dB",true,std::abs(p.userOutputGain->load()-db)<.01f);acoustic.addItem(i+11,juce::String("+")+juce::String(db)+" dB",true,std::abs(p.acousticOutputGain->load()-db)<.01f);}
-   menu.addSubMenu("Compensation générale",general,!p.multiOn.load());
+   menu.addSubMenu("Compensation générale",general);
    menu.addSubMenu("Compensation SFZ / OMNISOURCE",acoustic,!p.multiOn.load());
+   if(p.multiOn.load()){
+    menu.addSectionHeader(p.multi[0].gain.load()<=0.f?juce::String::fromUTF8("MULTI : partie 1 à volume nul"):!p.multiAudible(0)?juce::String::fromUTF8("MULTI : partie 1 muette / exclue"):juce::String("MULTI actif"));
+    menu.addItem(30,juce::String::fromUTF8("Partie 1 : rétablir le fader à 0 dB"));
+    menu.addItem(31,juce::String::fromUTF8("Désactiver MULTI (garder le mixage)"));
+   }
    auto safe=juce::Component::SafePointer<StudioShell>(this);
-   menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&outputControl),[safe](int result){if(safe&&result>0)if(auto* par=safe->p.state.getParameter(result>=11?"acousticOutputGain":"userOutputGain"))par->setValueNotifyingHost(par->convertTo0to1(float((result-(result>=11?11:1))*6)));});
+   menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&outputControl),[safe](int result){if(!safe||result<=0)return;if(result==30){safe->p.multi[0].gain.store(1.f);return;}if(result==31){safe->p.multiOn.store(false);return;}if(auto* par=safe->p.state.getParameter(result>=11?"acousticOutputGain":"userOutputGain"))par->setValueNotifyingHost(par->convertTo0to1(float((result-(result>=11?11:1))*6)));});
   });
   outputControl.setTooltip(juce::String::fromUTF8("Niveau mesuré avant le périphérique audio. Cliquer pour régler la compensation supplémentaire."));
   const char* titles[]={"NEXUS","MAIN","A","B","C","D","FX","ARP","MULTI"};
@@ -605,7 +610,7 @@ public:
  void stopAudition(){arpPage.stopPreview();p.studioSpectrumBank.store(-1);audition=false;previewButton.setToggleState(false,juce::dontSendNotification);p.requestBrowserPreview(-1);}
  void showPage(int which){if(which!=3)arpPage.stopPreview();if(which!=2)p.studioSpectrumBank.store(-1);page=which;mainPage.setVisible(which==0);layerPage.setVisible(which==1);rackPage.setVisible(which==2);arpPage.setVisible(which==3);multiPage.setVisible(which==4);for(int j=0;j<9;++j)nav[j].setToggleState(j==(which==0?1:which==1?layer+2:which==2?6:which==3?7:8),juce::dontSendNotification);repaint();}
  void update(const cosmos::Patch& patch){
-  const auto peak=juce::Decibels::gainToDecibels(p.finalOutputPeak.load(),-100.f);outputControl.setButtonText("SORTIE "+(peak<=-99.f?juce::String("--"):juce::String(peak,1))+" dBFS / +"+juce::String(p.appliedUserGainDb.load(),0)+" dB");
+  auto meter=[](float amplitude){const float db=juce::Decibels::gainToDecibels(amplitude,-100.f);return db<=-99.f?juce::String("--"):juce::String(db,0);};const bool multiMuted=p.multiOn.load()&&(p.multi[0].gain.load()<=0.f||!p.multiAudible(0));outputControl.setButtonText((multiMuted?juce::String("MULTI 1 MUET | "):p.multiOn.load()?juce::String("MULTI | "):juce::String("SORTIE | "))+"G "+meter(p.finalOutputPeakL.load())+" D "+meter(p.finalOutputPeakR.load())+" dBFS");outputControl.setColour(juce::TextButton::buttonColourId,multiMuted?juce::Colour(0xff733b32):juce::Colour(0xff233a4b));
   if(page==3)arpPage.update();if(page==4)multiPage.update();syncPreset();favorite.setToggleState(p.browserFavorites[p.getCurrentProgram()].load(),juce::dontSendNotification);
   if(page==1){const auto& l=patch.layer[layer];lfoGraph.update(patch.lfo[lfo],p.lfoPhaseView[lfo].load());miniFilter.update(l.filter1,l.filter2,p.getSampleRate()>0?p.getSampleRate():48000.);std::array<float,4> values{};for(int j=0;j<4;++j)if(auto* par=p.state.getParameter(id(layer,keys[j+4])))values[j]=par->getValue();adsrGraph.update(values);auto o=l.osc[osc];Processor::SamplePreviewSnapshot waveform;if(o.mode==cosmos::OscMode::sample||o.mode==cosmos::OscMode::granular)waveform=p.samplePreviewSnapshot(layer,o.mode==cosmos::OscMode::granular?o.grain.source:0);
    std::array<float,16> positions{};for(int i=0;i<16;++i)positions[i]=p.grainView[layer][osc][i].load(std::memory_order_relaxed);

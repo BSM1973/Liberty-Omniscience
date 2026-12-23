@@ -825,7 +825,7 @@ public:
   }
 
   std::array<std::array<std::atomic<float>*,10>,4> params{};
-  std::atomic<float>* master=nullptr;std::atomic<float>* presetGain=nullptr;std::atomic<float>* factoryOutputGain=nullptr;std::atomic<float>* userOutputGain=nullptr;std::atomic<float>* acousticOutputGain=nullptr;std::atomic<float> finalOutputPeak{0.f},appliedFactoryGainDb{0.f},appliedUserGainDb{0.f};juce::SmoothedValue<float> presetGainRamp{1.f},factoryOutputRamp{1.f},userOutputRamp{1.f};bool presetGainStarted=false,userOutputStarted=false;std::array<std::atomic<float>*,14> nexusParams{};std::array<std::atomic<float>*,10> morphParams{};std::array<std::atomic<float>,2> nexusView{};std::array<std::atomic<float>,4> nexusGainView{};
+  std::atomic<float>* master=nullptr;std::atomic<float>* presetGain=nullptr;std::atomic<float>* factoryOutputGain=nullptr;std::atomic<float>* userOutputGain=nullptr;std::atomic<float>* acousticOutputGain=nullptr;std::atomic<float> finalOutputPeak{0.f},finalOutputPeakL{0.f},finalOutputPeakR{0.f},appliedFactoryGainDb{0.f},appliedUserGainDb{0.f};juce::SmoothedValue<float> presetGainRamp{1.f},factoryOutputRamp{1.f},userOutputRamp{1.f},multiMasterRamp{1.f};bool presetGainStarted=false,userOutputStarted=false,multiMasterStarted=false;std::array<std::atomic<float>*,14> nexusParams{};std::array<std::atomic<float>*,10> morphParams{};std::array<std::atomic<float>,2> nexusView{};std::array<std::atomic<float>,4> nexusGainView{};
   std::array<std::array<std::atomic<float>*,9>,cosmos::lfoCount> lfoParams{};
   std::array<std::array<std::atomic<float>*,15>,cosmos::modEnvCount> modEnvParams{};std::array<std::array<std::atomic<float>*,50>,cosmos::modEnvCount> freeEnvParams{};
   std::array<std::array<std::atomic<float>*,14>,cosmos::matrixCount> matrixParams{};
@@ -1012,7 +1012,7 @@ public:
   bool acceptsMidi()const override{return true;} bool producesMidi()const override{return false;} bool isMidiEffect()const override{return false;}
   double getTailLengthSeconds()const override{return 10;}
   bool isBusesLayoutSupported(const BusesLayout& l)const override{if(l.getMainOutputChannelSet()!=juce::AudioChannelSet::stereo())return false;for(const auto& x:l.outputBuses)if(!x.isDisabled()&&x!=juce::AudioChannelSet::stereo())return false;return l.inputBuses.isEmpty();}
-  void prepareToPlay(double sr,int block)override{prepareMulti(sr,block);presetGainRamp.reset(sr,.02);factoryOutputRamp.reset(sr,.02);userOutputRamp.reset(sr,.02);userOutputRamp.setCurrentAndTargetValue(juce::Decibels::decibelsToGain(userOutputGain->load()));finalOutputPeak.store(0);presetGainStarted=false;userOutputStarted=false;if(arpCapture.recording){arpCapture.stop();arpCaptureCount.store(arpCapture.size);arpCaptureStatus.store(2,std::memory_order_release);}arp=cosmos::ArpEngine{};arpPreview=cosmos::ArpEngine{};arpPreviewSamples=0;arpPreviewActive.store(false);arpPreviewRequest.store(-2);arpWasPlaying=false;arpPlayStep.store(-1);previewSamplesLeft=0;browserPreviewRequest.store(-2);engine.prepare(sr);setLatencySamples(std::max(cosmos::Engine::latency(patch()),multiOn.load()?multiExtraLatency.load():0));}
+  void prepareToPlay(double sr,int block)override{prepareMulti(sr,block);presetGainRamp.reset(sr,.02);factoryOutputRamp.reset(sr,.02);userOutputRamp.reset(sr,.02);userOutputRamp.setCurrentAndTargetValue(juce::Decibels::decibelsToGain(userOutputGain->load()));finalOutputPeak.store(0);finalOutputPeakL.store(0);finalOutputPeakR.store(0);multiMasterRamp.reset(sr,.02);multiMasterStarted=false;presetGainStarted=false;userOutputStarted=false;if(arpCapture.recording){arpCapture.stop();arpCaptureCount.store(arpCapture.size);arpCaptureStatus.store(2,std::memory_order_release);}arp=cosmos::ArpEngine{};arpPreview=cosmos::ArpEngine{};arpPreviewSamples=0;arpPreviewActive.store(false);arpPreviewRequest.store(-2);arpWasPlaying=false;arpPlayStep.store(-1);previewSamplesLeft=0;browserPreviewRequest.store(-2);engine.prepare(sr);setLatencySamples(std::max(cosmos::Engine::latency(patch()),multiOn.load()?multiExtraLatency.load():0));}
   void releaseResources()override{if(arpCapture.recording){arpCapture.stop();arpCaptureCount.store(arpCapture.size);arpCaptureStatus.store(2,std::memory_order_release);}arpCaptureRequest.store(0);arp=cosmos::ArpEngine{};arpPreview=cosmos::ArpEngine{};arpPreviewSamples=0;arpPreviewActive.store(false);arpPreviewRequest.store(-2);arpWasPlaying=false;arpPlayStep.store(-1);previewSamplesLeft=0;browserPreviewRequest.store(-2);engine.reset();releaseMulti();reclaimSamplesAtQuiescence();reclaimAcousticAtQuiescence();}
   bool referenceDSPForQA=false;
   cosmos::Patch patch() const {
@@ -1055,6 +1055,9 @@ public:
     if(sampleSnapshotForQA)sampleSnapshotForQA();
 #endif
     bool hostPlaying=false;const bool multiMode=multiOn.load();const int mainChannel=multi[0].channel.load()-1;
+    // In MULTI, preserve the part-1 pre-FX reference level and apply MASTER once to every output after summation.
+    const float multiMasterGain=multiMode?std::clamp(p.master,0.f,1.f)/.7f:1.f;
+    if(multiMode)p.master=.7f;
     if(auto* ph=getPlayHead())if(auto position=ph->getPosition()){hostPlaying=position->getIsPlaying();if(auto bpm=position->getBpm())p.bpm=*bpm;if(auto ppq=position->getPpqPosition()){p.ppq=*ppq;p.transportValid=position->getIsPlaying()&&std::isfinite(*ppq);}}
     const double multiPPQ=p.ppq;studioTempo.store(float(p.bpm),std::memory_order_relaxed);for(auto& rack:p.fx)for(auto& f:rack.slots)f.bpm=p.bpm;
     processMotion(p,b.getNumSamples());engine.bindPerformancePatch(p);
@@ -1102,14 +1105,28 @@ public:
       for(size_t i=0;i<positions.size();++i)grainView[k][o][i].store(positions[i],std::memory_order_relaxed);
     }
     mixMulti(b,midi,p.bpm,multiPPQ,p.transportValid,multiMode?cosmos::Engine::latency(p):0,multiMode,hostPlaying);
-    // Independent, opt-in post-mix compensation; zero dB is bit transparent.
-    const float userDb=multiMode?0.f:std::clamp(userOutputGain->load()+(activeAcoustic?acousticOutputGain->load():0.f),0.f,36.f);
+    // The global compensation must also reach MULTI; acoustic trim remains
+    // restricted to single mode so it cannot boost unrelated MULTI parts.
+    const float userDb=std::clamp(userOutputGain->load()+(!multiMode&&activeAcoustic?acousticOutputGain->load():0.f),0.f,36.f);
     appliedUserGainDb.store(userDb,std::memory_order_relaxed);
-    if(multiMode)userOutputRamp.setCurrentAndTargetValue(1.f);else if(!userOutputStarted)userOutputRamp.setCurrentAndTargetValue(juce::Decibels::decibelsToGain(userDb));else userOutputRamp.setTargetValue(juce::Decibels::decibelsToGain(userDb));userOutputStarted=true;
-    float peak=0.f;
-    if(userOutputRamp.isSmoothing()||userOutputRamp.getCurrentValue()!=1.f)for(int i=0;i<n;++i){const float g=userOutputRamp.getNextValue();l[i]=outputStage(l[i],g);r[i]=outputStage(r[i],g);}
-    if(n>0)peak=std::max(b.getMagnitude(0,0,n),b.getMagnitude(1,0,n));
-    finalOutputPeak.store(std::max(peak,finalOutputPeak.load(std::memory_order_relaxed)*float(std::exp(-double(n)/std::max(8000.,getSampleRate())/.45))),std::memory_order_relaxed);midi.clear();
+    if(!userOutputStarted)userOutputRamp.setCurrentAndTargetValue(juce::Decibels::decibelsToGain(userDb));else userOutputRamp.setTargetValue(juce::Decibels::decibelsToGain(userDb));userOutputStarted=true;
+    if(!multiMode){multiMasterRamp.setCurrentAndTargetValue(1.f);multiMasterStarted=false;}
+    else if(!multiMasterStarted){multiMasterRamp.setCurrentAndTargetValue(multiMasterGain);multiMasterStarted=true;}
+    else multiMasterRamp.setTargetValue(multiMasterGain);
+    // One pair of ramp steps per frame, shared by every enabled output bus.
+    // Unity remains transparent; the soft output ceiling protects boosted signals.
+    if(userOutputRamp.isSmoothing()||userOutputRamp.getCurrentValue()!=1.f||
+       multiMasterRamp.isSmoothing()||multiMasterRamp.getCurrentValue()!=1.f){
+      const int channels=multiMode?b.getNumChannels():2;
+      for(int i=0;i<n;++i){const float g=userOutputRamp.getNextValue(),m=multiMasterRamp.getNextValue();
+        for(int ch=0;ch<channels;++ch){auto* dst=b.getWritePointer(ch);dst[i]=m==0.f?0.f:outputStage(dst[i],g*m);}
+      }
+    }
+    const float leftPeak=n>0?b.getMagnitude(0,0,n):0.f,rightPeak=n>0?b.getMagnitude(1,0,n):0.f;
+    const float decay=float(std::exp(-double(n)/std::max(8000.,getSampleRate())/.45));
+    finalOutputPeakL.store(std::max(leftPeak,finalOutputPeakL.load(std::memory_order_relaxed)*decay),std::memory_order_relaxed);
+    finalOutputPeakR.store(std::max(rightPeak,finalOutputPeakR.load(std::memory_order_relaxed)*decay),std::memory_order_relaxed);
+    finalOutputPeak.store(std::max(std::max(leftPeak,rightPeak),finalOutputPeak.load(std::memory_order_relaxed)*decay),std::memory_order_relaxed);midi.clear();
   }
   int getNumPrograms()override{return 370;} int getCurrentProgram()override{return juce::jmax(0,program.load());}
   const juce::String getProgramName(int i)override{return presetName(juce::jlimit(0,369,i));}
@@ -1281,6 +1298,39 @@ public:
       restoreOmnisources(t);
       restoreMulti(t);
     }}
+  }
+  bool qualifyMultiOutputRecovery(){
+    juce::MemoryBlock before;getStateInformation(before);const auto originalLayout=getBusesLayout();
+    auto layout=originalLayout;layout.outputBuses.set(1,juce::AudioChannelSet::stereo());
+    bool ok=setBusesLayout(layout);setCurrentProgram(0);
+    ok=loadMultiPreset(1,0)&&ok;
+    auto setParam=[&](const char* key,float value){if(auto* par=state.getParameter(key))par->setValueNotifyingHost(par->convertTo0to1(value));};
+    for(int j=0;j<8;++j){auto& slot=multi[j];slot.enabled.store(j<2);slot.mute.store(false);slot.solo.store(false);slot.gain.store(1.f);slot.pan.store(0.f);slot.channel.store(j+1);slot.output.store(j==1?1:0);slot.arpPattern.store(-1);}
+    multiOn.store(true);
+    auto measure=[&](float masterLevel,float trim,int noteChannel,bool preview=false){
+      setParam("master",masterLevel);setParam("userOutputGain",trim);releaseResources();prepareToPlay(48000,128);
+      {juce::AudioBuffer<float> warmup(4,128);juce::MidiBuffer empty;processBlock(warmup,empty);}
+      if(preview)requestBrowserPreview(60);
+      std::array<double,2> energy{};
+      for(int block=0;block<40;++block){juce::AudioBuffer<float> audio(4,128);juce::MidiBuffer midi;if(!block&&!preview)midi.addEvent(juce::MidiMessage::noteOn(noteChannel,60,.75f),0);
+        processBlock(audio,midi);for(int ch=0;ch<4;++ch)for(int i=0;i<128;++i){float v=audio.getSample(ch,i);ok&=std::isfinite(v)&&std::abs(v)<=1.f;energy[ch/2]+=double(v)*v;}}
+      return energy;
+    };
+    auto main=measure(.7f,0.f,1),aux=measure(.7f,0.f,2);
+    ok&=main[0]>1e-8&&main[1]<1e-10&&aux[1]>1e-8&&aux[0]<1e-10;
+    auto louderMain=measure(.7f,6.f,1),louderAux=measure(.7f,6.f,2);
+    ok&=louderMain[0]>main[0]*2.0&&louderAux[1]>aux[1]*2.0;
+    auto silentMain=measure(0.f,6.f,1),silentAux=measure(0.f,6.f,2);
+    ok&=silentMain[0]+silentMain[1]+silentAux[0]+silentAux[1]<1e-10;
+    multi[0].gain.store(0.f);auto silentPart=measure(.7f,0.f,1),silentPreview=measure(.7f,0.f,1,true);
+    ok&=silentPart[0]+silentPart[1]+silentPreview[0]+silentPreview[1]<1e-10;
+    juce::MemoryBlock mutedMix;getStateInformation(mutedMix);multi[0].gain.store(1.f);setStateInformation(mutedMix.getData(),int(mutedMix.getSize()));ok&=multi[0].gain.load()==0.f&&multiOn.load();
+    multiOn.store(false);auto single=measure(.7f,0.f,1),singlePreview=measure(.7f,0.f,1,true);
+    ok&=single[0]>1e-8&&singlePreview[0]>1e-8&&multi[0].gain.load()==0.f;
+    multiOn.store(true);multi[0].gain.store(1.f);auto recovered=measure(.7f,0.f,1,true);ok&=recovered[0]>1e-8;
+    releaseResources();setStateInformation(before.getData(),int(before.getSize()));ok&=setBusesLayout(originalLayout);prepareToPlay(48000,128);timerCallback();
+    juce::Logger::writeToLog(ok?"MULTI output recovery: MIDI, preview, unity fader, saved silence, global master and compensation on main/aux passed":"MULTI output recovery FAILED");
+    return ok;
   }
   bool qualifyMulti(){
     juce::MemoryBlock before;getStateInformation(before);auto originalLayout=getBusesLayout();auto testLayout=originalLayout;testLayout.outputBuses.set(1,juce::AudioChannelSet::stereo());bool ok=setBusesLayout(testLayout);setCurrentProgram(0);prepareToPlay(48000,128);ok&=loadMultiPreset(1,21)&&loadMultiPreset(2,103);multiOn.store(true);multi[0].enabled.store(false);multi[1].channel.store(2);multi[1].output.store(1);multi[2].channel.store(3);multi[2].output.store(0);multi[1].gain.store(.65f);multi[1].pan.store(-.2f);writeMultiLayer(1,0,1,.37f);writeMultiLayer(1,0,4,4321.f);if(multi[1].loaded.load()&&multi[2].loaded.load()){const auto otherOsc=readMultiOsc(2,3,4,3);writeMultiOsc(1,3,4,3,7.f);writeMultiOsc(1,3,4,14,123.f);writeMultiOsc(1,3,4,4,3.f);ok&=readMultiOsc(2,3,4,3)==otherOsc;auto q=multi[1].voice->patch;applyMultiOsc(q.layer[3],*multi[1].voice,3);ok&=q.layer[3].osc[4].tune==7.f&&q.layer[3].osc[4].grain.size==123.f&&q.layer[3].osc[4].unison==3;}
@@ -2556,7 +2606,7 @@ bool cosmosTestMemorySaturation(juce::AudioProcessor& p,const juce::File& dir){
 }
 bool cosmosTestImport(juce::AudioProcessor& p,const juce::File& f,bool table){auto& x=static_cast<Processor&>(p);return (table?x.loadTable(0,f):x.loadSample(0,f)).isEmpty();}
 bool cosmosTestAssets(juce::AudioProcessor& p,bool expected){auto& x=static_cast<Processor&>(p);return (x.samples[0].load()!=nullptr)==expected&&(x.tables[0].load()!=nullptr)==expected;}
-bool cosmosTestLayout(juce::AudioProcessor& p,const juce::File& dir){auto& processor=static_cast<Processor&>(p);bool multiOk=processor.qualifyMulti();bool performanceOk=processor.qualifyMultiPerformance();bool factoryOk=processor.qualifyMultiFactory();bool parallelOk=processor.qualifyMultiParallel();std::unique_ptr<juce::AudioProcessorEditor> editor(p.createEditor());auto& e=static_cast<Editor&>(*editor);bool ui=e.qualifyModulationUI(dir);juce::Logger::writeToLog(ui?"Modulation drop target and halo: passed":"Modulation drop target and halo: FAILED");return e.qualifyLayout(dir)&&ui&&multiOk&&performanceOk&&factoryOk&&parallelOk;}
+bool cosmosTestLayout(juce::AudioProcessor& p,const juce::File& dir){auto& processor=static_cast<Processor&>(p);bool multiOk=processor.qualifyMulti();multiOk=processor.qualifyMultiOutputRecovery()&&multiOk;bool performanceOk=processor.qualifyMultiPerformance();bool factoryOk=processor.qualifyMultiFactory();bool parallelOk=processor.qualifyMultiParallel();std::unique_ptr<juce::AudioProcessorEditor> editor(p.createEditor());auto& e=static_cast<Editor&>(*editor);bool ui=e.qualifyModulationUI(dir);juce::Logger::writeToLog(ui?"Modulation drop target and halo: passed":"Modulation drop target and halo: FAILED");return e.qualifyLayout(dir)&&ui&&multiOk&&performanceOk&&factoryOk&&parallelOk;}
 // Deterministic processor test, independent of host timing. Run only on a fresh instance.
 bool cosmosTestMultiContinuity(juce::AudioProcessor& processor){
   auto& x=static_cast<Processor&>(processor);
