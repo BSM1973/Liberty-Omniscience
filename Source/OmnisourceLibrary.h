@@ -1,5 +1,6 @@
 #pragma once
 #include "OmnisourceIntegrity.h"
+#include "OmnisourceProtected.h"
 #include "OmnisourceMetadata.h"
 #include <filesystem>
 #include <fstream>
@@ -40,10 +41,16 @@ inline fs::path relativeTo(const fs::path& root,const fs::path& file) {
     if(!validRelative(relative))return {};
     return relative;
 }
-struct Bank {fs::path relative;Metadata metadata;uint32_t checksum=0;};
+struct Bank {fs::path relative;Metadata metadata;int64_t checksum=0;};
 inline std::optional<Bank> inspect(const fs::path& root,const fs::path& relative) {
     auto file=resolve(root,relative);if(!file)return {};
-    std::ifstream in(*file,std::ios::binary);
+    bool encrypted=false;auto opened=protected_bank::open(*file,encrypted);
+    if(!opened){
+        if(!encrypted)return {};
+        auto u=relative.stem().u8string();
+        return Bank{relative,Metadata{std::string(reinterpret_cast<const char*>(u.c_str()))+" (verrouillé)","Protected","",""},-1};
+    }
+    auto& in=*opened;
     std::vector<Entry> index;uint32_t crc=0;uint64_t size=0;
     if(!in||!inspectSealed(in,index,crc,size))return {};
     const auto entry=std::find_if(index.begin(),index.end(),[](auto e){return e.kind==Kind::manifest;});

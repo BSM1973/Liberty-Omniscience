@@ -71,10 +71,10 @@ inline size_t instrumentMemory(const LoadedInstrument& bank){
  size_t n=instrumentMetadataMemory(bank)+streamedMemory(bank);
  for(auto& w:bank.samples)n+=w.pcm.capacity()*sizeof(float);return n;
 }
-inline bool loadStreamedInstrument(std::ifstream&& file,const std::vector<Entry>& entries,uint32_t verified,LoadedInstrument& out,size_t maxBytes,std::string* diagnostic=nullptr){
+inline bool loadStreamedInstrument(std::unique_ptr<std::istream> file,const std::vector<Entry>& entries,uint32_t verified,LoadedInstrument& out,size_t maxBytes,std::string* diagnostic=nullptr,size_t extraInputBytes=0){
  if(diagnostic)*diagnostic="Structure, index ou limites OMNISOURCE invalides.";
- out={};if(maxBytes<DiskStreamer::cacheBytes()||entries.empty()||entries.back().offset>streamContainerLimit||entries.back().size>streamContainerLimit-entries.back().offset)return false;
- LoadedInstrument bank;bank.streamService=std::make_shared<DiskStreamer>(std::move(file));auto& service=*bank.streamService;auto& in=service.file();
+ out={};if(!file||!*file||maxBytes<DiskStreamer::cacheBytes()||entries.empty()||entries.back().offset>streamContainerLimit||entries.back().size>streamContainerLimit-entries.back().offset)return false;
+ LoadedInstrument bank;bank.streamService=std::make_shared<DiskStreamer>(std::move(file),extraInputBytes);auto& service=*bank.streamService;auto& in=service.file();
  auto find=[&](Kind kind)->const Entry*{for(auto& e:entries)if(e.kind==kind)return &e;return nullptr;};
  auto read=[&](const Entry& e,size_t cap,std::vector<uint8_t>& bytes){if(e.size>cap)return false;bytes.resize(size_t(e.size));return readSlice(in,e,0,bytes);};
  std::vector<uint8_t> bytes,manifest;auto m=find(Kind::manifest),mapping=find(Kind::mapping);
@@ -127,6 +127,9 @@ inline bool loadStreamedInstrument(std::ifstream&& file,const std::vector<Entry>
  if(!service.scanVerified(entries,verified,manifest,bytes,preload,resident))return false;
  if(instrumentMemory(bank)>maxBytes){if(diagnostic)*diagnostic="Mémoire OMNISOURCE insuffisante après vérification.";return false;}
  service.start();out=std::move(bank);if(diagnostic)diagnostic->clear();return true;
+}
+inline bool loadStreamedInstrument(std::ifstream&& file,const std::vector<Entry>& entries,uint32_t verified,LoadedInstrument& out,size_t maxBytes,std::string* diagnostic=nullptr){
+ return loadStreamedInstrument(std::make_unique<std::ifstream>(std::move(file)),entries,verified,out,maxBytes,diagnostic);
 }
 inline bool loadStreamedInstrument(const std::filesystem::path& path,LoadedInstrument& out,size_t maxBytes,uint32_t* checksum=nullptr){
  out={};std::error_code ec;const auto size=std::filesystem::file_size(path,ec);if(ec||size>streamContainerLimit||maxBytes<DiskStreamer::cacheBytes())return false;
@@ -275,3 +278,4 @@ struct AcousticPlayback {
 };
 
 }
+

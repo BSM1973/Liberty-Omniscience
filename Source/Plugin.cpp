@@ -212,9 +212,12 @@ public:
   void clearOmnisources(){std::lock_guard<std::mutex> lock(omnisourceRecallMutex);omnisourcePaths={};for(auto& row:acousticChecksums)row.fill(-1);for(auto& row:acousticSlots)for(auto& slot:row)slot.store(nullptr,std::memory_order_release);}
   juce::String loadAcousticLocked(juce::String& targetPath,juce::int64& targetChecksum,std::atomic<const AcousticBank*>& targetSlot,const juce::File& file,juce::int64 expected,bool reuseGenerated=false){
     const auto path=file.getFullPathName();const auto size=file.getSize();const auto stamp=file.getLastModificationTime();
-    if(!file.existsAsFile()||!path.endsWithIgnoreCase(".omnisource")||path.length()>4096||size<=0||size>juce::int64(cosmos::omnisource::streamContainerLimit))return juce::String::fromUTF8("Banque absente ou supérieure à 64 Gio.");
+    if(!file.existsAsFile()||!path.endsWithIgnoreCase(".omnisource")||path.length()>4096||size<=0||size>juce::int64(cosmos::omnisource::protected_bank::maxFile))return juce::String::fromUTF8("Banque absente ou supérieure à 64 Gio.");
     try{
-      std::ifstream input(std::filesystem::u8path(path.toStdString()),std::ios::binary);
+      bool encrypted=false;auto opened=cosmos::omnisource::protected_bank::open(std::filesystem::u8path(path.toStdString()),encrypted);
+      if(!opened)return juce::String::fromUTF8(encrypted?"Banque protégée : clé absente, incorrecte ou contenu altéré.":"Banque inaccessible.");
+      auto& input=*opened;
+      if(!encrypted&&uint64_t(size)>cosmos::omnisource::streamContainerLimit)return juce::String::fromUTF8("Banque supérieure à 64 Gio.");
       uint32_t identity=0;uint64_t length=0;std::vector<cosmos::omnisource::Entry> index;
       if(!input||!cosmos::omnisource::inspectSealed(input,index,identity,length)||(expected>=0&&juce::int64(identity)!=expected))
         return juce::String::fromUTF8("Banque corrompue ou différente du projet enregistré.");
@@ -224,7 +227,7 @@ public:
       // Consecutive SFZ imports produce identical sealed files under distinct
       // names. Share the existing immutable bank only after byte-for-byte
       // comparison (CRC is a filter, not an equality proof).
-      if(reuseGenerated)for(const auto& e:acousticCache){
+      if(reuseGenerated&&!encrypted)for(const auto& e:acousticCache){
         if(e.size!=size||e.checksum!=identity||(e.bank->streamService&&e.bank->streamService->failed()))continue;
         juce::File existing(e.path);if(existing.getSize()!=size||existing.getLastModificationTime()!=e.modified)continue;
         std::ifstream a(std::filesystem::u8path(e.path.toStdString()),std::ios::binary);
@@ -238,10 +241,10 @@ public:
       auto bank=std::make_unique<AcousticBank>();
       const size_t available=acousticLimit-acousticBytes,budget=available/sizeof(float);uint32_t decodedIdentity=0;
       bool loaded=false;std::string diagnostic;
-      if(uint64_t(size)<=cosmos::omnisource::streamThreshold)
+      if(!encrypted&&uint64_t(size)<=cosmos::omnisource::streamThreshold)
         loaded=cosmos::omnisource::loadInstrument(input,*bank,std::min<size_t>(budget,16777216),&decodedIdentity)&&decodedIdentity==identity;
       if(!loaded){
-        input.clear();loaded=cosmos::omnisource::loadStreamedInstrument(std::move(input),index,identity,*bank,available,&diagnostic);
+        input.clear();loaded=cosmos::omnisource::loadStreamedInstrument(std::move(opened),index,identity,*bank,available,&diagnostic,encrypted?cosmos::omnisource::protected_bank::readerBudget:0);
       }
       if(!loaded)return juce::String::fromUTF8(diagnostic.c_str())+"\nMémoire disponible : "+juce::String(double(available)/1048576.,1)+" Mio sur 128 Mio.";
       // PCM entering the synth/filter chain is bounded at nominal full scale.

@@ -66,7 +66,9 @@ class DiskStreamer {
  };
  // One directly addressed atomic slot number per page; zero means absent.
  struct Resource {WaveLayout wave;std::vector<uint32_t> crc;std::unique_ptr<std::atomic<uint16_t>[]> directory;};
- std::ifstream input;
+ std::unique_ptr<std::istream> ownedInput;
+ std::istream& input;
+ size_t extraInputBytes=0;
  std::vector<Resource> resources;
  std::unique_ptr<Slot[]> cache;
  using Queue=std::array<std::atomic<uint64_t>,requestCount>;
@@ -126,11 +128,12 @@ class DiskStreamer {
   }
  }
 public:
- explicit DiskStreamer(std::ifstream&& file):input(std::move(file)),cache(std::make_unique<Slot[]>(slotCount)){}
+ explicit DiskStreamer(std::ifstream&& file):DiskStreamer(std::make_unique<std::ifstream>(std::move(file)),0){}
+ explicit DiskStreamer(std::unique_ptr<std::istream> file,size_t extra):ownedInput(std::move(file)),input(*ownedInput),extraInputBytes(extra),cache(std::make_unique<Slot[]>(slotCount)){}
  ~DiskStreamer(){stopping.store(true,std::memory_order_release);if(worker.joinable())worker.join();}
  DiskStreamer(const DiskStreamer&)=delete;DiskStreamer& operator=(const DiskStreamer&)=delete;
- static constexpr size_t cacheBytes(){return slotCount*sizeof(Slot)+sizeof(DiskStreamer);}
- size_t indexBytes(bool planned=false)const{size_t n=resources.capacity()*sizeof(Resource);for(auto& r:resources)n+=(planned?std::max(r.crc.capacity(),size_t(r.wave.pages())):r.crc.capacity())*sizeof(uint32_t)+size_t(r.wave.pages())*sizeof(std::atomic<uint16_t>);return n;}
+ static constexpr size_t cacheBytes(){return slotCount*sizeof(Slot)+sizeof(DiskStreamer)+sizeof(std::ifstream);}
+ size_t indexBytes(bool planned=false)const{size_t n=extraInputBytes+resources.capacity()*sizeof(Resource);for(auto& r:resources)n+=(planned?std::max(r.crc.capacity(),size_t(r.wave.pages())):r.crc.capacity())*sizeof(uint32_t)+size_t(r.wave.pages())*sizeof(std::atomic<uint16_t>);return n;}
  std::istream& file(){return input;} // loader only, before start
  size_t addResource(WaveLayout wave){resources.push_back({wave,{},{}});return resources.size()-1;}
  using ResidentPages=std::vector<std::pair<uint64_t,std::vector<float>>>;
@@ -278,3 +281,4 @@ struct StreamedSample {
  size_t residentBytes()const{size_t n=sizeof(StreamedSample)+resident.capacity()*sizeof(resident[0]);for(auto& p:resident)n+=p.second.capacity()*sizeof(float);return n;}
 };
 }
+
