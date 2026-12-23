@@ -1301,6 +1301,7 @@ public:
   }
   bool qualifyMultiOutputRecovery(){
     juce::MemoryBlock before;getStateInformation(before);const auto originalLayout=getBusesLayout();
+    const double originalRate=getSampleRate();const int originalBlock=getBlockSize();
     auto layout=originalLayout;layout.outputBuses.set(1,juce::AudioChannelSet::stereo());
     bool ok=setBusesLayout(layout);setCurrentProgram(0);
     ok=loadMultiPreset(1,0)&&ok;
@@ -1308,7 +1309,11 @@ public:
     for(int j=0;j<8;++j){auto& slot=multi[j];slot.enabled.store(j<2);slot.mute.store(false);slot.solo.store(false);slot.gain.store(1.f);slot.pan.store(0.f);slot.channel.store(j+1);slot.output.store(j==1?1:0);slot.arpPattern.store(-1);}
     multiOn.store(true);
     auto measure=[&](float masterLevel,float trim,int noteChannel,bool preview=false){
-      setParam("master",masterLevel);setParam("userOutputGain",trim);releaseResources();prepareToPlay(48000,128);
+      setParam("master",masterLevel);setParam("userOutputGain",trim);releaseResources();
+      // Host wrappers set these details before prepareToPlay. Calling prepareToPlay
+      // alone leaves JUCE currentSampleRate at 0, so preview expires before rendering.
+      setRateAndBufferSizeDetails(48000,128);prepareToPlay(48000,128);
+      ok&=getSampleRate()==48000.&&getBlockSize()==128;
       {juce::AudioBuffer<float> warmup(4,128);juce::MidiBuffer empty;processBlock(warmup,empty);}
       if(preview)requestBrowserPreview(60);
       std::array<double,2> energy{};
@@ -1328,7 +1333,18 @@ public:
     multiOn.store(false);auto single=measure(.7f,0.f,1),singlePreview=measure(.7f,0.f,1,true);
     ok&=single[0]>1e-8&&singlePreview[0]>1e-8&&multi[0].gain.load()==0.f;
     multiOn.store(true);multi[0].gain.store(1.f);auto recovered=measure(.7f,0.f,1,true);ok&=recovered[0]>1e-8;
-    releaseResources();setStateInformation(before.getData(),int(before.getSize()));ok&=setBusesLayout(originalLayout);prepareToPlay(48000,128);timerCallback();
+#if defined(COSMOS_PRESET_QA)
+    // Publish individual measured energies on both native runners, not just an aggregate verdict.
+    const std::array<std::pair<const char*,std::array<double,2>>,11> cases{{
+      {"main",main},{"aux",aux},{"boosted-main",louderMain},{"boosted-aux",louderAux},
+      {"master-zero-main",silentMain},{"master-zero-aux",silentAux},{"part-zero-midi",silentPart},
+      {"part-zero-preview",silentPreview},{"single-midi",single},{"single-preview",singlePreview},
+      {"recovered-preview",recovered}
+    }};
+    for(const auto& item:cases)std::cout<<"MULTI OUTPUT RECOVERY,"<<item.first<<","<<item.second[0]<<","<<item.second[1]<<'\n';
+    std::cout<<"MULTI output recovery: "<<(ok?"passed":"FAILED")<<" (render, state and routing checks before restoration)"<<std::endl;
+#endif
+    releaseResources();setStateInformation(before.getData(),int(before.getSize()));ok&=setBusesLayout(originalLayout);setRateAndBufferSizeDetails(originalRate,originalBlock);prepareToPlay(48000,128);timerCallback();
     juce::Logger::writeToLog(ok?"MULTI output recovery: MIDI, preview, unity fader, saved silence, global master and compensation on main/aux passed":"MULTI output recovery FAILED");
     return ok;
   }
