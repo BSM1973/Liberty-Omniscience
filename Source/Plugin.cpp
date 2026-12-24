@@ -334,6 +334,12 @@ public:
      if(out)ok=cosmos::omnisource::importSfz(std::filesystem::u8path(sfz.getFullPathName().toStdString()),out,metadata,
        std::span<const uint8_t>(static_cast<const uint8_t*>(artwork.getData()),artwork.getSize()),error);}
     if(!ok){result.deleteFile();return error.empty()?juce::String("Import SFZ impossible."):juce::String::fromUTF8(error.c_str());}
+    try{using namespace cosmos::omnisource::library;
+      if(auto existing=exactDuplicate(fs::u8path(folder.getFullPathName().toStdString()),fs::u8path(result.getFullPathName().toStdString()))){
+        auto path=existing->u8string();auto kept=juce::File(juce::String::fromUTF8(reinterpret_cast<const char*>(path.c_str())));
+        if(kept!=result&&result.deleteFile())result=kept; // only the just-created duplicate
+      }
+    }catch(...){} // conversion remains usable if catalogue comparison fails
     return {};
   }
   std::pair<juce::String,juce::Image> omnisourceArtwork(int k,int o,const juce::String& previous)const{
@@ -348,7 +354,15 @@ public:
       auto embedded=juce::ImageFileFormat::loadFrom(bank->artwork.data(),bank->artwork.size());
       if(embedded.isValid())return {key,embedded};
     }
-    const auto stem=juce::File(omnisourcePaths[k][o]).getFileNameWithoutExtension().toStdString();
+    const auto path=juce::File(omnisourcePaths[k][o]);
+    // Optional sidecar beside an already sealed bank; no reconversion needed.
+    for(const auto* ext:{".png",".jpg",".jpeg"}){
+      auto image=path.getSiblingFile(path.getFileNameWithoutExtension()+"-artwork"+ext);
+      if(!image.existsAsFile()||image.getSize()>16*1024*1024)continue;
+      auto decoded=juce::ImageFileFormat::loadFrom(image);
+      if(decoded.isValid()&&decoded.getWidth()<=4096&&decoded.getHeight()<=4096)return {key,decoded};
+    }
+    const auto stem=path.getFileNameWithoutExtension().toStdString();
     if(cosmos::artwork::celloName(bank->metadata.name)||cosmos::artwork::celloName(stem)){
       static const auto illustration=juce::ImageFileFormat::loadFrom(cosmos::artwork::celloArtworkJpeg,sizeof(cosmos::artwork::celloArtworkJpeg));
       return {key,illustration};
@@ -436,7 +450,7 @@ public:
     std::array<std::atomic<const cosmos::SampleData*>,4> sample{};
     std::atomic<int> arpPattern{-1};std::atomic<bool> arpSync{false};std::array<std::array<std::atomic<float>,17>,32> arpEdit{};std::atomic<int> arpLengthOverride{0},arpGrooveOverride{-1};std::atomic<float> arpGrooveAmountOverride{-1.f};
   };
-  std::array<MultiSlot,8> multi;std::atomic<bool> multiOn{false};std::atomic<int> multiExtraLatency{0};cosmos::FxAlignment multiMainAlign;mutable std::mutex multiMutex;std::array<juce::AudioBuffer<float>,7> multiScratch;std::array<std::array<cosmos::MultiParameterRamp,2>,8> multiGainRamp;std::array<std::array<cosmos::MultiParameterRamp,4>,8> multiCutoffRamp;
+  std::array<MultiSlot,8> multi;std::atomic<bool> multiOn{false};std::atomic<int> multiExtraLatency{0};cosmos::FxAlignment multiMainAlign;mutable std::mutex multiMutex;std::array<juce::AudioBuffer<float>,7> multiScratch;std::array<std::array<cosmos::MultiParameterRamp,2>,8> multiGainRamp;std::array<cosmos::MultiParameterRamp,8> multiAcousticRamp;std::array<std::array<cosmos::MultiParameterRamp,4>,8> multiCutoffRamp;
 #if defined(COSMOS_PRESET_QA)
   // Offline only. Never instantiated or called by the distributed plugin.
   struct MultiOfflinePool {
@@ -702,7 +716,7 @@ public:
     RetiredVoices pinned,mailbox;
     std::lock_guard<std::mutex> lock(multiMutex);
     multiRate=rate;
-    for(auto& part:multiGainRamp)for(auto& r:part)r.reset();
+    for(auto& part:multiGainRamp)for(auto& r:part)r.reset();for(auto& r:multiAcousticRamp)r.reset();
     for(auto& part:multiCutoffRamp)for(auto& r:part)r.reset();
     multiCapacity=std::max(8192,block);
     for(int j=1;j<8;++j)multiScratch[j-1].setSize(2,multiCapacity);
@@ -720,7 +734,13 @@ public:
     }
     refreshStoppedMultiLocked(pinned,mailbox);
   }
-  void mixMulti(juce::AudioBuffer<float>& b,const juce::MidiBuffer& midi,double bpm,double ppq,bool valid,int latency,bool on,bool hostPlaying){
+  static bool hasActiveAcoustic(const cosmos::Patch& patch){
+    for(const auto& layer:patch.layer)for(int o=0;o<5;++o)
+      if(layer.enabled&&layer.gain>0&&layer.osc[o].mode==cosmos::OscMode::sample&&layer.osc[o].level>0&&layer.acoustic[o]&&layer.acoustic[o]!=missingAcoustic())return true;
+    return false;
+  }
+  static float acousticStage(float x,float gain){if(gain==1.f)return x;x*=gain;const float a=std::abs(x);return a<=.75f?x:std::copysign(.75f+.25f*std::tanh((a-.75f)*4.f),x);}
+  void mixMulti(juce::AudioBuffer<float>& b,const juce::MidiBuffer& midi,double bpm,double ppq,bool valid,int latency,bool on,bool hostPlaying,bool mainAcoustic){
     if(factoryOnly)return;
     int n=b.getNumSamples();auto* l=b.getWritePointer(0);auto* r=b.getWritePointer(1);
     auto gains=[&](int j){float gain=multi[j].gain.load(),pan=multi[j].pan.load();return std::array<float,2>{gain*std::min(1.f,1.f-pan),gain*std::min(1.f,1.f+pan)};};
@@ -732,13 +752,14 @@ public:
     if(on)for(int j=1;j<8;++j)if(multi[j].enabled.load())
       totalLatency=std::max(totalLatency,bank[j].rackDelay);
     const int rampSamples=std::max(1,int(multiRate*.005));
-    if(!on){multiMainAlign.reset();for(auto& r:multiGainRamp[0])r.reset();}
-    if(on){auto g=gains(0);if(!multiAudible(0))g={0,0};auto& ramp=multiGainRamp[0];ramp[0].set(g[0],rampSamples);ramp[1].set(g[1],rampSamples);float peak=0;for(int i=0;i<n;++i){multiMainAlign.tick(l[i],r[i],totalLatency-latency);l[i]*=ramp[0].tick();r[i]*=ramp[1].tick();peak=std::max(peak,std::max(std::abs(l[i]),std::abs(r[i])));}multi[0].peak.store(peak);}
+    const float acousticGain=juce::Decibels::decibelsToGain(acousticOutputGain->load());
+    if(!on){multiAcousticRamp[0].reset();multiMainAlign.reset();for(auto& r:multiGainRamp[0])r.reset();}
+    if(on){auto& trim=multiAcousticRamp[0];trim.set(mainAcoustic?acousticGain:1.f,rampSamples);auto g=gains(0);if(!multiAudible(0))g={0,0};auto& ramp=multiGainRamp[0];ramp[0].set(g[0],rampSamples);ramp[1].set(g[1],rampSamples);float peak=0;for(int i=0;i<n;++i){multiMainAlign.tick(l[i],r[i],totalLatency-latency);const float boost=trim.tick();l[i]=acousticStage(l[i],boost)*ramp[0].tick();r[i]=acousticStage(r[i],boost)*ramp[1].tick();peak=std::max(peak,std::max(std::abs(l[i]),std::abs(r[i])));}multi[0].peak.store(peak);}
     std::array<bool,8> rendered{};
     auto renderPart=[&](int j){auto& slot=multi[j];const auto& view=bank[j];auto* v=view.owner.get();if(!v)return;
       int channel=slot.channel.load()-1;bool run=on&&slot.enabled.load()&&n<=multiCapacity;
-      if(!run){if(v->running){v->synth.reset();view.resetEffects();v->align.reset();v->arp=cosmos::ArpEngine{};v->running=false;for(auto& r:multiGainRamp[j])r.reset();for(auto& r:multiCutoffRamp[j])r.reset();}slot.peak.store(0);return;}
-      if(!v->running||v->lastChannel!=channel){if(!v->preparedSynthUnused)v->synth.reset();view.resetEffects();v->align.reset();v->arp=cosmos::ArpEngine{};v->lastPattern=-1;v->wasPlaying=false;v->running=true;v->lastChannel=channel;for(auto& r:multiGainRamp[j])r.reset();for(auto& r:multiCutoffRamp[j])r.reset();}
+      if(!run){if(v->running){v->synth.reset();view.resetEffects();v->align.reset();v->arp=cosmos::ArpEngine{};v->running=false;multiAcousticRamp[j].reset();for(auto& r:multiGainRamp[j])r.reset();for(auto& r:multiCutoffRamp[j])r.reset();}slot.peak.store(0);return;}
+      if(!v->running||v->lastChannel!=channel){if(!v->preparedSynthUnused)v->synth.reset();view.resetEffects();v->align.reset();v->arp=cosmos::ArpEngine{};v->lastPattern=-1;v->wasPlaying=false;v->running=true;v->lastChannel=channel;multiAcousticRamp[j].reset();for(auto& r:multiGainRamp[j])r.reset();for(auto& r:multiCutoffRamp[j])r.reset();}
       v->preparedSynthUnused=false;
       auto& scratch=multiScratch[j-1];scratch.clear(0,n);auto* a=scratch.getWritePointer(0);auto* z=scratch.getWritePointer(1);
       auto q=v->patch;q.fx[4]=view.rack;for(int k=0;k<4;++k){applyMultiLayer(q.layer[k],*v,k);applyMultiOsc(q.layer[k],*v,k);q.layer[k].sample=slot.sample[k].load(std::memory_order_acquire);auto& ramp=multiCutoffRamp[j][k];ramp.set(std::log2(std::clamp(q.layer[k].cutoff,20.f,20000.f)),std::max(1,int(multiRate*.02)));}q.bpm=bpm;q.ppq=ppq;q.transportValid=valid;v->synth.bindPerformancePatch(q);int pos=0;
@@ -749,12 +770,12 @@ public:
       for(const auto event:midi){auto m=event.getMessage();int ch=m.getChannel()-1;if(channel>=0&&channel!=ch)continue;if(ch<0||ch>=16)continue;render(event.samplePosition);
        if(m.isNoteOn()){if(config.enabled){if(!v->synth.consumeKeyswitch(ch,m.getNoteNumber()))v->arp.noteOn(ch,m.getNoteNumber(),m.getFloatVelocity());}else v->synth.noteOn(ch,m.getNoteNumber(),m.getFloatVelocity());}else if(m.isNoteOff()){if(config.enabled)v->arp.noteOff(ch,m.getNoteNumber(),emit);else v->synth.noteOff(ch,m.getNoteNumber());}else if(m.isPitchWheel())v->synth.pitch(ch,m.getPitchWheelValue());else if(m.isAllSoundOff()){v->arp.clear(emit);v->synth.allOff(ch,true);}else if(m.isAllNotesOff()){v->arp.clear(emit);v->synth.allOff(ch,false);}else if(m.isController()){v->synth.controller(ch,m.getControllerNumber(),m.getControllerValue());if(m.getControllerNumber()==64){if(config.enabled)v->arp.sustain(ch,m.getControllerValue()>=64,emit);else v->synth.sustain(ch,m.getControllerValue()>=64);}}else if(m.isChannelPressure())v->synth.pressure(ch,m.getChannelPressureValue());else if(m.isAftertouch())v->synth.polyAftertouch(ch,m.getNoteNumber(),m.getAfterTouchValue());
       }render(n);
-      auto g=gains(j);if(!multiAudible(j))g={0,0};auto& ramp=multiGainRamp[j];ramp[0].set(g[0],rampSamples);ramp[1].set(g[1],rampSamples);float peak=0;
+      auto& trim=multiAcousticRamp[j];trim.set(hasActiveAcoustic(q)?acousticGain:1.f,rampSamples);auto g=gains(j);if(!multiAudible(j))g={0,0};auto& ramp=multiGainRamp[j];ramp[0].set(g[0],rampSamples);ramp[1].set(g[1],rampSamples);float peak=0;
       const int ownLatency=view.rackDelay;for(auto& fx:q.fx[4].slots)fx.bpm=bpm;
       if(std::none_of(view.effects.begin(),view.effects.end(),[](const auto& fx){return bool(fx);})){
-        for(int i=0;i<n;++i){float x=a[i],y=z[i];x=std::tanh(x);y=std::tanh(y);v->align.tick(x,y,totalLatency-ownLatency);x*=ramp[0].tick();y*=ramp[1].tick();a[i]=x;z[i]=y;peak=std::max(peak,std::max(std::abs(x),std::abs(y)));}
+        for(int i=0;i<n;++i){float x=a[i],y=z[i];x=std::tanh(x);y=std::tanh(y);v->align.tick(x,y,totalLatency-ownLatency);const float boost=trim.tick();x=acousticStage(x,boost)*ramp[0].tick();y=acousticStage(y,boost)*ramp[1].tick();a[i]=x;z[i]=y;peak=std::max(peak,std::max(std::abs(x),std::abs(y)));}
       }else{
-        for(int i=0;i<n;++i){float x=a[i],y=z[i];for(int k=0;k<8;++k)if(view.effects[k])view.effects[k]->tick(x,y,q.fx[4].slots[k],multiRate,q.macros);x=std::tanh(x);y=std::tanh(y);v->align.tick(x,y,totalLatency-ownLatency);x*=ramp[0].tick();y*=ramp[1].tick();a[i]=x;z[i]=y;peak=std::max(peak,std::max(std::abs(x),std::abs(y)));}
+        for(int i=0;i<n;++i){float x=a[i],y=z[i];for(int k=0;k<8;++k)if(view.effects[k])view.effects[k]->tick(x,y,q.fx[4].slots[k],multiRate,q.macros);x=std::tanh(x);y=std::tanh(y);v->align.tick(x,y,totalLatency-ownLatency);const float boost=trim.tick();x=acousticStage(x,boost)*ramp[0].tick();y=acousticStage(y,boost)*ramp[1].tick();a[i]=x;z[i]=y;peak=std::max(peak,std::max(std::abs(x),std::abs(y)));}
       }
       slot.peak.store(peak,std::memory_order_relaxed);rendered[j]=true;
     };
@@ -959,6 +980,13 @@ public:
     else if(layer>=0&&layer<4)s=samples[layer].load(std::memory_order_acquire);
     if(!s||s->mono.empty())return result;
     result.available=true;for(size_t i=0;i<result.points.size();++i)result.points[i]=cosmos::sampleRead(s,double(i)*double(s->mono.size()-1)/double(result.points.size()-1));
+    return result;
+  }
+  SamplePreviewSnapshot omnisourcePreviewSnapshot(int layer,int osc)const{
+    SamplePreviewSnapshot result;std::lock_guard<std::mutex> lock(omnisourceRecallMutex);
+    if(layer<0||layer>=4||osc<0||osc>=5)return result;
+    auto* bank=acousticSlots[layer][osc].load(std::memory_order_acquire);
+    if(bank&&bank!=missingAcoustic())result.available=cosmos::omnisource::attackPreview(*bank,result.points);
     return result;
   }
   // Single-flight reference audit: UI owns cache, audio owns voice histories. No live deletion yet.
@@ -1186,9 +1214,8 @@ public:
         positions=engine.grainPositions(k,o,z.grain.source?&cosmos::factoryGrains()[size_t(z.grain.source-1)]:p.layer[k].sample);
       for(size_t i=0;i<positions.size();++i)grainView[k][o][i].store(positions[i],std::memory_order_relaxed);
     }
-    mixMulti(b,midi,p.bpm,multiPPQ,p.transportValid,multiMode?cosmos::Engine::latency(p):0,multiMode,hostPlaying);
-    // The global compensation must also reach MULTI; acoustic trim remains
-    // restricted to single mode so it cannot boost unrelated MULTI parts.
+    mixMulti(b,midi,p.bpm,multiPPQ,p.transportValid,multiMode?cosmos::Engine::latency(p):0,multiMode,hostPlaying,hasActiveAcoustic(p));
+    // MULTI applies acoustic trim per acoustic part, before the fader and bus sum.
     const float userDb=std::clamp(userOutputGain->load()+(!multiMode&&activeAcoustic?acousticOutputGain->load():0.f),0.f,36.f);
     appliedUserGainDb.store(userDb,std::memory_order_relaxed);
     if(!userOutputStarted)userOutputRamp.setCurrentAndTargetValue(juce::Decibels::decibelsToGain(userDb));else userOutputRamp.setTargetValue(juce::Decibels::decibelsToGain(userDb));userOutputStarted=true;
@@ -1573,7 +1600,7 @@ public:
   }
 };
 class WavePreview final:public juce::Component{
-  cosmos::OscParams osc;std::array<float,2048> samplePoints{};bool sampleAvailable=false;std::array<float,16> grains{};int dragging=0;
+  cosmos::OscParams osc;std::array<float,2048> samplePoints{};bool sampleAvailable=false,acousticPreview=false;std::array<float,16> grains{};int dragging=0;
 public:
   std::function<void(int,float,bool,bool)> onLoopEdit;
   void mouseDown(const juce::MouseEvent& e)override{
@@ -1584,7 +1611,7 @@ public:
   }
   void mouseDrag(const juce::MouseEvent& e)override{if(dragging&&onLoopEdit)onLoopEdit(dragging,juce::jlimit(0.f,1.f,float(e.x)/std::max(1,getWidth()-1)),false,false);}
   void mouseUp(const juce::MouseEvent& e)override{if(dragging&&onLoopEdit)onLoopEdit(dragging,juce::jlimit(0.f,1.f,float(e.x)/std::max(1,getWidth()-1)),false,true);dragging=0;}
-  void update(cosmos::OscParams o,const std::array<float,2048>& points,bool available,std::array<float,16> positions){osc=o;samplePoints=points;sampleAvailable=available;grains=positions;repaint();}
+  void update(cosmos::OscParams o,const std::array<float,2048>& points,bool available,std::array<float,16> positions,bool acoustic=false){osc=o;samplePoints=points;sampleAvailable=available;acousticPreview=acoustic;grains=positions;repaint();}
   void paint(juce::Graphics& g)override{
     g.fillAll(ink);g.setColour(juce::Colour(0xff35495e));g.drawRect(getLocalBounds());
     const float mid=getHeight()*.5f;g.drawHorizontalLine(int(mid),0,float(getWidth()));
@@ -1599,12 +1626,13 @@ public:
         case cosmos::OscMode::sample:{double at=phase*double(samplePoints.size()-1);auto i0=std::min(size_t(at),samplePoints.size()-1),i1=std::min(i0+1,samplePoints.size()-1);y=sampleAvailable?std::lerp(samplePoints[i0],samplePoints[i1],float(at-i0)):0;break;}
         default:y=cosmos::oscillator(osc.wave,phase,1./2048);break;
       }
-      if(osc.ring)y*=float(std::sin(2*cosmos::pi*phase*osc.ratio));
-      if(osc.drive>0){float d=1+12*osc.drive;y=std::tanh(d*y)/std::tanh(d);}
+      if(!acousticPreview&&osc.ring)y*=float(std::sin(2*cosmos::pi*phase*osc.ratio));
+      if(!acousticPreview&&osc.drive>0){float d=1+12*osc.drive;y=std::tanh(d*y)/std::tanh(d);}
       float py=mid-y*mid*.85f;
       if(i==0)path.startNewSubPath(float(i),py);else path.lineTo(float(i),py);
     }
     g.setColour(cyan);g.strokePath(path,juce::PathStrokeType(1.5f));
+    if(acousticPreview){g.setColour(ink.withAlpha(.85f));g.fillRect(3,2,112,13);g.setColour(juce::Colours::lightgrey);g.setFont(10.f);g.drawText(sampleAvailable?juce::String::fromUTF8("Attaque (aperçu PCM)"):juce::String("PCM indisponible"),4,2,110,13,juce::Justification::centredLeft);}
     if(osc.mode==cosmos::OscMode::granular){
       g.setColour(juce::Colour(0xff456fa0).withAlpha(.22f));
       float lo=osc.grain.loopStart*getWidth(),hi=osc.grain.loopEnd*getWidth();
@@ -2116,9 +2144,9 @@ class Editor final:public juce::AudioProcessorEditor,public juce::DragAndDropCon
     if(nexusPage){const auto& nx=viewPatch.nexus;std::array<float,4> w;for(int j=0;j<4;++j)w[j]=p.nexusGainView[j].load(std::memory_order_relaxed);nexusPad.update(p.nexusView[0].load(),p.nexusView[1].load(),w,nx.enabled);nxSliders[0].setEnabled(!nx.lockX);nxSliders[1].setEnabled(!nx.lockY);for(int j=0;j<2;++j){int cc=j?nx.ccY:nx.ccX;nxCCLabels[j].setText(p.learnRow.load()==64+j?juce::String("En écoute…"):cc>=0?juce::String("CC ")+juce::String(cc):juce::String("CC —"),juce::dontSendNotification);}}
     if(lfoPage&&!matrixPage&&!nexusPage){if(envPage){const auto& ep=viewPatch.modEnv[selectedEnv];layoutFree(ep.free.enabled);if(ep.free.enabled)freeView.update(ep.free);else envView.update(ep);}else{std::array<float,8> phases;for(int j=0;j<8;++j)phases[j]=p.lfoPhaseView[j].load(std::memory_order_relaxed);lfoOverview.update(viewPatch.lfo,selectedLfo,phases);}}
     if(filterPage&&!filterModPage){auto layer=viewPatch.layer[selected];filterResponse.update(layer.filter1,layer.filter2,p.getSampleRate()>0?p.getSampleRate():48000.);}
-    if(oscPage){if(!grainPage){const bool table=oscMode.getSelectedId()==2;tableBox.setVisible(table);tableImport.setVisible(table);}const auto& l=viewPatch.layer[selected];auto o=l.osc[selectedOsc];Processor::SamplePreviewSnapshot waveform;if(!l.acoustic[selectedOsc]&&(o.mode==cosmos::OscMode::sample||o.mode==cosmos::OscMode::granular))waveform=p.samplePreviewSnapshot(selected,o.mode==cosmos::OscMode::granular?o.grain.source:0);
+    if(oscPage){if(!grainPage){const bool table=oscMode.getSelectedId()==2;tableBox.setVisible(table);tableImport.setVisible(table);}const auto& l=viewPatch.layer[selected];auto o=l.osc[selectedOsc];Processor::SamplePreviewSnapshot waveform;if(o.mode==cosmos::OscMode::sample&&l.acoustic[selectedOsc])waveform=p.omnisourcePreviewSnapshot(selected,selectedOsc);else if(o.mode==cosmos::OscMode::sample||o.mode==cosmos::OscMode::granular)waveform=p.samplePreviewSnapshot(selected,o.mode==cosmos::OscMode::granular?o.grain.source:0);
       std::array<float,16> positions;for(size_t i=0;i<positions.size();++i)positions[i]=p.grainView[selected][selectedOsc][i].load(std::memory_order_relaxed);
-      preview.update(o,waveform.points,waveform.available,positions);sampleLabel.setText(l.acoustic[selectedOsc]?p.omnisourceName(selected,selectedOsc):o.mode==cosmos::OscMode::wavetable?(o.tableSource==2?p.tableName(selected):o.tableSource==1?juce::String("Factory HD 256 × 2048"):juce::String("Historique 16 × 2048")):o.mode==cosmos::OscMode::granular&&o.grain.source?juce::String("Source d'usine"):p.sampleName(selected),juce::dontSendNotification);}
+      preview.update(o,waveform.points,waveform.available,positions,o.mode==cosmos::OscMode::sample&&l.acoustic[selectedOsc]);sampleLabel.setText(l.acoustic[selectedOsc]?p.omnisourceName(selected,selectedOsc):o.mode==cosmos::OscMode::wavetable?(o.tableSource==2?p.tableName(selected):o.tableSource==1?juce::String("Factory HD 256 × 2048"):juce::String("Historique 16 × 2048")):o.mode==cosmos::OscMode::granular&&o.grain.source?juce::String("Source d'usine"):p.sampleName(selected),juce::dontSendNotification);}
   }
   void selectLayer(int k){
     selected=k;for(auto& a:att)a.reset();waveAtt.reset();enabledAtt.reset();
@@ -2402,7 +2430,7 @@ bool cosmosTestNativeOmnisource(juce::AudioProcessor& source,juce::AudioProcesso
       std::ofstream out(std::filesystem::u8path(path.getFullPathName().toStdString()),std::ios::binary);
       return writeVerified(out,payloads);
     };
-    artworkOK&=writeArtBank(fallbackFile,"Cello Solo 1",false)&&writeArtBank(customFile,"Cello with embedded artwork",true)&&writeArtBank(otherFile,"Piano",false);
+    artworkOK&=writeArtBank(fallbackFile,"Cello_Solo_1",false)&&writeArtBank(customFile,"Cello with embedded artwork",true)&&writeArtBank(otherFile,"Piano",false);
     artworkOK&=check->loadOmnisource(0,0,fallbackFile).isEmpty();
     auto fallback=check->omnisourceArtwork(0,0,{});
     artworkOK&=fallback.second.isValid()&&fallback.second.getWidth()==768&&fallback.second.getHeight()==512;
@@ -2414,6 +2442,11 @@ bool cosmosTestNativeOmnisource(juce::AudioProcessor& source,juce::AudioProcesso
     artworkOK&=panel->qualifySelectedArtwork(0,0,true);
     artworkOK&=check->loadOmnisource(0,0,otherFile).isEmpty()&&!check->omnisourceArtwork(0,0,{}).second.isValid();
     artworkOK&=panel->qualifySelectedArtwork(0,0,false);
+    const auto sidecar=otherFile.getSiblingFile("Piano-artwork.png");
+    {juce::Image image(juce::Image::RGB,24,16,true);image.clear(image.getBounds(),juce::Colours::green);
+     juce::FileOutputStream stream(sidecar);juce::PNGImageFormat png;artworkOK&=stream.openedOk()&&png.writeImageToStream(image,stream);}
+    auto side=check->omnisourceArtwork(0,0,{});artworkOK&=side.second.isValid()&&side.second.getPixelAt(0,0)==juce::Colours::green;
+    artworkOK&=sidecar.deleteFile();
     check->rememberOmnisource(0,0,fallbackFile.getFullPathName());
     artworkOK&=!check->omnisourceArtwork(0,0,{}).second.isValid()&&panel->qualifySelectedArtwork(0,0,false);
     artworkOK&=check->loadOmnisource(0,0,fallbackFile).isEmpty()&&panel->qualifySelectedArtwork(0,0,true);
@@ -2475,6 +2508,7 @@ bool cosmosTestNativeOmnisource(juce::AudioProcessor& source,juce::AudioProcesso
   ok=a.loadOmnisource(0,2,streamingFile).isEmpty()&&ok;
   const auto* streamedBank=a.patch().layer[0].acoustic[2];
   ok&=streamedBank&&streamedBank->streamService&&streamedBank->samples.size()==2&&streamedBank->samples[1].pcm.empty();
+  auto streamedPreview=a.omnisourcePreviewSnapshot(0,2);ok&=streamedPreview.available&&std::any_of(streamedPreview.points.begin(),streamedPreview.points.end(),[](float x){return std::isfinite(x)&&std::abs(x)>.01f;});
   auto diskAudio=render(a,60,100,48000);ok&=energy(diskAudio)>1e-8&&stereo(diskAudio)>1e-8;
   juce::MemoryBlock streamingState;a.getStateInformation(streamingState);b.setStateInformation(streamingState.getData(),int(streamingState.getSize()));
   auto diskRecall=render(b,60,100,48000);for(size_t i=0;i<diskAudio.size();++i)ok&=std::abs(diskAudio[i]-diskRecall[i])<1e-6f;
@@ -2517,6 +2551,7 @@ bool cosmosTestNativeOmnisource(juce::AudioProcessor& source,juce::AudioProcesso
     }return std::pair{energy,balance};
   };
   auto [eightE,eightLR]=renderMulti(0);for(int j=0;j<8;++j)ok&=eightE[j]>1e-8&&(j%2?eightLR[j]<0:eightLR[j]>0);
+  set("acousticOutputGain",12);auto [boostE,boostLR]=renderMulti(0);for(int j=0;j<8;++j)ok&=boostE[j]>eightE[j]*2.;a.multi[0].gain.store(0);auto [muteE,muteLR]=renderMulti(0);ok&=muteE[0]<1e-12&&muteE[7]>1e-8;a.multi[0].gain.store(1);set("acousticOutputGain",0);
   auto [soloE,soloLR]=renderMulti(8);for(int j=0;j<8;++j)ok&=j==7?soloE[j]>1e-8:soloE[j]<1e-12;
   juce::MemoryBlock multiState;a.getStateInformation(multiState);
   a.releaseResources();a.setStateInformation(multiState.getData(),int(multiState.getSize()));

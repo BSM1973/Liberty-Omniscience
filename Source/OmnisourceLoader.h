@@ -19,6 +19,49 @@ struct LoadedInstrument {
  bool isSwitch(int key)const{return switchLow>=0&&key>=switchLow&&key<=switchHigh;}
 
 };
+// UI-only representative attack waveform, from immutable decoded/pinned PCM.
+inline bool attackPreview(const LoadedInstrument& bank,std::span<float> points){
+ std::fill(points.begin(),points.end(),0.f);if(points.empty())return false;
+ size_t chosen=bank.regions.size();int best=10000;
+ for(size_t i=0;i<bank.regions.size()&&i<bank.regionSamples.size();++i){
+  const auto& r=bank.regions[i];if(r.trigger!=Trigger::attack||bank.regionSamples[i]>=bank.samples.size())continue;
+  const int score=128*std::abs(std::clamp(60,r.low,r.high)-60)+std::abs(std::clamp(100,r.lowVel,r.highVel)-100);
+  if(score<best){best=score;chosen=i;}
+ }
+ if(chosen==bank.regions.size())return false;
+ const auto& r=bank.regions[chosen];const auto v=bank.samples[bank.regionSamples[chosen]].view();
+ if(!validSample(v)||r.offset>=v.frames())return false;
+ const uint64_t end=std::min(v.frames(),r.end==unspecifiedFrame?v.frames():r.end+1);
+ if(end<=r.offset)return false;
+ uint64_t count=std::min<uint64_t>(end-r.offset,16384);
+ if(v.stream){
+  uint64_t available=0;
+  while(available<count){
+   const auto at=r.offset+available,page=at/streamPageFrames;
+   auto it=v.stream->residentPage(page);
+   if(it==v.stream->resident.end()||it->first!=page)break;
+   const uint64_t frames=it->second.size()/v.channels,offset=at%streamPageFrames;
+   if(offset>=frames)break;
+   available+=std::min(count-available,frames-offset);
+  }
+  count=available;
+ }
+ if(!count)return false;
+ float peak=0.f;
+ for(size_t i=0;i<points.size();++i){
+  const uint64_t begin=i*count/points.size(),last=std::max(begin+1,(i+1)*count/points.size());
+  float value=0.f;
+  for(uint64_t f=begin;f<last;++f){
+   const uint64_t at=r.offset+f;const float* pcm=nullptr;
+   if(v.stream){auto it=v.stream->residentPage(at/streamPageFrames);pcm=it->second.data()+(at%streamPageFrames)*v.channels;}
+   else pcm=v.pcm.data()+at*v.channels;
+   for(unsigned ch=0;ch<v.channels;++ch)if(std::abs(pcm[ch])>std::abs(value))value=pcm[ch];
+  }
+  points[i]=value;peak=std::max(peak,std::abs(value));
+ }
+ if(peak>0.f)for(auto& x:points)x/=peak; // visual only; never alters sample gain
+ return true;
+}
 inline bool prepareMidiLookup(LoadedInstrument& bank);
 // Control thread only. Canonical mapping references are decimal resource IDs + .wav.
 // Keep the instrument immutable and alive while voices reference its PCM.

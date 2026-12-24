@@ -84,6 +84,23 @@ inline std::vector<Bank> scan(const fs::path& root,bool* complete=nullptr) {
     return result;
 }
 
+// Return an exact existing copy of a newly converted sealed container. Never
+// deduplicate merely by name, size or CRC; never remove existing banks.
+inline std::optional<fs::path> exactDuplicate(const fs::path& root,const fs::path& generated){
+ auto current=inspect(root,relativeTo(root,generated));if(!current)return {};
+ std::error_code ec;const auto size=fs::file_size(generated,ec);if(ec)return {};
+ for(const auto& bank:scan(root)){
+  if(bank.checksum!=current->checksum)continue;
+  auto path=resolve(root,bank.relative);if(!path||*path==fs::canonical(generated,ec)||ec)continue;
+  if(fs::file_size(*path,ec)!=size||ec)continue;
+  std::ifstream a(generated,std::ios::binary),b(*path,std::ios::binary);
+  std::array<char,65536> x{},y{};uint64_t left=size;bool same=bool(a)&&bool(b);
+  while(same&&left){const auto n=std::streamsize(std::min<uint64_t>(left,x.size()));a.read(x.data(),n);b.read(y.data(),n);
+   same=a.gcount()==n&&b.gcount()==n&&std::equal(x.begin(),x.begin()+n,y.begin());left-=uint64_t(n);}
+  if(same)return path;
+ }
+ return {};
+}
 // Full CRC (and GCM tags for protected containers). No extraction or decoding to disk.
 inline bool verifyBank(const fs::path& file, uint32_t* checksum=nullptr) {
     bool encrypted=false;auto in=protected_bank::open(file,encrypted);

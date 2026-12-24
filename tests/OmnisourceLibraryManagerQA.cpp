@@ -1,5 +1,6 @@
 #include "OmnisourceLibrary.h"
 #include "OmnisourceImport.h"
+#include "OmnisourceLoader.h"
 #include <chrono>
 #include <iostream>
 using namespace cosmos::omnisource;
@@ -17,6 +18,16 @@ int main(){
   wav.write("RIFF",4);put(36+8192,4);wav.write("WAVEfmt ",8);put(16,4);put(1,2);put(1,2);put(48000,4);put(96000,4);put(2,2);put(16,2);wav.write("data",4);put(8192,4);
   for(unsigned i=0;i<4096;++i)put(uint16_t(i%32<16?8192:-8192),2);}
  std::string err;{std::ofstream out(plain,std::ios::binary);if(!importSfz(sfz,out,Metadata{"Manager QA","Acoustic","",""},{},err))return 1;}
+ // Real PCM preview (not an oscillator waveform); signed stereo/mono
+ // magnitude normalization is display-only, and missing pages are not requested.
+ LoadedInstrument previewBank;{std::ifstream in(plain,std::ios::binary);if(!loadInstrument(in,previewBank))return 28;}
+ std::array<float,2048> points{};if(!attackPreview(previewBank,points)||*std::max_element(points.begin(),points.end())!=1.f||*std::min_element(points.begin(),points.end())!=-1.f)return 29;
+ LoadedInstrument diskPreview;if(!loadStreamedInstrument(plain,diskPreview,134217728)||!diskPreview.samples[0].streamed||!diskPreview.samples[0].pcm.empty())return 32;
+ std::array<float,2048> diskPoints{};if(!attackPreview(diskPreview,diskPoints)||points!=diskPoints)return 33;
+ auto generated=dst/"fixture.omnisource",existing=dst/"original.omnisource";
+ fs::copy_file(plain,generated);fs::copy_file(plain,existing);
+ if(lib::exactDuplicate(dst,generated)!=fs::canonical(existing))return 30;
+ fs::remove(existing);if(lib::exactDuplicate(dst,generated))return 31;fs::remove(generated);
  pb::Key key,wrong;if(RAND_bytes(key.bytes.data(),32)!=1||RAND_bytes(wrong.bytes.data(),32)!=1)return 2;
  auto keyFile=src/"key",wrongFile=src/"wrong";
  for(auto pair:{std::pair{keyFile,&key},std::pair{wrongFile,&wrong}}){std::ofstream out(pair.first,std::ios::binary);out.write(reinterpret_cast<const char*>(pair.second->bytes.data()),32);}
@@ -74,6 +85,7 @@ int main(){
  fs::create_directory_symlink(src,dst/"external-link",linkError);
  if(!linkError&&(lib::resolve(dst,"external-link/protected.omnisource")||lib::scan(dst).size()!=1))return 27;
  pb::setLocalKeyLocation({});if(lib::verifyBank(dst/nested))return 17;
+ std::cout<<"Acoustic playback: resident/streaming PCM preview parity and exact duplicate reuse PASS\n";
  std::cout<<"Library manager: verified install, exact protected bytes, no overwrite, missing/wrong key, CRC relocation, ambiguous refusal, corruption and cleanup PASS\n";
  return 0;
 }
