@@ -16,14 +16,12 @@ inline bool bankExtension(const fs::path& path) {
     for(auto& c:ext) if(c>='A'&&c<='Z') c=char(c-'A'+'a');
     return ext==".omnisource";
 }
+inline constexpr size_t catalogueDepth=12;
 inline bool validRelative(const fs::path& path) {
     if(path.empty()||path.has_root_path()||!bankExtension(path))return false;
     size_t count=0;
-    for(const auto& part:path) {
-        if(part.empty()||part=="."||part==".."||++count>2)return false;
-        if(count==1&&path.has_parent_path()&&
-           std::none_of(categories.begin(),categories.end(),[&](auto c){return part==c;}))return false;
-    }
+    for(const auto& part:path)
+        if(part.empty()||part=="."||part==".."||++count>catalogueDepth)return false;
     return true;
 }
 // Resolve only within the configured directory; symlinks cannot escape it.
@@ -60,20 +58,28 @@ inline std::optional<Bank> inspect(const fs::path& root,const fs::path& relative
     return Bank{relative,std::move(metadata),crc};
 }
 // Metadata-only scan; full CRC and sample validation remain in the loader.
-inline std::vector<Bank> scan(const fs::path& root) {
+inline std::vector<Bank> scan(const fs::path& root,bool* complete=nullptr) {
     std::vector<Bank> result;
-    size_t examined=0;
-    auto scanDir=[&](const fs::path& relative){
-        std::error_code ec;fs::directory_iterator it(root/relative,ec),end;
-        for(;!ec&&it!=end&&examined<catalogueLimit;it.increment(ec)){
-            ++examined;
-            auto p=relative/it->path().filename();
-            if(validRelative(p))if(auto bank=inspect(root,p))result.push_back(std::move(*bank));
-        }
-    };
+    if(complete)*complete=false;
     if(!root.is_absolute())return result;
-    scanDir({});
-    for(auto category:categories)scanDir(category);
+    std::error_code ec;
+    fs::recursive_directory_iterator it(root,fs::directory_options::none,ec),end;
+    if(ec)return result;
+    size_t examined=0;bool exhaustive=true;
+    for(;it!=end&&!ec;it.increment(ec)){
+        if(examined++>=catalogueLimit){exhaustive=false;break;}
+        const auto status=it->symlink_status(ec);if(ec)break;
+        const auto name=it->path().filename().u8string();
+        if(fs::is_symlink(status)){it.disable_recursion_pending();continue;}
+        if(fs::is_directory(status)){
+            if(it.depth()+1>=int(catalogueDepth)||name.starts_with(u8".")){it.disable_recursion_pending();if(!name.starts_with(u8"."))exhaustive=false;}
+            continue;
+        }
+        if(!fs::is_regular_file(status)||!bankExtension(it->path()))continue;
+        auto relative=it->path().lexically_relative(root);
+        if(validRelative(relative))if(auto bank=inspect(root,relative))result.push_back(std::move(*bank));
+    }
+    if(complete)*complete=exhaustive&&!ec;
     std::sort(result.begin(),result.end(),[](const auto& a,const auto& b){return a.relative<b.relative;});
     return result;
 }
@@ -93,7 +99,8 @@ inline std::optional<fs::path> locate(const fs::path& root,const fs::path& relat
     if(checksum<0)return resolve(root,relative);
     if(auto bank=inspect(root,relative);bank&&bank->checksum==checksum)return resolve(root,relative);
     std::optional<fs::path> match;
-    for(const auto& bank:scan(root))if(bank.checksum==checksum){
+    bool complete=false;auto banks=scan(root,&complete);if(!complete)return {};
+    for(const auto& bank:banks)if(bank.checksum==checksum){
         if(match)return {}; // ambiguous: never choose silently
         match=resolve(root,bank.relative);
     }

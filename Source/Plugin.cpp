@@ -314,7 +314,7 @@ public:
   }
   static juce::File libraryResolve(const juce::String& relative,juce::int64 checksum=-1){
     using namespace cosmos::omnisource::library;
-    if(relative.isEmpty()||relative.length()>4096)return {};
+    if((relative.isEmpty()&&checksum<0)||relative.length()>4096)return {};
     try{auto file=locate(fs::u8path(libraryRoot().getFullPathName().toStdString()),fs::u8path(relative.toStdString()),checksum);
       if(file){auto utf8=file->u8string();return juce::File(juce::String::fromUTF8(reinterpret_cast<const char*>(utf8.c_str())));}}
     catch(...){}
@@ -1936,12 +1936,15 @@ class Editor final:public juce::AudioProcessorEditor,public juce::DragAndDropCon
     if(p.state.getRawParameterValue(id(k,"gain"))->load()<=.001f)set(id(k,"gain"),.6f);
     if(p.acousticOutputGain->load()<=.001f)set("acousticOutputGain",30.f);
   }
-  void chooseOmnisourceRoot(){
+  juce::Component* sourceMenuAnchor(){return studio&&studio->isVisible()?studio->audioMenuAnchor():&importButton;}
+  void chooseOmnisourceRoot(int k=-1,int o=-1){
+    if(k<0)k=selected;if(o<0)o=selectedOsc;
     chooser=std::make_unique<juce::FileChooser>(juce::String::fromUTF8("Choisir le dossier OMNISOURCE (interne ou externe)"),Processor::libraryRoot());
     auto safe=juce::Component::SafePointer<Editor>(this);
-    chooser->launchAsync(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectDirectories,[safe](const juce::FileChooser& f){
+    chooser->launchAsync(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectDirectories,[safe,k,o](const juce::FileChooser& f){
       if(!safe||f.getResult()==juce::File{})return;
       if(!Processor::setLibraryRoot(f.getResult()))juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,"OMNISOURCE",juce::String::fromUTF8("Impossible d’enregistrer cet emplacement."));
+      else safe->browseOmnisource({},k,o);
     });
   }
   void chooseOmnisourceKey(){
@@ -1988,41 +1991,40 @@ class Editor final:public juce::AudioProcessorEditor,public juce::DragAndDropCon
     }
     juce::AlertWindow::showMessageBoxAsync(result==InstallResult::success?juce::MessageBoxIconType::InfoIcon:juce::MessageBoxIconType::WarningIcon,"OMNISOURCE",msg);
   }
-  void searchOmnisource(){
+  void searchOmnisource(int k,int o){
     auto* dialog=new juce::AlertWindow("OMNISOURCE",juce::String::fromUTF8("Rechercher un instrument, une catégorie ou un auteur."),juce::MessageBoxIconType::NoIcon);
     dialog->addTextEditor("query",{},"Recherche");
     dialog->addButton("Rechercher",1);dialog->addButton("Annuler",0);
     auto safe=juce::Component::SafePointer<Editor>(this);auto window=juce::Component::SafePointer<juce::AlertWindow>(dialog);
-    dialog->enterModalState(true,juce::ModalCallbackFunction::create([safe,window](int result){if(safe&&window&&result==1)safe->browseOmnisource(window->getTextEditorContents("query"));}),true);
+    dialog->enterModalState(true,juce::ModalCallbackFunction::create([safe,window,k,o](int result){if(safe&&window&&result==1)safe->browseOmnisource(window->getTextEditorContents("query"),k,o);}),true);
   }
-  void browseOmnisource(juce::String query={}){
+  void browseOmnisource(juce::String query={},int k=-1,int o=-1){
+    if(k<0)k=selected;if(o<0)o=selectedOsc;
     auto root=Processor::libraryRoot();
-    if(!root.isDirectory()){juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,"OMNISOURCE",juce::String::fromUTF8("Bibliothèque absente. Choisissez son dossier ou reconnectez le disque."));return;}
+    if(!root.isDirectory()){chooseOmnisourceRoot(k,o);return;}
     std::vector<cosmos::omnisource::library::Bank> banks;
-    try{banks=cosmos::omnisource::library::scan(std::filesystem::u8path(root.getFullPathName().toStdString()));}
+    bool exhaustive=false;try{banks=cosmos::omnisource::library::scan(std::filesystem::u8path(root.getFullPathName().toStdString()),&exhaustive);}
     catch(...){juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,"OMNISOURCE","Lecture du catalogue impossible.");return;}
     auto favorites=Processor::readLibraryFavorites();juce::PopupMenu menu,fav;menu.setLookAndFeel(&theme);
-    juce::StringArray categories;std::vector<juce::PopupMenu> groups;
+    juce::PopupMenu favoriteActions;int matches=0;
     for(size_t i=0;i<banks.size();++i){
       auto& b=banks[i];auto name=juce::String::fromUTF8(b.metadata.name.c_str()),category=juce::String::fromUTF8(b.metadata.category.c_str());
       auto path=b.relative.generic_u8string();auto label=name+" — "+juce::String::fromUTF8(reinterpret_cast<const char*>(path.c_str()));
       if(query.isNotEmpty()&&!(label+" "+category+" "+juce::String::fromUTF8(b.metadata.author.c_str())).containsIgnoreCase(query))continue;
-      int group=categories.indexOf(category);if(group<0){group=categories.size();categories.add(category);groups.emplace_back();}
-      juce::PopupMenu actions;actions.addItem(int(i)+100,"Charger",b.checksum>=0);
+      ++matches;menu.addItem(int(i)+100,label,b.checksum>=0);
       bool star=b.checksum>=0&&favorites.contains(juce::String(juce::int64(b.checksum)));
-      actions.addItem(int(i)+2000,star?"Retirer des favoris":"Ajouter aux favoris",b.checksum>=0);
-      groups[size_t(group)].addSubMenu(label,actions);
+      favoriteActions.addItem(int(i)+2000,(star?"Retirer : ":"Ajouter : ")+label,b.checksum>=0);
       if(star)fav.addItem(int(i)+100,label);
     }
-    menu.addItem(1,"Rechercher…");menu.addItem(2,juce::String::fromUTF8("Installer une banque…"));menu.addItem(3,juce::String::fromUTF8("Choisir le dossier…"));menu.addItem(4,juce::String::fromUTF8("Choisir la clé locale…"));menu.addItem(5,juce::String::fromUTF8("Oublier la clé locale"));menu.addSeparator();
+    menu.addSeparator();menu.addItem(1,"Rechercher un instrument…");menu.addItem(3,juce::String::fromUTF8("Changer le dossier de bibliothèque…"));
+    juce::PopupMenu advanced;advanced.addItem(2,juce::String::fromUTF8("Copier une banque dans la bibliothèque…"));advanced.addItem(4,juce::String::fromUTF8("Choisir la clé locale…"));advanced.addItem(5,juce::String::fromUTF8("Oublier la clé locale"));if(favoriteActions.getNumItems()>0)advanced.addSubMenu("Gérer les favoris",favoriteActions);menu.addSubMenu("Gestion avancée",advanced);
     if(fav.getNumItems()>0)menu.addSubMenu("Favoris",fav);
-    for(int i=0;i<categories.size();++i)menu.addSubMenu(categories[i],groups[size_t(i)]);
-    if(categories.isEmpty())menu.addItem(6,"Aucune banque correspondante",false);
-    const int k=selected,o=selectedOsc;
+    if(matches==0)menu.addItem(6,"Aucune banque trouvée dans ce dossier",false);
+    if(!exhaustive)menu.addItem(7,"Recherche limitée : choisissez un dossier plus précis",false);
     auto safe=juce::Component::SafePointer<Editor>(this);
-    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&importButton),[safe,k,o,root,banks=std::move(banks),query](int choice){
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(sourceMenuAnchor()),[safe,k,o,root,banks=std::move(banks),query](int choice){
       if(!safe||choice<=0||root!=Processor::libraryRoot())return;
-      if(choice==1){safe->searchOmnisource();return;}if(choice==2){safe->installOmnisource();return;}if(choice==3){safe->chooseOmnisourceRoot();return;}if(choice==4){safe->chooseOmnisourceKey();return;}
+      if(choice==1){safe->searchOmnisource(k,o);return;}if(choice==2){safe->installOmnisource();return;}if(choice==3){safe->chooseOmnisourceRoot(k,o);return;}if(choice==4){safe->chooseOmnisourceKey();return;}
       if(choice==5){if(!Processor::setLibraryKey({}))juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,"OMNISOURCE",juce::String::fromUTF8("Impossible d’oublier cet emplacement."));return;}
       if(choice>=2000&&size_t(choice-2000)<banks.size()){if(!Processor::toggleLibraryFavorite(banks[size_t(choice-2000)].checksum))juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,"OMNISOURCE","Favori non enregistré.");return;}
       if(choice<100||size_t(choice-100)>=banks.size())return;
@@ -2045,17 +2047,45 @@ class Editor final:public juce::AudioProcessorEditor,public juce::DragAndDropCon
       safe->timerCallback();
     });
   }
-  void importSample(){importAudioSource(selected,selectedOsc,grainPage);}
-  void importAudioSource(int k,int o,bool importGranular){
-    chooser=std::make_unique<juce::FileChooser>("Importer une source audio",juce::File{},"*.wav;*.aif;*.aiff;*.sfz;*.omnisource");
+  void importSample(){showSourceMenu(selected,selectedOsc,grainPage);}
+  void showSourceMenu(int k,int o,bool granular){
+    juce::PopupMenu menu,advanced;menu.setLookAndFeel(&theme);
+    menu.addItem(1,"Charger depuis ma bibliothèque…");
+    menu.addItem(2,"Ouvrir un fichier OMNISOURCE…");
+    menu.addItem(3,"Importer un SFZ et jouer…");
+    menu.addItem(4,"Ouvrir un WAV / AIFF…");
+    menu.addSeparator();menu.addItem(5,"Convertir un SFZ (sans charger)…");
+    menu.addItem(6,"Retrouver une banque : choisir son dossier…");
+    menu.addItem(7,"Retirer la banque de cet oscillateur",p.recalledOmnisource(k,o).isNotEmpty());
+    advanced.addItem(8,"Copier une banque dans la bibliothèque…");advanced.addItem(9,"Choisir la clé locale…");
+    menu.addSubMenu("Gestion avancée",advanced);
     auto safe=juce::Component::SafePointer<Editor>(this);
-    chooser->launchAsync(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles,[safe,k,o,importGranular](const juce::FileChooser& f){
+    menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(sourceMenuAnchor()),[safe,k,o,granular](int choice){
+      if(!safe)return;
+      if(choice==1)safe->browseOmnisource({},k,o);
+      else if(choice==2)safe->importAudioSource(k,o,granular,2);
+      else if(choice==3)safe->importAudioSource(k,o,granular,3);
+      else if(choice==4)safe->importAudioSource(k,o,granular,4);
+      else if(choice==5)safe->importAudioSource(k,o,granular,5);
+      else if(choice==6)safe->chooseOmnisourceRoot(k,o);
+      else if(choice==7){safe->p.rememberOmnisource(k,o,{});safe->timerCallback();}
+      else if(choice==8)safe->installOmnisource();
+      else if(choice==9)safe->chooseOmnisourceKey();
+    });
+  }
+  void importAudioSource(int k,int o,bool importGranular,int kind=0){
+    auto filter=kind==2?"*.omnisource":(kind==3||kind==5)?"*.sfz":kind==4?"*.wav;*.aif;*.aiff":"*.wav;*.aif;*.aiff;*.sfz;*.omnisource";
+    chooser=std::make_unique<juce::FileChooser>(kind==5?"Convertir un SFZ en OMNISOURCE":"Choisir le fichier à ouvrir",kind==2?Processor::libraryRoot():juce::File{},filter);
+    auto safe=juce::Component::SafePointer<Editor>(this);
+    chooser->launchAsync(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles,[safe,k,o,importGranular,kind](const juce::FileChooser& f){
       if(auto* e=safe.getComponent()){
         auto file=f.getResult();if(file==juce::File{})return;
         auto bankFile=file;const bool sfz=file.hasFileExtension("sfz");const bool bank=sfz||file.hasFileExtension("omnisource");
+        if(kind==5&&!sfz){juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,"OMNISOURCE","Sélectionnez un fichier SFZ.");return;}
         auto error=sfz?Processor::convertSfz(file,bankFile):juce::String{};
+        if(kind==5){juce::AlertWindow::showMessageBoxAsync(error.isEmpty()?juce::MessageBoxIconType::InfoIcon:juce::MessageBoxIconType::WarningIcon,"OMNISOURCE",error.isEmpty()?"Banque créée :\n"+bankFile.getFullPathName():error);return;}
         if(error.isEmpty())error=bank?e->p.loadOmnisource(k,o,bankFile,-1,sfz):e->p.loadSample(k,file);
-        if(sfz&&bankFile!=file&&bankFile.hasFileExtension("omnisource")&&(error.isNotEmpty()||e->p.recalledOmnisource(k,o)!=bankFile.getFullPathName()))bankFile.deleteFile();
+        if(sfz&&bankFile!=file&&bankFile.hasFileExtension("omnisource")&&(error.isEmpty()&&e->p.recalledOmnisource(k,o)!=bankFile.getFullPathName()))bankFile.deleteFile();
         if(error.isNotEmpty()){juce::AlertWindow::showMessageBoxAsync(juce::MessageBoxIconType::WarningIcon,"Omniscience",error);return;}
         if(bank)e->activateAcousticImport(k,o);
         if(!bank)e->p.rememberOmnisource(k,o,{});
@@ -2111,8 +2141,8 @@ public:
     for(int o=0;o<5;++o){oscTabs[o].setButtonText("OSC "+juce::String(o+1));oscTabs[o].onClick=[this,o]{bindOsc(o);};add(oscTabs[o]);}
     oscMode.addItemList({"Analogique","Wavetable HD","FM / PM","AM","Sample","Granulaire"},1);add(oscMode);
     oscWave.addItemList({"Sinus","Dent de scie",juce::String::fromUTF8("Carrée"),"Triangle"},1);add(oscWave);
-    importButton.setButtonText("Sources audio...");
-    importButton.onClick=[this]{juce::PopupMenu menu;menu.setLookAndFeel(&theme);menu.addItem(1,"Importer SFZ / OMNISOURCE / WAV / AIFF");menu.addItem(2,juce::String::fromUTF8("Charger OMNISOURCE…"));menu.addItem(3,juce::String::fromUTF8("Retirer OMNISOURCE"),p.recalledOmnisource(selected,selectedOsc).isNotEmpty());menu.addSeparator();menu.addItem(4,juce::String::fromUTF8("Bibliothèque OMNISOURCE…"));menu.addItem(5,juce::String::fromUTF8("Choisir le dossier OMNISOURCE…"));menu.addItem(6,juce::String::fromUTF8("Installer une banque OMNISOURCE…"));menu.addItem(7,juce::String::fromUTF8("Choisir la clé locale…"));auto safe=juce::Component::SafePointer<Editor>(this);menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&importButton),[safe](int choice){if(!safe)return;if(choice==1)safe->importSample();else if(choice==2)safe->inspectOmnisource();else if(choice==4)safe->browseOmnisource();else if(choice==5)safe->chooseOmnisourceRoot();else if(choice==6)safe->installOmnisource();else if(choice==7)safe->chooseOmnisourceKey();else if(choice==3){safe->p.rememberOmnisource(safe->selected,safe->selectedOsc,{});safe->timerCallback();}});};add(importButton);label(sampleLabel,"Aucun sample",11);add(preview);
+    importButton.setButtonText("SOURCES AUDIO...");
+    importButton.onClick=[this]{importSample();};add(importButton);label(sampleLabel,"Aucun sample",11);add(preview);
     tableBox.addItemList({"Historique 16","Factory HD 256","WAV personnel"},1);add(tableBox);tableImport.onClick=[this]{importTable();};add(tableImport);
     preview.onLoopEdit=[this](int handle,float q,bool begin,bool end){
       auto* par=p.state.getParameter(oid(selected,selectedOsc,handle==1?"gStart":"gEnd"));if(!par)return;
@@ -2194,7 +2224,7 @@ public:
     add(studioReturn);studioReturn.onClick=[this]{canvas.setVisible(false);studio->setVisible(true);studio->update(p.patch());};
     studio=std::make_unique<StudioShell>(p);addAndMakeVisible(*studio);canvas.setVisible(false);
     studio->openAdvanced=[this](int page,int k,int o){studio->stopAudition();studio->setVisible(false);canvas.setVisible(true);setLfoPage(false);selectLayer(std::clamp(k,0,3));if(page==1||page==2){grainPage=page==2;setOscPage(true);bindOsc(o);}else if(page==3)setFilterPage(true);else if(page==4||page==5){setLfoPage(true);if(page==4){matrixPage=true;bindMatrix(matrixBank);}else{envPage=true;bindEnvelope(selectedEnv);}setOscPage(false);}else if(page==6||page==7){showNexus(true);if(page==6){fxPage=true;fxRack=k;fxSlot=o;bindFX();nexusVisibility();}}timerCallback();};
-    studio->importAudio=[this](int k,int o){studio->stopAudition();importAudioSource(k,o,false);};
+    studio->importAudio=[this](int k,int o){studio->stopAudition();showSourceMenu(k,o,false);};
     setResizable(true,true);setResizeLimits(900,570,1800,1140);if(auto* c=getConstrainer())c->setFixedAspectRatio(1200./760.);setSize(1200,760);
   }
   #ifdef COSMOS_PRESET_QA

@@ -59,7 +59,21 @@ int main(){
  if(unsetenv("OMNISOURCE_KEY_FILE")!=0)return 20;
  #endif
  if(!lib::verifyBank(dst/renamed))return 21;
- pb::setLocalKeyLocation({});if(lib::verifyBank(dst/renamed))return 17;
+ // User-created folders and nested categories must remain discoverable.
+ auto nested=fs::u8path("Mes instruments/Cello 1/banque.omnisource");
+ fs::create_directories((dst/nested).parent_path());fs::rename(dst/renamed,dst/nested);
+ if(lib::relativeTo(dst,dst/nested)!=nested||lib::resolve(dst,nested)!=fs::canonical(dst/nested))return 22;
+ fs::remove(dst/relative);
+ if(lib::locate(dst,renamed,crc)!=lib::resolve(dst,nested)||lib::locate(dst,{},crc)!=lib::resolve(dst,nested))return 23;
+ if(lib::scan(dst).size()!=1)return 24;
+ fs::copy_file(dst/nested,dst/"duplicate.omnisource");
+ if(lib::locate(dst,{},crc))return 25;
+ fs::remove(dst/"duplicate.omnisource");
+ if(lib::resolve(dst,"Mes instruments/../duplicate.omnisource"))return 26;
+ std::error_code linkError;
+ fs::create_directory_symlink(src,dst/"external-link",linkError);
+ if(!linkError&&(lib::resolve(dst,"external-link/protected.omnisource")||lib::scan(dst).size()!=1))return 27;
+ pb::setLocalKeyLocation({});if(lib::verifyBank(dst/nested))return 17;
  std::cout<<"Library manager: verified install, exact protected bytes, no overwrite, missing/wrong key, CRC relocation, ambiguous refusal, corruption and cleanup PASS\n";
  return 0;
 }

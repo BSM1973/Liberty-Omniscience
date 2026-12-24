@@ -541,6 +541,7 @@ class StudioShell final : public juce::Component, private juce::ListBoxModel {
 public:
  std::function<void(int,int,int)> openAdvanced; // page: 0 layer,1 oscillator,2 grains,3 filters,4 matrix,5 envelopes,6 FX,7 NEXUS
  std::function<void(int,int)> importAudio;
+ juce::Component* audioMenuAnchor(){return &sampleImport;}
  explicit StudioShell(Processor& processor):p(processor),arpPage(processor),multiPage(processor){
   setLookAndFeel(&studioLook);
   addAndMakeVisible(mainPage);addAndMakeVisible(layerPage);addAndMakeVisible(rackPage);addAndMakeVisible(arpPage);addAndMakeVisible(multiPage);
@@ -594,7 +595,7 @@ public:
   const char* modules[]={"WAVE","UNISON","FM","RING MOD","GRAINS"};for(int j=0;j<5;++j)button(layerPage,moduleButtons[j],modules[j],[this,j]{module=j;bindModule();});
   box(layerPage,grainSource,{"Sample personnel","Cosmic Analog","Metal Resonance","Nebula Noise","Crystal Bell"});box(layerPage,grainWindow,{"Hann","Triangle",juce::String::fromUTF8("Trapèze")});add(layerPage,grainFreeze);add(layerPage,grainReverse);add(layerPage,grainSync);
   sourcePreview.onLoopEdit=[this](int handle,float q,bool begin,bool end){auto* par=p.state.getParameter(oid(layer,osc,handle==1?"gStart":"gEnd"));if(!par)return;auto z=p.patch().layer[layer].osc[osc].grain;float v=handle==1?juce::jlimit(0.f,std::max(0.f,z.loopEnd-.001f),q):juce::jlimit(std::min(1.f,z.loopStart+.001f),1.f,q);if(begin)par->beginChangeGesture();par->setValueNotifyingHost(par->convertTo0to1(v));if(end)par->endChangeGesture();};sourceName.setJustificationType(juce::Justification::centred);sourceName.setColour(juce::Label::textColourId,accent());add(layerPage,sourceName);
-  button(layerPage,sampleImport,"SFZ / AUDIO",[this]{if(importAudio)importAudio(layer,osc);});
+  button(layerPage,sampleImport,"SOURCES...",[this]{if(importAudio)importAudio(layer,osc);});
   button(layerPage,oscDetail,"OSC +",[this]{if(openAdvanced)openAdvanced(1,layer,osc);});
   button(layerPage,grainDetail,"GRAINS +",[this]{if(openAdvanced)openAdvanced(2,layer,osc);});
   button(layerPage,filterDetail,"FILTRES +",[this]{if(openAdvanced)openAdvanced(3,layer,osc);});

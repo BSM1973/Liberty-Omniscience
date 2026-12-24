@@ -1,0 +1,7 @@
+# OMNISOURCE v1.3.7 RC1 — SOURCE MENU & LIBRARY RECOVERY
+
+Studio and advanced pages share a source menu: open from catalogue, open OMNISOURCE directly, import SFZ and play, open WAV/AIFF, convert SFZ without loading, choose a relocated library folder, remove current bank; installation and key management in advanced submenu. Conversion-only displays saved file path and keeps existing oscillator unchanged. Successful conversion remains available if subsequent bank playback fails. The catalogue lists instruments directly and retains search and favorites. A newly selected folder opens the catalogue immediately.
+
+The bounded recursive catalogue accepts custom folders such as Mes instruments/Cello 1, retains exact CRC relocation, including saved paths with no prior relative path, refuses ambiguous fallback, respects 1024 examined entries and 12 path components, skips hidden subfolders/symlinks and never follows an external symlink. If scan is incomplete CRC fallback fails closed. No files copied or deleted when selecting folders. Existing restrictions on protected key access, no overwrite, DSP and memory remain.
+
+Linux synthetic native library and professional manager tests passed, including arbitrary nested relocation, missing relative reference, ambiguous CRC and external symlink refusal. Native JUCE builds and physical UI pending. No new test of original Cello audio. No private bank data or keys included.
