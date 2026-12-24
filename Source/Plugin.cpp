@@ -2472,20 +2472,22 @@ bool cosmosTestNativeOmnisource(juce::AudioProcessor& source,juce::AudioProcesso
     std::cout<<"OMNISOURCE Cello artwork fallback, embedded priority, sidebar/source, cache and missing/clear/relink: "<<(artworkOK?"PASS":"FAIL")<<std::endl;
     ok&=artworkOK;
   }
+  auto nativeCheck=[&](bool passed,const char* label){if(!passed)std::cerr<<"OMNISOURCE native QA detail: "<<label<<std::endl;ok&=passed;};
   ok=ok&&writeBank();
+  if(!ok)std::cerr<<"OMNISOURCE native QA detail: initial artwork/fixture"<<std::endl;
   a.setCurrentProgram(0);a.resetFX(); // dry mapping/stereo assertions isolate the sampler
   auto set=[&](const juce::String& key,float value){if(auto* par=a.state.getParameter(key))par->setValueNotifyingHost(par->convertTo0to1(value));else ok=false;};
   for(int k=0;k<4;++k){set(id(k,"enabled"),k==0?1.f:0.f);set(id(k,"gain"),k==0?1.f:0.f);for(int o=0;o<5;++o)set(oid(k,o,"level"),0.f);}
   set(id(0,"pan"),0);set(id(0,"tune"),0);set(id(0,"attack"),.001f);set(id(0,"decay"),.01f);set(id(0,"sustain"),1);set(id(0,"release"),.01f);set(id(0,"fModel"),1);set(id(0,"f2Model"),1);set(id(0,"fTrim"),1);set("master",1);
   // Use oscillator 3 to verify independent addressing, not a layer-wide WAV slot.
   set(oid(0,2,"mode"),4);set(oid(0,2,"tune"),0);set(oid(0,2,"level"),1);
-  ok=a.loadOmnisource(0,2,file).isEmpty()&&ok;
-  auto* bank=a.patch().layer[0].acoustic[2];ok&=bank&&bank!=Processor::missingAcoustic()&&!a.patch().layer[0].acoustic[0];
-  const auto cached=a.acousticBytes;ok=a.loadOmnisource(0,2,file).isEmpty()&&a.acousticBytes==cached&&ok;
+  {auto error=a.loadOmnisource(0,2,file);if(error.isNotEmpty())std::cerr<<"OMNISOURCE native QA detail: load resident: "<<error.toStdString()<<std::endl;nativeCheck(error.isEmpty(),"load resident");}
+  auto* bank=a.patch().layer[0].acoustic[2];nativeCheck(bank&&bank!=Processor::missingAcoustic()&&!a.patch().layer[0].acoustic[0],"independent resident slot");
+  const auto cached=a.acousticBytes;nativeCheck(a.loadOmnisource(0,2,file).isEmpty()&&a.acousticBytes==cached,"resident cache reuse");
   for(int k=1;k<4;++k){const auto duplicate=folder.getChildFile("Duplicate-"+juce::String(k)+".omnisource");
-    ok&=file.copyFileTo(duplicate)&&a.loadOmnisource(k,2,duplicate,-1,true).isEmpty();
-    ok&=a.acousticBytes==cached&&a.recalledOmnisource(k,2)==file.getFullPathName()&&a.acousticSlots[k][2].load()==bank;
-    ok&=duplicate.deleteFile();a.rememberOmnisource(k,2,{});
+    nativeCheck(file.copyFileTo(duplicate)&&a.loadOmnisource(k,2,duplicate,-1,true).isEmpty(),"exact duplicate load");
+    nativeCheck(a.acousticBytes==cached&&a.recalledOmnisource(k,2)==file.getFullPathName()&&a.acousticSlots[k][2].load()==bank,"exact duplicate shared slot");
+    nativeCheck(duplicate.deleteFile(),"duplicate cleanup");a.rememberOmnisource(k,2,{});
   }
 
   auto render=[&](Processor& p,int note,int velocity,double rate){
@@ -2499,43 +2501,49 @@ bool cosmosTestNativeOmnisource(juce::AudioProcessor& source,juce::AudioProcesso
   auto stereo=[](const std::vector<float>& data){double e=0;for(size_t i=0;i<data.size();i+=2)e+=double(data[i]-data[i+1])*(data[i]-data[i+1]);return e;};
   auto low=render(a,60,32,48000),high=render(a,60,100,48000),gap=render(a,61,100,48000);
   set("userOutputGain",12);auto louder=render(a,60,100,48000);
-  ok&=energy(louder)>energy(high)*9.0;
-  ok&=std::all_of(louder.begin(),louder.end(),[](float v){return std::isfinite(v)&&std::abs(v)<=1.f;});
+  nativeCheck(energy(louder)>energy(high)*9.0,"general gain");
+  nativeCheck(std::all_of(louder.begin(),louder.end(),[](float v){return std::isfinite(v)&&std::abs(v)<=1.f;}),"general gain finite bounds");
   set("userOutputGain",0);
   set("acousticOutputGain",12);auto acousticLouder=render(a,60,100,48000);
-  ok&=energy(acousticLouder)>energy(high)*9.0;set("acousticOutputGain",0);
+  nativeCheck(energy(acousticLouder)>energy(high)*9.0,"acoustic output gain");set("acousticOutputGain",0);
 
   // Native APVTS and MULTI independent oscillator controls, recalled with the project.
   set(oid(0,2,"acousticTrim"),6);set(oid(0,2,"acousticDynamics"),.5f);
-  auto custom=render(a,60,100,48000);ok&=energy(custom)>energy(high)*2.0&&a.engine.acousticPeak(0,2)>0&&a.engine.acousticPeak(0,1)==0;
+  auto custom=render(a,60,100,48000);
+  std::cout<<"OMNISOURCE native QA energy low/high/gap/general/acoustic/custom: "<<energy(low)<<' '<<energy(high)<<' '<<energy(gap)<<' '<<energy(louder)<<' '<<energy(acousticLouder)<<' '<<energy(custom)<<" peaks selected/other: "<<a.engine.acousticPeak(0,2)<<' '<<a.engine.acousticPeak(0,1)<<std::endl;
+  nativeCheck(energy(custom)>energy(high)*2.0&&a.engine.acousticPeak(0,2)>0&&a.engine.acousticPeak(0,1)==0,"per oscillator gain and peaks");
   juce::MemoryBlock customState;a.getStateInformation(customState);b.setStateInformation(customState.getData(),int(customState.getSize()));
-  ok&=std::abs(b.readMultiOsc(0,0,2,28)-6.f)<.01f&&std::abs(b.readMultiOsc(0,0,2,29)-.5f)<.01f&&b.readMultiOsc(0,0,1,28)==0.f;
-  auto customRecall=render(b,60,100,48000);for(size_t i=0;i<custom.size();++i)ok&=std::abs(custom[i]-customRecall[i])<1e-6f;
+  std::cout<<"OMNISOURCE native QA recall trim/dynamics/other trim: "<<b.readMultiOsc(0,0,2,28)<<' '<<b.readMultiOsc(0,0,2,29)<<' '<<b.readMultiOsc(0,0,1,28)<<std::endl;
+  nativeCheck(std::abs(b.readMultiOsc(0,0,2,28)-6.f)<.01f&&std::abs(b.readMultiOsc(0,0,2,29)-.5f)<.01f&&b.readMultiOsc(0,0,1,28)==0.f,"per oscillator parameter recall");
+  auto customRecall=render(b,60,100,48000);bool customSame=true;float customDiff=0;
+  for(size_t i=0;i<custom.size();++i){const float d=std::abs(custom[i]-customRecall[i]);customSame&=d<1e-6f;customDiff=std::max(customDiff,d);}
+  std::cout<<"OMNISOURCE native QA custom recall energy/max diff: "<<energy(customRecall)<<' '<<customDiff<<std::endl;
+  nativeCheck(customSame,"per oscillator sample accurate recall");
   set(oid(0,2,"acousticTrim"),0);set(oid(0,2,"acousticDynamics"),0);
-  ok&=energy(low)>1e-8&&stereo(low)<1e-10&&energy(high)>energy(low)&&stereo(high)>1e-8&&energy(gap)<1e-12;
-  for(size_t i=0;i<62;++i)ok&=high[i]==0; // MIDI offset preserved.
+  nativeCheck(energy(low)>1e-8&&stereo(low)<1e-10&&energy(high)>energy(low)&&stereo(high)>1e-8&&energy(gap)<1e-12,"velocity mapping/stereo/gap");
+  {bool same=true;for(size_t i=0;i<62;++i)same&=high[i]==0;nativeCheck(same,"MIDI offset");}
   a.getStateInformation(saved);b.setStateInformation(saved.getData(),int(saved.getSize()));
-  auto restored=render(b,60,100,48000);ok&=b.recalledOmnisource(0,2)==file.getFullPathName()&&energy(restored)>1e-8;
-  for(size_t i=0;i<high.size();++i)ok&=std::abs(high[i]-restored[i])<1e-6f;
-  auto hiRate=render(b,60,100,96000);ok&=energy(hiRate)>1e-8&&stereo(hiRate)>1e-8;
+  auto restored=render(b,60,100,48000);nativeCheck(b.recalledOmnisource(0,2)==file.getFullPathName()&&energy(restored)>1e-8,"resident bank recall");
+  {bool same=true;for(size_t i=0;i<high.size();++i)same&=std::abs(high[i]-restored[i])<1e-6f;nativeCheck(same,"neutral sample accurate recall");}
+  auto hiRate=render(b,60,100,96000);nativeCheck(energy(hiRate)>1e-8&&stereo(hiRate)>1e-8,"96 kHz recall");
   // A different but valid container must not replace the bank referenced by the project.
   hard=makeWave(2,4096,-4096);ok=writeBank()&&ok;
-  b.setStateInformation(saved.getData(),int(saved.getSize()));ok&=b.patch().layer[0].acoustic[2]==Processor::missingAcoustic()&&energy(render(b,60,100,48000))<1e-12;
+  b.setStateInformation(saved.getData(),int(saved.getSize()));nativeCheck(b.patch().layer[0].acoustic[2]==Processor::missingAcoustic()&&energy(render(b,60,100,48000))<1e-12,"changed CRC remains silent");
   // Missing file similarly remains silent and retains the path for manual relink.
   ok=file.deleteFile()&&ok;b.setStateInformation(saved.getData(),int(saved.getSize()));
-  ok&=b.recalledOmnisource(0,2)==file.getFullPathName()&&b.patch().layer[0].acoustic[2]==Processor::missingAcoustic()&&energy(render(b,60,100,48000))<1e-12;
-  ok=a.loadOmnisource(0,2,file).isNotEmpty()&&a.patch().layer[0].acoustic[2]==bank&&ok;
+  nativeCheck(b.recalledOmnisource(0,2)==file.getFullPathName()&&b.patch().layer[0].acoustic[2]==Processor::missingAcoustic()&&energy(render(b,60,100,48000))<1e-12,"missing source remains silent");
+  nativeCheck(a.loadOmnisource(0,2,file).isNotEmpty()&&a.patch().layer[0].acoustic[2]==bank,"failed relink preserves bank");
   // Automatic streaming selection in the actual processor, project recall,
   // and cache ownership. The separate disk QA exercises cold page delivery.
   const auto streamingFile=folder.getChildFile("Streaming.omnisource");
   {auto primary=file;file=streamingFile;hard=makeWave(2,16384,-16384,4500000);ok=writeBank()&&ok;file=primary;}
-  ok=a.loadOmnisource(0,2,streamingFile).isEmpty()&&ok;
+  {auto error=a.loadOmnisource(0,2,streamingFile);if(error.isNotEmpty())std::cerr<<"OMNISOURCE native QA detail: streaming load: "<<error.toStdString()<<std::endl;nativeCheck(error.isEmpty(),"streaming load");}
   const auto* streamedBank=a.patch().layer[0].acoustic[2];
-  ok&=streamedBank&&streamedBank->streamService&&streamedBank->samples.size()==2&&streamedBank->samples[1].pcm.empty();
-  auto streamedPreview=a.omnisourcePreviewSnapshot(0,2);ok&=streamedPreview.available&&std::any_of(streamedPreview.points.begin(),streamedPreview.points.end(),[](float x){return std::isfinite(x)&&std::abs(x)>.01f;});
-  auto diskAudio=render(a,60,100,48000);ok&=energy(diskAudio)>1e-8&&stereo(diskAudio)>1e-8;
+  nativeCheck(streamedBank&&streamedBank->streamService&&streamedBank->samples.size()==2&&streamedBank->samples[1].pcm.empty(),"automatic streaming selection");
+  auto streamedPreview=a.omnisourcePreviewSnapshot(0,2);nativeCheck(streamedPreview.available&&std::any_of(streamedPreview.points.begin(),streamedPreview.points.end(),[](float x){return std::isfinite(x)&&std::abs(x)>.01f;}),"streaming preview");
+  auto diskAudio=render(a,60,100,48000);nativeCheck(energy(diskAudio)>1e-8&&stereo(diskAudio)>1e-8,"streaming audio energy");
   juce::MemoryBlock streamingState;a.getStateInformation(streamingState);b.setStateInformation(streamingState.getData(),int(streamingState.getSize()));
-  auto diskRecall=render(b,60,100,48000);for(size_t i=0;i<diskAudio.size();++i)ok&=std::abs(diskAudio[i]-diskRecall[i])<1e-6f;
+  auto diskRecall=render(b,60,100,48000);{bool same=true;for(size_t i=0;i<diskAudio.size();++i)same&=std::abs(diskAudio[i]-diskRecall[i])<1e-6f;nativeCheck(same,"streaming sample accurate recall");}
   std::cout<<"OMNISOURCE automatic disk streaming and recall: "<<(ok?"passed":"FAILED")<<std::endl;
   a.setStateInformation(originalA.getData(),int(originalA.getSize()));b.setStateInformation(originalB.getData(),int(originalB.getSize()));
   a.releaseResources();b.releaseResources();ok&=a.acousticBytes==0&&b.acousticBytes==0;hard.clear();hard.shrink_to_fit();
