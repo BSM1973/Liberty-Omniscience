@@ -8,6 +8,7 @@
 #include "FactoryPresetDesignGain.h"
 #include "OmnisourceImport.h"
 #include "OmnisourceLibrary.h"
+#include "OmnisourceArtwork.h"
 #include "MultiRenderExchange.h"
 #include "CosmosArp.h"
 #include "CosmosMotion.h"
@@ -338,10 +339,21 @@ public:
   std::pair<juce::String,juce::Image> omnisourceArtwork(int k,int o,const juce::String& previous)const{
     std::lock_guard<std::mutex> lock(omnisourceRecallMutex);
     const auto* bank=acousticSlots[k][o].load(std::memory_order_acquire);
-    auto key=omnisourcePaths[k][o]+":"+juce::String(acousticChecksums[k][o]);
+    const bool loaded=bank&&bank!=missingAcoustic();
+    // Include loaded/missing state so a successfully relinked bank refreshes even at identical path/CRC.
+    auto key=omnisourcePaths[k][o]+":"+juce::String(acousticChecksums[k][o])+(loaded?":loaded":":missing");
     if(key==previous)return {key,{}};
-    if(!bank||bank->artwork.empty())return {key,{}};
-    return {key,juce::ImageFileFormat::loadFrom(bank->artwork.data(),bank->artwork.size())};
+    if(!loaded)return {key,{}};
+    if(!bank->artwork.empty()){
+      auto embedded=juce::ImageFileFormat::loadFrom(bank->artwork.data(),bank->artwork.size());
+      if(embedded.isValid())return {key,embedded};
+    }
+    const auto stem=juce::File(omnisourcePaths[k][o]).getFileNameWithoutExtension().toStdString();
+    if(cosmos::artwork::celloName(bank->metadata.name)||cosmos::artwork::celloName(stem)){
+      static const auto illustration=juce::ImageFileFormat::loadFrom(cosmos::artwork::celloArtworkJpeg,sizeof(cosmos::artwork::celloArtworkJpeg));
+      return {key,illustration};
+    }
+    return {key,{}};
   }
   juce::String loadOmnisource(int k,int o,const juce::File& file,juce::int64 expected=-1,bool reuseGenerated=false){
     if(k<0||k>=4||o<0||o>=5)return "Oscillateur invalide."; 
@@ -2339,6 +2351,47 @@ bool cosmosTestNativeOmnisource(juce::AudioProcessor& source,juce::AudioProcesso
   bool ok=encodeMetadata(metadata,meta);
   auto writeBank=[&](){std::ofstream out(std::filesystem::u8path(file.getFullPathName().toStdString()),std::ios::binary|std::ios::trunc);
     std::array<Payload,4> payloads{{{Kind::manifest,1,meta},{Kind::mapping,2,mapping},{Kind::audio,3,soft},{Kind::audio,4,hard}}};return writeVerified(out,payloads);};
+  // Independent synthetic artwork fixtures: no private sample or production bank needed.
+  {
+    auto check=std::make_unique<Processor>();check->setCurrentProgram(0);
+    auto* mode=check->state.getParameter(oid(0,0,"mode"));mode->setValueNotifyingHost(mode->convertTo0to1(4.f));
+    auto panel=std::make_unique<StudioShell>(*check);panel->setSize(1200,760);
+    auto photoDir=juce::File::getCurrentWorkingDirectory().getChildFile("cosmos-ui-qa");
+    bool artworkOK=photoDir.createDirectory().wasOk();
+    const auto fallbackFile=folder.getChildFile("Cello_Solo_1.omnisource"),customFile=folder.getChildFile("Custom_Cello.omnisource"),otherFile=folder.getChildFile("Piano.omnisource");
+    auto writeArtBank=[&](const juce::File& path,const std::string& name,bool embedded){
+      std::vector<uint8_t> header,pngBytes;Metadata m{name,"Acoustic","Liberty Music Software","Synthetic artwork QA",embedded?5u:0u,0};
+      if(!encodeMetadata(m,header))return false;
+      std::vector<Payload> payloads{{Kind::manifest,1,header},{Kind::mapping,2,mapping},{Kind::audio,3,soft},{Kind::audio,4,hard}};
+      if(embedded){
+        juce::Image image(juce::Image::RGB,24,16,true);image.clear(image.getBounds(),juce::Colours::red);
+        juce::MemoryOutputStream bytes;juce::PNGImageFormat png;if(!png.writeImageToStream(image,bytes))return false;
+        const auto* begin=static_cast<const uint8_t*>(bytes.getData());pngBytes.assign(begin,begin+bytes.getDataSize());
+        payloads.push_back({Kind::image,5,pngBytes});
+      }
+      std::ofstream out(std::filesystem::u8path(path.getFullPathName().toStdString()),std::ios::binary);
+      return writeVerified(out,payloads);
+    };
+    artworkOK&=writeArtBank(fallbackFile,"Cello Solo 1",false)&&writeArtBank(customFile,"Cello with embedded artwork",true)&&writeArtBank(otherFile,"Piano",false);
+    artworkOK&=check->loadOmnisource(0,0,fallbackFile).isEmpty();
+    auto fallback=check->omnisourceArtwork(0,0,{});
+    artworkOK&=fallback.second.isValid()&&fallback.second.getWidth()==768&&fallback.second.getHeight()==512;
+    artworkOK&=!check->omnisourceArtwork(0,0,fallback.first).second.isValid();
+    artworkOK&=panel->qualifySelectedArtwork(0,0,true,photoDir.getChildFile("studio-cello-artwork.png"));
+    artworkOK&=check->loadOmnisource(0,0,customFile).isEmpty();
+    auto custom=check->omnisourceArtwork(0,0,{});
+    artworkOK&=custom.second.isValid()&&custom.second.getWidth()==24&&custom.second.getHeight()==16&&custom.second.getPixelAt(0,0)==juce::Colours::red;
+    artworkOK&=panel->qualifySelectedArtwork(0,0,true);
+    artworkOK&=check->loadOmnisource(0,0,otherFile).isEmpty()&&!check->omnisourceArtwork(0,0,{}).second.isValid();
+    artworkOK&=panel->qualifySelectedArtwork(0,0,false);
+    check->rememberOmnisource(0,0,fallbackFile.getFullPathName());
+    artworkOK&=!check->omnisourceArtwork(0,0,{}).second.isValid()&&panel->qualifySelectedArtwork(0,0,false);
+    artworkOK&=check->loadOmnisource(0,0,fallbackFile).isEmpty()&&panel->qualifySelectedArtwork(0,0,true);
+    check->rememberOmnisource(0,0,{});
+    artworkOK&=panel->qualifySelectedArtwork(0,0,false);
+    std::cout<<"OMNISOURCE Cello artwork fallback, embedded priority, sidebar/source, cache and missing/clear/relink: "<<(artworkOK?"PASS":"FAIL")<<std::endl;
+    ok&=artworkOK;
+  }
   ok=ok&&writeBank();
   a.setCurrentProgram(0);a.resetFX(); // dry mapping/stereo assertions isolate the sampler
   auto set=[&](const juce::String& key,float value){if(auto* par=a.state.getParameter(key))par->setValueNotifyingHost(par->convertTo0to1(value));else ok=false;};

@@ -15,7 +15,7 @@ import zipfile
 from calibrate_factory_design import verify_frozen
 
 ROOT = Path(__file__).resolve().parents[1]
-LOCK = ROOT / "docs" / "OMNISOURCE-v1.3.3-lock.json"
+LOCK = ROOT / "docs" / "OMNISOURCE-v1.3.4-lock.json"
 
 def git(*args):
     return subprocess.check_output(["git", "-C", str(ROOT), *args], text=True).strip()
@@ -29,10 +29,10 @@ def load_lock():
     for identity in ("BUNDLE_ID com.libertymusicsoftware.omniscience", "PLUGIN_MANUFACTURER_CODE Lbty", "PLUGIN_CODE Omns"):
         if identity not in cmake:
             raise ValueError("Plugin identity changed: " + identity)
-    previous = json.loads((ROOT / "docs" / "OMNISOURCE-v1.3.2-lock.json").read_text(encoding="utf-8"))
+    previous = json.loads((ROOT / "docs" / "OMNISOURCE-v1.3.3-lock.json").read_text(encoding="utf-8"))
     prev, now = previous["source_git_blobs"], manifest["source_git_blobs"]
     changed = sorted(k for k in prev.keys() | now.keys() if prev.get(k) != now.get(k))
-    if changed != manifest["reviewed_changes"] or changed != ["Source/OmnisourceLibrary.h","Source/OmnisourceProtected.h","Source/Plugin.cpp"]:
+    if changed != manifest["reviewed_changes"] or changed != ["Source/CosmosStudioUI.h","Source/OmnisourceArtwork.h","Source/Plugin.cpp"]:
         raise ValueError("Unexpected change outside reviewed correction scope")
     evidence = manifest["previous_candidate"]
     if (evidence["release"], evidence["candidate"]) != (previous["release"], previous["candidate"]):
@@ -146,7 +146,7 @@ def package_manifest(manifest, archive, platform, output):
         "previous_gm_run": manifest["baseline_ci"],
         "distribution": "development archive; not a signed/notarized installer",
         "design_calibration_stage": manifest["design_calibration"]["stage"],
-        "physical_evidence": "v1.3.3 requires native UI, physical musical and audio-device validation; library manager tested with synthetic fixtures; no private bank or production keys bundled",
+        "physical_evidence": "v1.3.4 requires physical UI and musical validation; artwork recovery tested with synthetic containers, no private bank or production keys bundled",
     }
     output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     print("Release candidate package manifest written:", output)

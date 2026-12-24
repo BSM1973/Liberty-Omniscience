@@ -1,4 +1,4 @@
-// Artwork is original procedural illustration until a real source image is supplied.
+// Artwork uses embedded images first and original instrument illustrations as a fallback.
 class CosmosSourceArt final:public juce::Component{
  int kind=0,variant=0;juce::String source;juce::Image picture;
 public:
@@ -398,9 +398,13 @@ class StudioShell final : public juce::Component, private juce::ListBoxModel {
   if(sort.getSelectedId()==2)std::stable_sort(visible.begin(),visible.end(),[](int a,int b){return presetName(a).compareNatural(presetName(b))<0;});else if(sort.getSelectedId()==3)std::stable_sort(visible.begin(),visible.end(),[](int a,int b){return presetName(a).compareNatural(presetName(b))>0;});
   list.updateContent();list.deselectAllRows();selecting=false;shownProgram=-1;syncPreset();
  }
+ void restoreFactoryArtwork(){
+  int program=p.getCurrentProgram();int c=program>=200&&program<270?10:(program%100)/10;if(program>=270)c=(program-270)/10;
+  presetArt.set(c,program%10);
+ }
  void syncPreset(){
   const int program=p.getCurrentProgram();if(program==shownProgram)return;shownProgram=program;
-  patchName.setText(p.getProgramName(program),juce::dontSendNotification);favorite.setToggleState(p.browserFavorites[program].load(),juce::dontSendNotification);int c=program>=200&&program<270?10:(program%100)/10;if(program>=270)c=(program-270)/10;presetArt.set(c,program%10);metadata.setText(juce::String(visible.size())+juce::String::fromUTF8(" / 370  •  ")+(c==10?juce::String("Filtres"):juce::String(categories[c])),juce::dontSendNotification);selecting=true;
+  patchName.setText(p.getProgramName(program),juce::dontSendNotification);favorite.setToggleState(p.browserFavorites[program].load(),juce::dontSendNotification);int c=program>=200&&program<270?10:(program%100)/10;if(program>=270)c=(program-270)/10;restoreFactoryArtwork();displayedBankArt.clear();metadata.setText(juce::String(visible.size())+juce::String::fromUTF8(" / 370  •  ")+(c==10?juce::String("Filtres"):juce::String(categories[c])),juce::dontSendNotification);selecting=true;
   auto it=std::find(visible.begin(),visible.end(),program);
   if(it!=visible.end())list.selectRow(int(it-visible.begin()),true,true);else list.deselectAllRows();selecting=false;
  }
@@ -612,12 +616,21 @@ public:
  void update(const cosmos::Patch& patch){
   auto meter=[](float amplitude){const float db=juce::Decibels::gainToDecibels(amplitude,-100.f);return db<=-99.f?juce::String("--"):juce::String(db,0);};const bool multiMuted=p.multiOn.load()&&(p.multi[0].gain.load()<=0.f||!p.multiAudible(0));outputControl.setButtonText((multiMuted?juce::String("MULTI 1 MUET | "):p.multiOn.load()?juce::String("MULTI | "):juce::String("SORTIE | "))+"G "+meter(p.finalOutputPeakL.load())+" D "+meter(p.finalOutputPeakR.load())+" dBFS");outputControl.setColour(juce::TextButton::buttonColourId,multiMuted?juce::Colour(0xff733b32):juce::Colour(0xff233a4b));
   if(page==3)arpPage.update();if(page==4)multiPage.update();syncPreset();favorite.setToggleState(p.browserFavorites[p.getCurrentProgram()].load(),juce::dontSendNotification);
+  // The selected loaded acoustic source also replaces the factory illustration in the library sidebar.
+  const auto& selectedLayer=patch.layer[layer];
+  const bool selectedBank=selectedLayer.osc[osc].mode==cosmos::OscMode::sample&&selectedLayer.acoustic[osc]!=nullptr;
+  if(selectedBank){
+   auto art=p.omnisourceArtwork(layer,osc,displayedBankArt);
+   if(art.first!=displayedBankArt){
+    displayedBankArt=art.first;sourceArt.setBank(art.first,art.second);
+    if(art.second.isValid())presetArt.setBank(art.first,art.second);else restoreFactoryArtwork();
+   }
+  }else if(displayedBankArt.isNotEmpty()){
+   displayedBankArt.clear();restoreFactoryArtwork();sourceArt.setBank({},{});
+  }
   if(page==1){const auto& l=patch.layer[layer];lfoGraph.update(patch.lfo[lfo],p.lfoPhaseView[lfo].load());miniFilter.update(l.filter1,l.filter2,p.getSampleRate()>0?p.getSampleRate():48000.);std::array<float,4> values{};for(int j=0;j<4;++j)if(auto* par=p.state.getParameter(id(layer,keys[j+4])))values[j]=par->getValue();adsrGraph.update(values);auto o=l.osc[osc];Processor::SamplePreviewSnapshot waveform;if(o.mode==cosmos::OscMode::sample||o.mode==cosmos::OscMode::granular)waveform=p.samplePreviewSnapshot(layer,o.mode==cosmos::OscMode::granular?o.grain.source:0);
    std::array<float,16> positions{};for(int i=0;i<16;++i)positions[i]=p.grainView[layer][osc][i].load(std::memory_order_relaxed);
-   sourcePreview.update(o,waveform.points,waveform.available,positions);bool audio=o.mode==cosmos::OscMode::sample||o.mode==cosmos::OscMode::granular;sourceArt.setVisible(audio);sourcePreview.setBounds(audio?juce::Rectangle<int>(535,407,333,37):juce::Rectangle<int>(535,305,333,139));if(audio&&o.mode==cosmos::OscMode::sample&&l.acoustic[osc]){
-    auto art=p.omnisourceArtwork(layer,osc,displayedBankArt);
-    if(art.first!=displayedBankArt){displayedBankArt=art.first;sourceArt.setBank(art.first,art.second);}
-   }else{displayedBankArt.clear();if(audio)sourceArt.set(o.mode==cosmos::OscMode::granular&&o.grain.source?10+o.grain.source:15,0,o.mode==cosmos::OscMode::granular&&o.grain.source?juce::String{}:p.sampleArtworkPath(layer));}
+   sourcePreview.update(o,waveform.points,waveform.available,positions);bool audio=o.mode==cosmos::OscMode::sample||o.mode==cosmos::OscMode::granular;sourceArt.setVisible(audio);sourcePreview.setBounds(audio?juce::Rectangle<int>(535,407,333,37):juce::Rectangle<int>(535,305,333,139));if(!selectedBank&&audio)sourceArt.set(o.mode==cosmos::OscMode::granular&&o.grain.source?10+o.grain.source:15,0,o.mode==cosmos::OscMode::granular&&o.grain.source?juce::String{}:p.sampleArtworkPath(layer));
    juce::String title=oscModeBox.getText();if(o.mode==cosmos::OscMode::sample||o.mode==cosmos::OscMode::granular)title=o.mode==cosmos::OscMode::sample&&l.acoustic[osc]?p.omnisourceName(layer,osc):o.grain.source&&o.mode==cosmos::OscMode::granular?juce::String("Source granulaire d'usine"):p.sampleName(layer);else if(o.mode==cosmos::OscMode::wavetable)title=o.tableSource==2?p.tableName(layer):juce::String(juce::String::fromUTF8("Wavetable • "))+oscWaveBox.getText();else title+=juce::String::fromUTF8(" • ")+oscWaveBox.getText();sourceName.setText(title,juce::dontSendNotification);
   }
   if(page==2){p.studioSpectrumBank.store(rack*2+bank);for(int j=0;j<4;++j){refreshRackRow(j);int slot=bank*4+j,t=rows[j].displayedType;const auto& z=patch.fx[rack].slots[slot];juce::String readout;float a=z.a;double bpm=p.studioTempo.load();if(t>=49&&t<=63)readout=juce::String(cosmos::delaySeconds(a,z.sync,bpm)*1000,0)+" ms (cible)";else if(t>=64&&t<=78)readout="RT60 cible "+juce::String(std::clamp(.25f*std::exp2(5*a)*cosmos::reverbProfiles[t-64].decay,.12f,24.f),2)+" s";else if(cosmos::creativeSpectral(t))readout="FFT "+juce::String(cosmos::fftSize(z.fftQuality));else if(t>=19&&t<=28)readout="FIR "+juce::String(1<<z.quality)+"x";else if(signatureModulation(t))readout=juce::String(cosmos::modulationHz(a,z.sync,bpm),2)+" Hz";else readout=juce::String::fromUTF8(studioFxFace(t).family);std::array<float,24> spec{};if(cosmos::creativeSpectral(t))for(int b=0;b<24;++b)spec[b]=p.studioSpectrum[rack][slot][b].load(std::memory_order_relaxed);rows[j].meter.update(t,z.enabled,p.fxPeakView[rack][slot].load(),p.fxReductionView[rack][slot].load(),readout,spec,p.fxPhaseView[rack][slot].load(),p.fxCorrView[rack][slot].load());}repaint(280,240,908,444);}else p.studioSpectrumBank.store(-1);
@@ -626,7 +639,7 @@ public:
   g.fillAll(bg());
   frame(g,{4,4,260,748},{},juce::Colour(0xff292c36));
   textAt(g,juce::String::fromUTF8("BIBLIOTHÈQUE"),16,10,236,32,17.f);textAt(g,"COLLECTION",14,47,236,18,11.f);textAt(g,juce::String::fromUTF8("CATÉGORIE"),14,99,236,18,11.f);
-  // The artwork component displays the selected patch category; no unsupported acoustic-source claim.
+  // Factory art is restored when no selected loaded acoustic image is available.
   g.setGradientFill(juce::ColourGradient(juce::Colour(0xff333d6b),272,4,juce::Colour(0xff242a4a),1196,155,false));g.fillRoundedRectangle(272,4,924,151,5);
   textAt(g,"LIBERTY MUSIC SOFTWARE",288,12,276,22,12.f,accent());
   textAt(g,"O M N I S C I E N C E",377,36,715,48,32.f);
@@ -706,6 +719,18 @@ public:
   }
   for(int i=0;i<18;++i){key(fxKeys[i])->setValueNotifyingHost(saved[i]);}bindRack();juce::Logger::writeToLog(ok?"Studio FX PLUS binding/profile QA passed":"Studio FX PLUS binding/profile QA FAILED");return ok;
  }
+#if defined(COSMOS_PRESET_QA)
+ bool qualifySelectedArtwork(int k,int o,bool expected,const juce::File& screenshot={}){
+  layer=k;osc=o;bindLayer();showPage(1);update(p.patch());
+  bool ok=presetArt.hasPhoto()==expected&&sourceArt.hasPhoto()==expected;
+  if(expected)ok&=sourceArt.isVisible()&&!sourceArt.getBounds().intersects(sourcePreview.getBounds());
+  if(screenshot!=juce::File{}){
+   auto img=createComponentSnapshot(getLocalBounds());juce::FileOutputStream stream(screenshot);juce::PNGImageFormat png;
+   ok&=stream.openedOk()&&png.writeImageToStream(img,stream);
+  }
+  return ok;
+ }
+#endif
  bool qualify(const juce::File& dir,int width){
   bool ok=qualifyBindings();if(width==1200){ok&=qualifyRackPlus();ok&=qualifyRackMove();}library.setSelectedId(1,juce::dontSendNotification);category.setSelectedId(1,juce::dontSendNotification);query.clear();refreshList();ok&=visible.size()==370;query.setText("Dawn",false);refreshList();ok&=!visible.empty()&&visible.size()<370;query.clear();const bool old=p.browserFavorites[0].load();p.browserFavorites[0].store(true);onlyFavorites.setToggleState(true,juce::dontSendNotification);refreshList();ok&=std::find(visible.begin(),visible.end(),0)!=visible.end();for(int index:visible)ok&=p.browserFavorites[index].load();p.browserFavorites[0].store(old);onlyFavorites.setToggleState(false,juce::dontSendNotification);refreshList();for(int i=0;i<10;++i){if(i==0)showPage(0);else if(i==5){rack=4;bank=0;bindRack();showPage(2);}else{layer=i<=4?i-1:0;osc=0;module=i>=6?i-5:0;bindLayer();showPage(1);}
    update(p.patch());auto* panel=page==0?&mainPage:page==1?&layerPage:&rackPage;
