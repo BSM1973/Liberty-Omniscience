@@ -12,6 +12,7 @@
 #include <memory>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 namespace cosmos::omnisource::protected_bank {
 inline constexpr uint64_t chunkBytes=65536, maxPlain=64ull*1024*1024*1024;
 inline constexpr size_t tagBytes=16, headerBytes=56;
@@ -31,9 +32,17 @@ inline bool readKey(const std::filesystem::path& path,Key& key){
  std::ifstream in(path,std::ios::binary);
  return bool(in.read(reinterpret_cast<char*>(key.bytes.data()),key.bytes.size()))&&in.peek()==std::char_traits<char>::eof();
 }
+// Settings contain only the path, never key bytes. Access is non-audio-thread only.
+inline std::mutex keyLocationMutex;
+inline std::filesystem::path localKeyLocation;
+inline void setLocalKeyLocation(const std::filesystem::path& path){
+ std::lock_guard<std::mutex> lock(keyLocationMutex);localKeyLocation=path;
+}
 inline bool configuredKey(Key& key){
  const auto* path=std::getenv("OMNISOURCE_KEY_FILE");
- return path&&*path&&readKey(std::filesystem::u8path(path),key);
+ if(path&&*path)return readKey(std::filesystem::u8path(path),key);
+ std::lock_guard<std::mutex> lock(keyLocationMutex);
+ return !localKeyLocation.empty()&&readKey(localKeyLocation,key);
 }
 inline void put64(uint8_t* p,uint64_t v){for(int i=0;i<8;++i)p[i]=uint8_t(v>>(8*i));}
 inline uint64_t get64(const uint8_t* p){uint64_t v=0;for(int i=0;i<8;++i)v|=uint64_t(p[i])<<(8*i);return v;}

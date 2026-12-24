@@ -77,4 +77,52 @@ inline std::vector<Bank> scan(const fs::path& root) {
     std::sort(result.begin(),result.end(),[](const auto& a,const auto& b){return a.relative<b.relative;});
     return result;
 }
+
+// Full CRC (and GCM tags for protected containers). No extraction or decoding to disk.
+inline bool verifyBank(const fs::path& file, uint32_t* checksum=nullptr) {
+    bool encrypted=false;auto in=protected_bank::open(file,encrypted);
+    std::vector<Entry> index;uint32_t crc=0;
+    if(!in||!openVerified(*in,index,&crc))return false;
+    auto manifest=std::find_if(index.begin(),index.end(),[](auto e){return e.kind==Kind::manifest;});
+    if(manifest==index.end()||manifest->size>8192)return false;
+    std::vector<uint8_t> bytes(size_t(manifest->size));Metadata m;
+    if(!readSlice(*in,*manifest,0,bytes)||!decodeMetadata(bytes,m)||!metadataReferences(m,index))return false;
+    if(checksum)*checksum=crc;return true;
+}
+inline std::optional<fs::path> locate(const fs::path& root,const fs::path& relative,int64_t checksum){
+    if(checksum<0)return resolve(root,relative);
+    if(auto bank=inspect(root,relative);bank&&bank->checksum==checksum)return resolve(root,relative);
+    std::optional<fs::path> match;
+    for(const auto& bank:scan(root))if(bank.checksum==checksum){
+        if(match)return {}; // ambiguous: never choose silently
+        match=resolve(root,bank.relative);
+    }
+    return match;
+}
+enum class InstallResult { success, invalid, unavailable, exists, io, integrity };
+// Stage within destination directory, then publish by exclusive hard link (no overwrite).
+// Filesystems without hard-link support fail safely; source and installed banks stay intact.
+inline InstallResult install(const fs::path& root,const fs::path& source,const fs::path& relative){
+    std::error_code ec;
+    if(!root.is_absolute()||!validRelative(relative)||!fs::is_regular_file(source,ec)||ec)return InstallResult::invalid;
+    auto base=fs::canonical(root,ec);if(ec)return InstallResult::unavailable;
+    auto dir=base/relative.parent_path();
+    fs::create_directories(dir,ec);if(ec)return InstallResult::unavailable;
+    auto actual=fs::canonical(dir,ec);if(ec||actual!=dir)return InstallResult::unavailable;
+    auto dest=base/relative;
+    if(fs::exists(fs::symlink_status(dest,ec)))return InstallResult::exists;
+    // Create a unique staging directory atomically; do not follow a preexisting symlink.
+    std::array<unsigned char,16> random{};
+    if(RAND_bytes(random.data(),int(random.size()))!=1)return InstallResult::io;
+    std::string name=".install-";constexpr char hex[]="0123456789abcdef";
+    for(auto byte:random){name+=hex[byte>>4];name+=hex[byte&15];}
+    auto stage=dir/name;ec.clear();if(!fs::create_directory(stage,ec)||ec)return InstallResult::io;
+    struct Cleanup{fs::path path;~Cleanup(){std::error_code e;fs::remove_all(path,e);}} cleanup{stage};
+    auto copy=stage/"bank.omnisource";
+    if(!fs::copy_file(source,copy,fs::copy_options::none,ec)||ec)return InstallResult::io;
+    if(!verifyBank(copy))return InstallResult::integrity;
+    fs::create_hard_link(copy,dest,ec);
+    if(ec)return fs::exists(fs::symlink_status(dest))?InstallResult::exists:InstallResult::io;
+    return InstallResult::success;
+}
 }
