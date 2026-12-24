@@ -32,13 +32,16 @@ struct MultisampleVoice {
  double envTime=0,envStep=0,attack=0,decay=0,sustain=1,releaseTime=0,attackShape=0,releaseFrom=1,envelope=1,panL=1,panR=1,bendUp=200,bendDown=-200;
  bool shaped=false;
  bool active=false,released=false,finishOverlap=false;LoopMode loop=LoopMode::noLoop;
- bool start(SampleView s,const SfzRegion& region,int note,double outputRate,int velocity=127){
+ bool start(SampleView s,const SfzRegion& region,int note,double outputRate,int velocity=127,double outerVelocity=1.){
   *this={};
   if(!validRegionPlayback(s,region)||region.root<0||region.root>127||note<0||note>127||!std::isfinite(outputRate)||outputRate<8000||outputRate>384000)return false;
   sample=s;position=double(region.offset);limit=double(region.end==unspecifiedFrame?s.frames():region.end+1);
   loop=region.loop;if(loop!=LoopMode::noLoop){loopBegin=double(region.loopStart);loopLimit=double(region.loopEnd+1);overlap=region.crossfadeSeconds*s.rate;}
   step=double(s.rate)/outputRate*std::exp2((double(note-region.root)+region.tune/100.)/12.0);
-  gain=std::pow(10.,region.volume/20.);if(region.hasCurve)gain*=region.velocityCurve[std::clamp(velocity,1,127)];
+  gain=std::pow(10.,region.volume/20.)*region.velocityAmplitude(velocity);
+  // The host synth already multiplies every layer by note velocity. Only
+  // explicit SFZ tracking replaces that legacy factor; other regions are unchanged.
+  if(region.hasVeltrack())gain/=std::clamp(outerVelocity,1./127.,1.);
   panL=1.-std::max(0.,region.pan/100.);panR=1.+std::min(0.,region.pan/100.);
   bendUp=region.bendUp;bendDown=region.bendDown;
   shaped=region.hasEnvelope;attack=region.attack;decay=region.decay;sustain=region.sustain/100.;releaseTime=region.release;attackShape=region.attackShape;

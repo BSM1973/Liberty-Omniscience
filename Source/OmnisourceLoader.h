@@ -197,20 +197,20 @@ inline double performanceRandom(uint64_t seed){
  seed+=0x9e3779b97f4a7c15ull;seed=(seed^(seed>>30))*0xbf58476d1ce4e5b9ull;seed=(seed^(seed>>27))*0x94d049bb133111ebull;seed^=seed>>31;
  return double(seed>>11)*(2./9007199254740992.)-1.;
 }
-inline bool startRegionVoice(const LoadedInstrument& bank,int region,int note,int velocity,double rate,MultisampleVoice& voice,const PerformanceContext& ctx){
+inline bool startRegionVoice(const LoadedInstrument& bank,int region,int note,int velocity,double rate,MultisampleVoice& voice,const PerformanceContext& ctx,double outerVelocity=1.){
  voice.stop();
  if(region<0||size_t(region)>=bank.regionSamples.size())return false;
  auto sample=bank.regionSamples[size_t(region)];if(sample>=bank.samples.size())return false;
  const auto& r=bank.regions[size_t(region)];
- if(!voice.start(bank.samples[sample].view(),r,note,rate,velocity))return false;
+ if(!voice.start(bank.samples[sample].view(),r,note,rate,velocity,outerVelocity))return false;
  const auto seed=ctx.seed+uint64_t(region)*0x9e3779b97f4a7c15ull;
  if(r.pitchRandom>0)voice.step*=std::exp2(performanceRandom(seed)*r.pitchRandom/1200.);
  if(r.ampRandom>0)voice.gain*=std::pow(10.,performanceRandom(seed^0x83a12345ull)*r.ampRandom/20.);
  return true;
 }
-inline bool startInstrumentVoice(const LoadedInstrument& bank,int note,int velocity,double rate,MultisampleVoice& voice,Trigger trigger=Trigger::attack,const PerformanceContext* context=nullptr){
+inline bool startInstrumentVoice(const LoadedInstrument& bank,int note,int velocity,double rate,MultisampleVoice& voice,Trigger trigger=Trigger::attack,const PerformanceContext* context=nullptr,double outerVelocity=1.){
  PerformanceContext fallback{bank.switchDefault,0,false,0};const auto& ctx=context?*context:fallback;
- return startRegionVoice(bank,performanceRegion(bank,note,velocity,trigger,ctx),note,velocity,rate,voice,ctx);
+ return startRegionVoice(bank,performanceRegion(bank,note,velocity,trigger,ctx),note,velocity,rate,voice,ctx,outerVelocity);
 }
 // PCM views are pinned by the processor cache until quiescent reset.
 // A rapid replacement during a fade uses the last rendered sample as its
@@ -223,7 +223,7 @@ struct AcousticPlayback {
  void startLayers(Trigger trigger,MultisampleVoice& first,std::array<MultisampleVoice,23>& extra,unsigned& count){
   count=0;first.stop();
   if(!bank||bank->isSwitch(key))return;
-  if(!bank->layered){startInstrumentVoice(*bank,key,vel,outputRate,first,trigger,&performance);return;}
+  if(!bank->layered){startInstrumentVoice(*bank,key,vel,outputRate,first,trigger,&performance,outerVelocity);return;}
   if(key<0||key>127)return;
   for(auto p=bank->candidateOffsets[key];p<bank->candidateOffsets[key+1];++p){
    int i=bank->candidates[p];const auto& r=bank->regions[i];
@@ -231,16 +231,16 @@ struct AcousticPlayback {
    if(r.trigger!=trigger&&!(trigger==Trigger::attack&&contextual&&(performance.legato==(r.trigger==Trigger::legato))))continue;
    if(vel<r.lowVel||vel>r.highVel||(r.switchLast>=0&&r.switchLast!=performance.switchKey)||int(performance.sequence%uint32_t(r.seqLength))+1!=r.seqPosition)continue;
    if(count>=24)break;
-   auto& voice=count?extra[count-1]:first;if(startRegionVoice(*bank,i,key,vel,outputRate,voice,performance))++count;
+   auto& voice=count?extra[count-1]:first;if(startRegionVoice(*bank,i,key,vel,outputRate,voice,performance,outerVelocity))++count;
   }
   if(count)--count;
  }
- int key=0,vel=0;double outputRate=48000;bool released=false;PerformanceContext performance{};
+ int key=0,vel=0;double outputRate=48000,outerVelocity=1.;bool released=false;PerformanceContext performance{};
  float lastL=0,lastR=0,fromL=0,fromR=0;
  int remaining=0,length=0;
  bool liveOutgoing=false;
  void reset(){bank=nullptr;current={};outgoing={};releaseSample={};attacks=releases=0;key=vel=remaining=length=0;released=liveOutgoing=false;lastL=lastR=fromL=fromR=0;}
- void select(const LoadedInstrument& next,int note,int velocity,double rate,bool alreadyReleased=false,const PerformanceContext* context=nullptr){
+ void select(const LoadedInstrument& next,int note,int velocity,double rate,bool alreadyReleased=false,const PerformanceContext* context=nullptr,double velocityGain=1.){
   if(bank==&next)return;
   const bool first=bank==nullptr;
   if(bank){
@@ -248,7 +248,7 @@ struct AcousticPlayback {
    outgoing=liveOutgoing?current:MultisampleVoice{};
    length=std::max(2,int(rate*.005));remaining=length;
   }
-  bank=&next;key=note;vel=velocity;outputRate=rate;releaseSample={};releases=0;performance=context?*context:PerformanceContext{next.switchDefault,0,false,0};
+  bank=&next;key=note;vel=velocity;outputRate=rate;outerVelocity=velocityGain;releaseSample={};releases=0;performance=context?*context:PerformanceContext{next.switchDefault,0,false,0};
   startLayers(Trigger::attack,current,extraAttack,attacks);
   if(alreadyReleased||released){released=false;if(first)release();else{released=true;current.release();for(unsigned i=0;i<attacks;++i)extraAttack[i].release();}}
  }

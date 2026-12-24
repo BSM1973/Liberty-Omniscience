@@ -62,6 +62,7 @@ inline bool importSfz(const std::filesystem::path& source,std::ostream& out,
    if(!r.groupLabel.empty())mapping<<" group_label="<<r.groupLabel;
    if(r.extended)mapping<<" volume="<<r.volume<<" tune="<<r.tune<<" pan="<<r.pan<<" bend_up="<<r.bendUp<<" bend_down="<<r.bendDown;
    if(r.hasEnvelope)mapping<<" ampeg_attack="<<r.attack<<" ampeg_decay="<<r.decay<<" ampeg_sustain="<<r.sustain<<" ampeg_release="<<r.release<<" ampeg_attack_shape="<<r.attackShape;
+   if(r.hasVeltrack())mapping<<" amp_veltrack="<<r.ampVeltrack;
    if(r.hasCurve)for(int v=1;v<=127;++v)mapping<<" amp_velcurve_"<<v<<"="<<r.velocityCurve[v];
    mapping<<"\n";
   }

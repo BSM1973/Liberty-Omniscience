@@ -16,7 +16,7 @@ public:
   if(channel<1||channel>16||note<0||note>127||velocity<0||velocity>127)return false;
   if(!velocity){noteOff(channel,note);return true;}
   if(!bank)return false;
-  MultisampleVoice next;if(!startInstrumentVoice(*bank,note,velocity,rate,next))return false;
+  MultisampleVoice next;if(!startInstrumentVoice(*bank,note,velocity,rate,next,Trigger::attack,nullptr,double(velocity)/127.))return false;
   Slot* chosen=nullptr;
   for(auto& s:slots)if(!s.voice.active){chosen=&s;break;}
   if(!chosen){chosen=&slots[0];for(auto& s:slots)if((s.releasing&&!chosen->releasing)||(s.releasing==chosen->releasing&&s.age<chosen->age))chosen=&s;}
