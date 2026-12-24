@@ -168,6 +168,7 @@ class Engine {
 
     std::array<float,16> bend{},channelPressure{};
     using MidiTable=std::array<std::array<float,128>,16>;
+    std::array<bool,16> cc1Received{};
     std::vector<MidiTable> midiTables=std::vector<MidiTable>(2);
 public:
     explicit Engine(bool withFX=true):fxState(withFX?fxRacks:0){}
@@ -200,7 +201,7 @@ public:
       }
       return consumed;
     }
-    void reset() noexcept {for(auto& voice:v)voice.reset();for(auto& slot:performanceSlots)slot={};performanceBanks={};hasPerformance=false;physicalKeys={};physicalKeyCount={};pedal={};bend={};midiTables[0]={};channelPressure={};midiTables[1]={};counter=0;freeCycles={};nexusMotion={};nexusCC.fill(-1);for(auto& rack:fxState)for(auto& slot:rack.slots)slot.reset();for(auto& a:fxLayerAlign)a.reset();}
+    void reset() noexcept {for(auto& voice:v)voice.reset();for(auto& slot:performanceSlots)slot={};performanceBanks={};hasPerformance=false;physicalKeys={};physicalKeyCount={};pedal={};bend={};midiTables[0]={};cc1Received={};channelPressure={};midiTables[1]={};counter=0;freeCycles={};nexusMotion={};nexusCC.fill(-1);for(auto& rack:fxState)for(auto& slot:rack.slots)slot.reset();for(auto& a:fxLayerAlign)a.reset();}
     void noteOn(int ch,int note,float velocity,bool preview=false,bool allowSwitch=true) noexcept {
       if(ch<0||ch>=16||note<0||note>127)return;
       if(velocity<=0){if(preview)stopBrowserPreview();else noteOff(ch,note);return;}
@@ -237,7 +238,7 @@ public:
       if(ch<0||ch>=16)return;
       pedal[ch]=down;if(!down)for(auto& a:v)if(a.active&&a.channel==ch&&!a.held)a.stop();
     }
-    void controller(int ch,int number,int value)noexcept{if(ch>=0&&ch<16&&number>=0&&number<128){midiTables[0][ch][number]=std::clamp(value,0,127)/127.f;nexusCC[number]=midiTables[0][ch][number];}}
+    void controller(int ch,int number,int value)noexcept{if(ch>=0&&ch<16&&number>=0&&number<128){if(number==1)cc1Received[ch]=true;midiTables[0][ch][number]=std::clamp(value,0,127)/127.f;nexusCC[number]=midiTables[0][ch][number];}}
     void pressure(int ch,int value)noexcept{if(ch>=0&&ch<16)channelPressure[ch]=std::clamp(value,0,127)/127.f;}
     void polyAftertouch(int ch,int note,int value)noexcept{if(ch>=0&&ch<16&&note>=0&&note<128)midiTables[1][ch][note]=std::clamp(value,0,127)/127.f;}
     void pitch(int ch,int value) noexcept {if(ch>=0&&ch<16)bend[ch]=2.f*float(value-8192)/8192.f;}
@@ -361,7 +362,7 @@ public:
               const int o=acousticLanes[k][j];const auto& base=prepared[k][o];auto& voice=a.acousticVoice[k][o];
               a.acousticHistory=true;
               if(voice.bank!=p.acoustic[o])voice.select(*p.acoustic[o],a.note,std::clamp(int(std::lround(a.velocity*127)),1,127),sr,a.acousticReleased,nullptr,a.velocity);
-              float sl=0,srOut=0;voice.next(sl,srOut,pitch[k][o],bend[a.channel]);
+              float sl=0,srOut=0;voice.next(sl,srOut,pitch[k][o],bend[a.channel],cc1Received[a.channel]?midiTables[0][a.channel][1]*127.f:-1.f);
               if(base.drive>0){const float d=1.f+12.f*base.drive,norm=acousticDriveNorm[k][o];sl=std::tanh(d*sl)/norm;srOut=std::tanh(d*srOut)/norm;}
               sl*=base.level;srOut*=base.level;
               if(o==0){x=sl;xR=srOut;}else{x+=sl;xR+=srOut;}
@@ -489,7 +490,7 @@ public:
             float x=0,xR=0;
             double pitchDt=dt[k];if(modulation[k][4]!=0)pitchDt=std::clamp(pitchDt*std::exp2(std::clamp(double(modulation[k][4]),-4.,4.)),0.,.45);
             auto pitchFor=[&](int o){float v=individualOsc[k]?oscMod[k][o][0]:0.f;return v==0?pitchDt:std::clamp(dt[k]*std::exp2(std::clamp(double(modulation[k][4]+v),-4.,4.)),0.,.45);};
-            auto renderOsc=[&](int o,float& right){const auto& base=prepared[k][o];if(auto* bank=p.acoustic[o]){a.acousticHistory=true;if(base.level<=0){right=0;return 0.f;}auto& voice=a.acousticVoice[k][o];if(voice.bank!=bank)voice.select(*bank,a.note,std::clamp(int(std::lround(a.velocity*127)),1,127),sr,a.acousticReleased,nullptr,a.velocity);float left=0;double ratio=acousticPitch[k][o];if(lfoOsc[k])ratio*=std::exp2(std::clamp(double(modulation[k][4]+(individualOsc[k]?oscMod[k][o][0]:0.f)),-4.,4.));voice.next(left,right,ratio,bend[a.channel]);if(base.drive>0){const float d=1.f+12.f*base.drive,norm=acousticDriveNorm[k][o];left=std::tanh(d*left)/norm;right=std::tanh(d*right)/norm;}right*=base.level;return left*base.level;}if(tiled[k][o]){right=tile[k][o][j];a.hybrid[k][o].observeMode(base,sources[k][o],right,right);return right;}
+            auto renderOsc=[&](int o,float& right){const auto& base=prepared[k][o];if(auto* bank=p.acoustic[o]){a.acousticHistory=true;if(base.level<=0){right=0;return 0.f;}auto& voice=a.acousticVoice[k][o];if(voice.bank!=bank)voice.select(*bank,a.note,std::clamp(int(std::lround(a.velocity*127)),1,127),sr,a.acousticReleased,nullptr,a.velocity);float left=0;double ratio=acousticPitch[k][o];if(lfoOsc[k])ratio*=std::exp2(std::clamp(double(modulation[k][4]+(individualOsc[k]?oscMod[k][o][0]:0.f)),-4.,4.));voice.next(left,right,ratio,bend[a.channel],cc1Received[a.channel]?midiTables[0][a.channel][1]*127.f:-1.f);if(base.drive>0){const float d=1.f+12.f*base.drive,norm=acousticDriveNorm[k][o];left=std::tanh(d*left)/norm;right=std::tanh(d*right)/norm;}right*=base.level;return left*base.level;}if(tiled[k][o]){right=tile[k][o][j];a.hybrid[k][o].observeMode(base,sources[k][o],right,right);return right;}
               // No active oscillator modulation: preserve the exact prepared pitch and oscillator state.
               if(!lfoOsc[k])return renderHybrid(a.hybrid[k][o],base,sources[k][o],dt[k],sr,analog,patch.bpm,&right);
               auto mod=[&](int d){return modulation[k][d]+(individualOsc[k]?oscMod[k][o][d-4]:0.f);};

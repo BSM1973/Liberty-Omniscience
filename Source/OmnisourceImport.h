@@ -19,11 +19,12 @@ inline bool importSfz(const std::filesystem::path& source,std::ostream& out,
   std::vector<uint8_t> sfz; if(!read(source,16*1024*1024,sfz)){error="SFZ absent ou trop volumineux";return false;}
   std::string_view input(reinterpret_cast<const char*>(sfz.data()),sfz.size());
   if(input.starts_with("\xef\xbb\xbf"))input.remove_prefix(3);
-  std::vector<SfzRegion> regions;if(!sfzMapping(input,regions,error)||regions.size()>4096){if(error.empty())error="Maximum 4096 zones";return false;}
+  SfzControl controls;std::vector<SfzRegion> regions;if(!sfzMapping(input,regions,error,&controls)||regions.size()>4096){if(error.empty())error="Maximum 4096 zones";return false;}
   auto root=fs::canonical(source.parent_path());std::map<fs::path,uint32_t> ids;
   struct FileSample{fs::path path;uint64_t size;WaveLayout layout;};
   std::vector<FileSample> samples;
   uint64_t total=0;std::ostringstream mapping; mapping.imbue(std::locale::classic());mapping<<std::setprecision(17);
+  if(controls.cc1Default>=0||!controls.cc1Label.empty()){mapping<<"<control>";if(controls.cc1Default>=0)mapping<<" set_cc1="<<controls.cc1Default;if(!controls.cc1Label.empty())mapping<<" label_cc1="<<controls.cc1Label;mapping<<"\n";}
   for(auto& r:regions){
    std::error_code ec;auto path=fs::canonical(root/fs::u8path(r.sample),ec);if(ec){error="Sample absent : "+r.sample;return false;}
    auto rel=path.lexically_relative(root);
@@ -62,6 +63,8 @@ inline bool importSfz(const std::filesystem::path& source,std::ostream& out,
    if(!r.groupLabel.empty())mapping<<" group_label="<<r.groupLabel;
    if(r.extended)mapping<<" volume="<<r.volume<<" tune="<<r.tune<<" pan="<<r.pan<<" bend_up="<<r.bendUp<<" bend_down="<<r.bendDown;
    if(r.hasEnvelope)mapping<<" ampeg_attack="<<r.attack<<" ampeg_decay="<<r.decay<<" ampeg_sustain="<<r.sustain<<" ampeg_release="<<r.release<<" ampeg_attack_shape="<<r.attackShape;
+   if(r.velAttack!=0)mapping<<" ampeg_vel2attack="<<r.velAttack;
+   if(r.hasCcFade()){mapping<<" xf_cccurve="<<(r.ccPower?"power":"gain");const char* edges[]={"xfin_locc1","xfin_hicc1","xfout_locc1","xfout_hicc1"};for(unsigned i=0;i<4;++i)if(r.ccFade[i]!=255)mapping<<" "<<edges[i]<<"="<<int(r.ccFade[i]);}
    if(r.hasVeltrack())mapping<<" amp_veltrack="<<r.ampVeltrack;
    if(r.hasCurve)for(int v=1;v<=127;++v)mapping<<" amp_velcurve_"<<v<<"="<<r.velocityCurve[v];
    mapping<<"\n";

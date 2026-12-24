@@ -16,6 +16,12 @@ namespace cosmos::omnisource {
 enum class LoopMode { noLoop, continuous, sustain };
 enum class Trigger { attack, release, first, legato };
 inline constexpr uint64_t unspecifiedFrame=std::numeric_limits<uint64_t>::max();
+struct SfzControl {int cc1Default=-1;std::string cc1Label;};
+inline float ccFadeAmplitude(const std::array<uint8_t,4>& e,bool power,float cc){
+ auto ramp=[&](unsigned i){return e[i]==e[i+1]?float(cc>=e[i]):std::clamp((cc-e[i])/float(e[i+1]-e[i]),0.f,1.f);};
+ float gain=1.f;if(e[0]!=255)gain*=ramp(0);if(e[2]!=255)gain*=1.f-ramp(2);
+ return power?std::sqrt(gain):gain;
+}
 struct SfzRegion {
  std::string sample; int low=0,high=127,root=60,lowVel=0,highVel=127;
  LoopMode loop=LoopMode::noLoop; Trigger trigger=Trigger::attack;
@@ -26,10 +32,13 @@ struct SfzRegion {
  double pitchRandom=0,ampRandom=0;
  std::string globalLabel,groupLabel;
  double volume=0,tune=0,bendUp=200,bendDown=-200,attack=0,decay=0,sustain=100,release=0,attackShape=0,pan=0;
- bool hasEnvelope=false,hasCurve=false,extended=false;
+ bool hasEnvelope=false,hasCurve=false,extended=false,ccPower=true;
  std::array<float,128> velocityCurve{};
  // 101 is the legacy/absent marker: existing sealed banks keep their exact gain.
  double ampVeltrack=101;
+ float velAttack=0;
+ std::array<uint8_t,4> ccFade{255,255,255,255};
+ bool hasCcFade()const{return ccFade[0]!=255||ccFade[2]!=255;}
  bool hasVeltrack()const{return ampVeltrack>=-100&&ampVeltrack<=100;}
  double velocityAmplitude(int velocity)const{
    const int v=std::clamp(velocity,1,127);
@@ -42,8 +51,8 @@ struct SfzRegion {
 
  bool advanced()const{return switchLow>=0||switchLast>=0||seqLength>1||trigger==Trigger::first||trigger==Trigger::legato||pitchRandom>0||ampRandom>0;}
 };
-inline bool sfzMapping(std::string_view input,std::vector<SfzRegion>& out,std::string& error){
- out.clear();error.clear();std::vector<SfzRegion> result;
+inline bool sfzMapping(std::string_view input,std::vector<SfzRegion>& out,std::string& error,SfzControl* settings=nullptr){
+ out.clear();error.clear();if(settings)*settings={};SfzControl parsedControl;std::vector<SfzRegion> result;
  using Fields=std::map<std::string,std::string>;
  Fields global,group,region,control;Fields* active=nullptr;bool pending=false, groupActive=false;
  auto fail=[&](std::string msg){error=std::move(msg);return false;};
@@ -87,12 +96,19 @@ inline bool sfzMapping(std::string_view input,std::vector<SfzRegion>& out,std::s
    };
    if(auto i=region.find("global_label");i!=region.end())x.globalLabel=i->second;
    if(auto i=region.find("group_label");i!=region.end())x.groupLabel=i->second;
-   x.hasEnvelope=region.count("ampeg_attack")||region.count("ampeg_decay")||region.count("ampeg_sustain")||region.count("ampeg_release")||region.count("ampeg_attack_shape");
+   x.hasEnvelope=region.count("ampeg_attack")||region.count("ampeg_decay")||region.count("ampeg_sustain")||region.count("ampeg_release")||region.count("ampeg_attack_shape")||region.count("ampeg_vel2attack");
    x.extended=x.hasEnvelope||region.count("volume")||region.count("tune")||region.count("pan")||region.count("bend_up")||region.count("bend_down");
    if(!real("amp_veltrack",x.ampVeltrack,100,-100)||!real("volume",x.volume,24,-144)||!real("tune",x.tune,1200,-1200)||!real("pan",x.pan,100,-100)||
       !real("bend_up",x.bendUp,9600,-9600)||!real("bend_down",x.bendDown,9600,-9600)||
       !real("ampeg_attack",x.attack,100)||!real("ampeg_decay",x.decay,100)||!real("ampeg_sustain",x.sustain,100)||
       !real("ampeg_release",x.release,100)||!real("ampeg_attack_shape",x.attackShape,10,-10))return false;
+   double velocityAttack=0;if(!real("ampeg_vel2attack",velocityAttack,100,-100))return false;x.velAttack=float(velocityAttack);
+   if(auto i=region.find("xf_cccurve");i!=region.end()){if(i->second=="gain")x.ccPower=false;else if(i->second!="power")return false;}
+   const char* edges[]={"xfin_locc1","xfin_hicc1","xfout_locc1","xfout_hicc1"};
+   for(unsigned i=0;i<4;i+=2)if(region.count(edges[i])||region.count(edges[i+1])){
+    int lo=0,hi=127;if(!vel(edges[i],lo)||!vel(edges[i+1],hi)||lo>hi)return false;
+    x.ccFade[i]=uint8_t(lo);x.ccFade[i+1]=uint8_t(hi);x.extended=true;
+   }
    std::array<double,128> points;points.fill(-1);points[0]=0;
    for(int v=1;v<=127;++v){auto key="amp_velcurve_"+std::to_string(v);if(region.count(key)){x.hasCurve=true;if(!real(key.c_str(),points[v],1))return false;}}
    if(x.hasCurve){x.extended=true;if(points[127]<0)points[127]=1;int lo=0;for(int hi=1;hi<=127;++hi)if(points[hi]>=0){for(int v=lo;v<=hi;++v)x.velocityCurve[v]=float(points[lo]+(points[hi]-points[lo])*double(v-lo)/(hi-lo));lo=hi;}}
@@ -125,17 +141,20 @@ inline bool sfzMapping(std::string_view input,std::vector<SfzRegion>& out,std::s
    if(!active)return fail("En-tête SFZ manquant");
    auto eq=input.find('=',p);if(eq==input.npos)return fail("Valeur d’opcode manquante");auto k=input.substr(p,eq-p);
    if(k.empty()||k.find_first_of(" \t\r\n<>")!=k.npos)return fail("Opcode invalide");
-   if(k=="default_path"){if(active!=&control)return fail("default_path hors de control");}else if(active==&control)return fail("Opcode control non pris en charge");
+   if(k=="default_path"){if(active!=&control)return fail("default_path hors de control");}else if(active==&control){if(k!="set_cc1"&&k!="label_cc1")return fail("Opcode control non pris en charge : "+std::string(k));if(!result.empty())return fail("Commande CC1 après la première région");}
    else if(k.starts_with("amp_velcurve_")){int v=0;auto a=k.substr(13);auto q=std::from_chars(a.data(),a.data()+a.size(),v);if(q.ec!=std::errc{}||q.ptr!=a.data()+a.size()||v<1||v>127)return fail("Opcode SFZ invalide : "+std::string(k));}
-   else if(k!="amp_veltrack"&&k!="global_label"&&k!="group_label"&&k!="volume"&&k!="tune"&&k!="pan"&&k!="bend_up"&&k!="bend_down"&&k!="ampeg_attack"&&k!="ampeg_decay"&&k!="ampeg_sustain"&&k!="ampeg_release"&&k!="ampeg_attack_shape"&&k!="sample"&&k!="key"&&k!="lokey"&&k!="hikey"&&k!="pitch_keycenter"&&k!="lovel"&&k!="hivel"&&k!="offset"&&k!="end"&&k!="loop_mode"&&k!="loop_start"&&k!="loop_end"&&k!="loop_crossfade"&&k!="trigger"&&k!="sw_lokey"&&k!="sw_hikey"&&k!="sw_last"&&k!="sw_default"&&k!="seq_length"&&k!="seq_position"&&k!="pitch_random"&&k!="amp_random")return fail("Opcode SFZ non pris en charge : "+std::string(k)+" (ligne "+std::to_string(1+std::count(input.begin(),input.begin()+p,'\n'))+")");
+   else if(k!="ampeg_vel2attack"&&k!="xf_cccurve"&&k!="xfin_locc1"&&k!="xfin_hicc1"&&k!="xfout_locc1"&&k!="xfout_hicc1"&&k!="amp_veltrack"&&k!="global_label"&&k!="group_label"&&k!="volume"&&k!="tune"&&k!="pan"&&k!="bend_up"&&k!="bend_down"&&k!="ampeg_attack"&&k!="ampeg_decay"&&k!="ampeg_sustain"&&k!="ampeg_release"&&k!="ampeg_attack_shape"&&k!="sample"&&k!="key"&&k!="lokey"&&k!="hikey"&&k!="pitch_keycenter"&&k!="lovel"&&k!="hivel"&&k!="offset"&&k!="end"&&k!="loop_mode"&&k!="loop_start"&&k!="loop_end"&&k!="loop_crossfade"&&k!="trigger"&&k!="sw_lokey"&&k!="sw_hikey"&&k!="sw_last"&&k!="sw_default"&&k!="seq_length"&&k!="seq_position"&&k!="pitch_random"&&k!="amp_random")return fail("Opcode SFZ non pris en charge : "+std::string(k)+" (ligne "+std::to_string(1+std::count(input.begin(),input.begin()+p,'\n'))+")");
    p=eq+1;size_t start=p;
    while(p<input.size()&&input[p]!='<'&&input.substr(p,2)!="//"){
      if(ws(p)){size_t q=p;while(ws(q))++q;size_t z=q;while(z<input.size()&&(std::isalnum(static_cast<unsigned char>(input[z]))||input[z]=='_'))++z;if(z>q&&z<input.size()&&input[z]=='=')break;}
      ++p;
    }
    auto v=input.substr(start,p-start);while(!v.empty()&&std::isspace(static_cast<unsigned char>(v.back())))v.remove_suffix(1);
-   if(v.empty())return fail("Opcode vide");(*active)[std::string(k)]=std::string(v);
+   if(v.empty())return fail("Opcode vide");
+   if(k=="set_cc1"){int n=0;auto q=std::from_chars(v.data(),v.data()+v.size(),n);if(q.ec!=std::errc{}||q.ptr!=v.data()+v.size()||n<0||n>127)return fail("set_cc1 invalide");parsedControl.cc1Default=n;}
+   if(k=="label_cc1"){if(v.size()>128||v.find_first_of("\r\n")!=v.npos)return fail("label_cc1 invalide");parsedControl.cc1Label=std::string(v);}
+   (*active)[std::string(k)]=std::string(v);
  }
- if(!finish()||result.empty())return fail("Aucune région SFZ valide ou dernière région invalide");out.swap(result);return true;
+ if(!finish()||result.empty())return fail("Aucune région SFZ valide ou dernière région invalide");out.swap(result);if(settings)*settings=std::move(parsedControl);return true;
 }
 }

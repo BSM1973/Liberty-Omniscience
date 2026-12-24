@@ -4,7 +4,7 @@
 #include "OmnisourceWave.h"
 namespace cosmos::omnisource {
 struct LoadedInstrument {
- Metadata metadata;
+ Metadata metadata;SfzControl controls;
  std::vector<uint8_t> artwork;
  std::vector<SfzRegion> regions;
  std::vector<DecodedWave> samples;
@@ -15,7 +15,7 @@ struct LoadedInstrument {
  // Advanced mappings use bounded per-key candidate lists, never a per-sample scan.
  std::array<uint32_t,129> candidateOffsets{};
  std::vector<uint16_t> candidates;
- bool advanced=false,layered=false;int switchLow=-1,switchHigh=-1,switchDefault=-1;
+ bool advanced=false,layered=false,ccDynamic=false;int switchLow=-1,switchHigh=-1,switchDefault=-1;
  bool isSwitch(int key)const{return switchLow>=0&&key>=switchLow&&key<=switchHigh;}
 
 };
@@ -31,7 +31,7 @@ inline bool loadInstrument(std::istream& in,LoadedInstrument& out,size_t maxSamp
  if(!m||!mapping||!read(*m,8192,bytes)||!decodeMetadata(bytes,bank.metadata)||!metadataReferences(bank.metadata,entries))return false;
  if(bank.metadata.imageId){for(auto& e:entries)if(e.id==bank.metadata.imageId&&e.kind==Kind::image){uint32_t w,h;if(!read(e,16*1024*1024,bank.artwork)||!pngDimensions(bank.artwork,w,h))bank.artwork.clear();break;}}
  if(!read(*mapping,16*1024*1024,bytes))return false;
- std::string error;if(!sfzMapping(std::string_view(reinterpret_cast<const char*>(bytes.data()),bytes.size()),bank.regions,error)||bank.regions.size()>4096)return false;
+ std::string error;if(!sfzMapping(std::string_view(reinterpret_cast<const char*>(bytes.data()),bytes.size()),bank.regions,error,&bank.controls)||bank.regions.size()>4096)return false;
  std::map<uint32_t,const Entry*> audio;
  for(auto& e:entries)if(e.kind==Kind::audio)audio.emplace(e.id,&e);
  std::map<uint32_t,size_t> loaded;
@@ -63,7 +63,7 @@ inline size_t streamedMemory(const LoadedInstrument& bank){
 // Account for immutable mapping, lookup and PCM descriptors before optional
 // read-ahead. The same accounting is used by the processor-wide bank cache.
 inline size_t instrumentMetadataMemory(const LoadedInstrument& bank){
- size_t n=bank.artwork.capacity()+(bank.midiLookup.capacity()+bank.releaseLookup.capacity())*sizeof(int)+bank.regions.capacity()*sizeof(SfzRegion)+bank.candidates.capacity()*sizeof(uint16_t)+sizeof(bank.candidateOffsets)+bank.regionSamples.capacity()*sizeof(size_t)+bank.samples.capacity()*sizeof(DecodedWave);
+ size_t n=sizeof(SfzControl)+bank.controls.cc1Label.capacity()+1+bank.artwork.capacity()+(bank.midiLookup.capacity()+bank.releaseLookup.capacity())*sizeof(int)+bank.regions.capacity()*sizeof(SfzRegion)+bank.candidates.capacity()*sizeof(uint16_t)+sizeof(bank.candidateOffsets)+bank.regionSamples.capacity()*sizeof(size_t)+bank.samples.capacity()*sizeof(DecodedWave);
  for(const auto& r:bank.regions)n+=r.sample.capacity()+r.globalLabel.capacity()+r.groupLabel.capacity()+3;
  return n;
 }
@@ -80,7 +80,7 @@ inline bool loadStreamedInstrument(std::unique_ptr<std::istream> file,const std:
  std::vector<uint8_t> bytes,manifest;auto m=find(Kind::manifest),mapping=find(Kind::mapping);
  if(!m||!mapping||!read(*m,8192,manifest)||!decodeMetadata(manifest,bank.metadata)||!metadataReferences(bank.metadata,entries)||!read(*mapping,16*1024*1024,bytes))return false;
  if(bank.metadata.imageId){for(auto& e:entries)if(e.id==bank.metadata.imageId&&e.kind==Kind::image){uint32_t w,h;if(!read(e,16*1024*1024,bank.artwork)||!pngDimensions(bank.artwork,w,h))bank.artwork.clear();break;}}
- std::string error;if(!sfzMapping(std::string_view(reinterpret_cast<const char*>(bytes.data()),bytes.size()),bank.regions,error)||bank.regions.size()>4096)return false;
+ std::string error;if(!sfzMapping(std::string_view(reinterpret_cast<const char*>(bytes.data()),bytes.size()),bank.regions,error,&bank.controls)||bank.regions.size()>4096)return false;
  std::map<uint32_t,const Entry*> audio;for(auto& e:entries)if(e.kind==Kind::audio)audio.emplace(e.id,&e);
  std::map<uint32_t,size_t> loaded;std::vector<std::shared_ptr<StreamedSample>> samples;
  std::vector<std::vector<uint64_t>> preload;
@@ -164,6 +164,7 @@ inline bool prepareMidiLookup(LoadedInstrument& bank){
   }
  }
  std::array<uint32_t,129> offsets{};std::vector<uint16_t> candidates;
+ bank.ccDynamic=std::any_of(bank.regions.begin(),bank.regions.end(),[](const auto& r){return r.hasCcFade();});
  bank.layered=std::any_of(bank.regions.begin(),bank.regions.end(),[](const auto& r){return r.extended;});
  if(advanced||bank.layered){
   for(int n=0;n<128;++n){offsets[n]=uint32_t(candidates.size());for(size_t i=0;i<bank.regions.size();++i)if(n>=bank.regions[i].low&&n<=bank.regions[i].high)candidates.push_back(uint16_t(i));}
@@ -238,17 +239,17 @@ struct AcousticPlayback {
  int key=0,vel=0;double outputRate=48000,outerVelocity=1.;bool released=false;PerformanceContext performance{};
  float lastL=0,lastR=0,fromL=0,fromR=0;
  int remaining=0,length=0;
- bool liveOutgoing=false;
- void reset(){bank=nullptr;current={};outgoing={};releaseSample={};attacks=releases=0;key=vel=remaining=length=0;released=liveOutgoing=false;lastL=lastR=fromL=fromR=0;}
+ bool liveOutgoing=false;float ccSmooth=-1,ccStep=1,oldCc=0;
+ void reset(){bank=nullptr;current={};outgoing={};releaseSample={};attacks=releases=0;key=vel=remaining=length=0;released=liveOutgoing=false;lastL=lastR=fromL=fromR=0;ccSmooth=-1;oldCc=0;}
  void select(const LoadedInstrument& next,int note,int velocity,double rate,bool alreadyReleased=false,const PerformanceContext* context=nullptr,double velocityGain=1.){
   if(bank==&next)return;
   const bool first=bank==nullptr;
   if(bank){
-   fromL=lastL;fromR=lastR;liveOutgoing=remaining==0&&!releaseSample.active&&attacks==0&&releases==0;
+   oldCc=std::max(0.f,ccSmooth);fromL=lastL;fromR=lastR;liveOutgoing=remaining==0&&!releaseSample.active&&attacks==0&&releases==0;
    outgoing=liveOutgoing?current:MultisampleVoice{};
    length=std::max(2,int(rate*.005));remaining=length;
   }
-  bank=&next;key=note;vel=velocity;outputRate=rate;outerVelocity=velocityGain;releaseSample={};releases=0;performance=context?*context:PerformanceContext{next.switchDefault,0,false,0};
+  ccSmooth=-1;ccStep=float(127./std::max(1.,rate*.005));bank=&next;key=note;vel=velocity;outputRate=rate;outerVelocity=velocityGain;releaseSample={};releases=0;performance=context?*context:PerformanceContext{next.switchDefault,0,false,0};
   startLayers(Trigger::attack,current,extraAttack,attacks);
   if(alreadyReleased||released){released=false;if(first)release();else{released=true;current.release();for(unsigned i=0;i<attacks;++i)extraAttack[i].release();}}
  }
@@ -257,17 +258,19 @@ struct AcousticPlayback {
   released=true;current.release();outgoing.release();for(unsigned i=0;i<attacks;++i)extraAttack[i].release();
   if(bank)startLayers(Trigger::release,releaseSample,extraRelease,releases);
  }
- void next(float& l,float& r,double ratio=1,double bend=0){
-  current.next(l,r,ratio,bend);
-  for(unsigned i=0;i<attacks;++i){float a=0,b=0;extraAttack[i].next(a,b,ratio,bend);l+=a;r+=b;}
-  for(unsigned i=0;i<releases;++i){float a=0,b=0;extraRelease[i].next(a,b,ratio,bend);l+=a;r+=b;}
+ void next(float& l,float& r,double ratio=1,double bend=0,float cc1=-1){
+  if(bank&&bank->ccDynamic){const float target=cc1>=0?std::clamp(cc1,0.f,127.f):float(std::max(0,bank->controls.cc1Default));if(ccSmooth<0)ccSmooth=target;else ccSmooth+=std::clamp(target-ccSmooth,-ccStep,ccStep);}
+  const float cc=std::max(0.f,ccSmooth);
+  current.next(l,r,ratio,bend,cc);
+  for(unsigned i=0;i<attacks;++i){float a=0,b=0;extraAttack[i].next(a,b,ratio,bend,cc);l+=a;r+=b;}
+  for(unsigned i=0;i<releases;++i){float a=0,b=0;extraRelease[i].next(a,b,ratio,bend,cc);l+=a;r+=b;}
   if(releaseSample.active){
-   float tailL=0,tailR=0;releaseSample.next(tailL,tailR,ratio,bend);
+   float tailL=0,tailR=0;releaseSample.next(tailL,tailR,ratio,bend,cc);
    constexpr double max=std::numeric_limits<float>::max();
    l=float(std::clamp(double(l)+tailL,-max,max));r=float(std::clamp(double(r)+tailR,-max,max));
   }
   if(remaining>0){
-   float oldL=0,oldR=0;if(liveOutgoing)outgoing.next(oldL,oldR,ratio,bend);
+   float oldL=0,oldR=0;if(liveOutgoing)outgoing.next(oldL,oldR,ratio,bend,oldCc);
    const float t=1.f-float(remaining-1)/float(length-1);
    const bool live=liveOutgoing&&remaining!=length;
    l=std::lerp(live?oldL:fromL,l,t);r=std::lerp(live?oldR:fromR,r,t);

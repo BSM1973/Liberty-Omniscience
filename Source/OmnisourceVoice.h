@@ -30,7 +30,7 @@ struct MultisampleVoice {
  SampleView sample{};double position=0,step=0,limit=0,loopBegin=0,loopLimit=0,overlap=0,gain=1;
  uint64_t prefetched=UINT64_MAX,overlapPrefetched=UINT64_MAX;float streamGain=1,lastStreamL=0,lastStreamR=0;
  double envTime=0,envStep=0,attack=0,decay=0,sustain=1,releaseTime=0,attackShape=0,releaseFrom=1,envelope=1,panL=1,panR=1,bendUp=200,bendDown=-200;
- bool shaped=false;
+ bool shaped=false,ccPower=true;std::array<uint8_t,4> ccFade{255,255,255,255};
  bool active=false,released=false,finishOverlap=false;LoopMode loop=LoopMode::noLoop;
  bool start(SampleView s,const SfzRegion& region,int note,double outputRate,int velocity=127,double outerVelocity=1.){
   *this={};
@@ -44,7 +44,7 @@ struct MultisampleVoice {
   if(region.hasVeltrack())gain/=std::clamp(outerVelocity,1./127.,1.);
   panL=1.-std::max(0.,region.pan/100.);panR=1.+std::min(0.,region.pan/100.);
   bendUp=region.bendUp;bendDown=region.bendDown;
-  shaped=region.hasEnvelope;attack=region.attack;decay=region.decay;sustain=region.sustain/100.;releaseTime=region.release;attackShape=region.attackShape;
+  shaped=region.hasEnvelope;attack=std::clamp(region.attack+double(region.velAttack)*std::clamp(velocity,1,127)/127.,0.,100.);ccFade=region.ccFade;ccPower=region.ccPower;decay=region.decay;sustain=region.sustain/100.;releaseTime=region.release;attackShape=region.attackShape;
   envStep=1./outputRate;envelope=shaped&&attack>0?0:1;active=true;return true;
  }
  bool start(SampleView s,int root,int note,double outputRate){SfzRegion r;r.root=root;return start(s,r,note,outputRate);}
@@ -57,7 +57,7 @@ struct MultisampleVoice {
   released=true;
  }
  void stop(){active=false;}
- void next(float& left,float& right,double pitchRatio=1,double bend=0){
+ void next(float& left,float& right,double pitchRatio=1,double bend=0,float cc1=0){
   left=right=0;if(!active)return;
   if(position>=limit){active=false;return;}
   if(bend!=0)pitchRatio*=std::exp2(((bend>=0?bend*bendUp/200.:-bend*bendDown/200.)-bend)/12.);
@@ -110,6 +110,7 @@ struct MultisampleVoice {
    envTime+=envStep;
   }
   if(gain!=1||shaped||panL!=1||panR!=1){constexpr double lim=std::numeric_limits<float>::max();left=float(std::clamp(double(left)*gain*envelope*panL,-lim,lim));right=float(std::clamp(double(right)*gain*envelope*panR,-lim,lim));}
+  if(ccFade[0]!=255||ccFade[2]!=255){const float g=ccFadeAmplitude(ccFade,ccPower,cc1);left*=g;right*=g;}
   position+=step*(std::isfinite(pitchRatio)?std::clamp(pitchRatio,1./256.,256.):1.);
   if(wrap&&position>=loopLimit){
    double excess=position-loopLimit;const double begin=loopBegin+overlap;

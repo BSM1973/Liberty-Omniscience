@@ -1,0 +1,7 @@
+# OMNISOURCE v1.3.6 RC1 — Realtime MIDI CC & Dynamic Crossfade Engine
+
+SFZ CC1 only: set_cc1 (initial value before any explicit channel CC1), label_cc1 (retained bank metadata), xf_cccurve=gain/power (power default), xfin_locc1/xfin_hicc1/xfout_locc1/xfout_hicc1, ampeg_vel2attack. Inheritance and canonical conversion preserve the settings. Other unsupported controller opcodes remain explicit errors. Held voices use a bounded 5 ms full-range slew, every matched layer advances even at zero amplitude, no note retrigger or new callback allocation. Explicit zero overrides the bank default; MIDI channels are independent. Legacy mappings are unchanged. Existing 24-region simultaneous layer cap and 128 MiB memory budget remain enforced.
+
+To convert SFZ: select a Sample oscillator and choose the OMNISOURCE library directory in SFZ/AUDIO, then Importer SFZ / OMNISOURCE / WAV / AIFF. Successful import creates a native bank under the chosen root. Keep source SFZ and WAV paths intact. Protection and lossless compression remain separate via OmnisourceProtect --lossless; key external only. No private mapping, WAV or key distributed.
+
+Native CI tests: OmnisourceRealtimeCcCrossfade plus all previous tests. Synthetic constant PCM only for render tests; private Horn mappings may be parsed locally, not committed. Physical listening, full bank audio, real controller and dropout qualification pending.
