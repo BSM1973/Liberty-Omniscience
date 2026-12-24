@@ -59,6 +59,13 @@ int main(){
  l.acoustic[0]=&oldBank;engine.reset();engine.noteOn(0,60,1);auto [cleanL,cleanR]=render(512);
  engine.reset();l.osc[0].drive=.5f;engine.noteOn(0,60,1);auto [driveL,driveR]=render(512);
  if(driveL.back()<=cleanL.back()||!std::isfinite(driveR.back()))return 14;
+ // Independent acoustic amplitude and dynamics: neutral exactly preserves output.
+ l.osc[0].drive=0;engine.reset();engine.clearAcousticPeaks();engine.noteOn(0,60,1);auto [neutralL,neutralR]=render(512);float neutralPeak=engine.acousticPeak(0,0);
+ l.osc[0].acousticTrim=6;engine.reset();engine.clearAcousticPeaks();engine.noteOn(0,60,1);auto [trimL,trimR]=render(512);
+ if(neutralPeak<=0||std::abs(trimL.back()/neutralL.back()-acousticResponse(6,0,1))>.0001f||engine.acousticPeak(0,0)<=neutralPeak||engine.acousticPeak(0,1)!=0)return 61;
+ l.osc[0].acousticTrim=0;l.osc[0].acousticDynamics=1;engine.reset();engine.noteOn(0,60,.5f);auto [expressiveL,expressiveR]=render(512);
+ l.osc[0].acousticDynamics=0;engine.reset();engine.noteOn(0,60,.5f);auto [originalL,originalR]=render(512);
+ if(std::abs(expressiveL.back()/originalL.back()-.625f)>.0001f)return 62;
  // Native release articulations must follow sustain pedal and channel identity.
  LoadedInstrument articulation;std::string errorForQA;
  if(!sfzMapping("<region> sample=3.wav key=60 loop_mode=loop_sustain loop_start=4 loop_end=15 <region> sample=4.wav key=60 trigger=release lovel=1 hivel=127",articulation.regions,errorForQA))return 15;

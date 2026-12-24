@@ -24,6 +24,17 @@ int main(){
  std::array<float,2048> points{};if(!attackPreview(previewBank,points)||*std::max_element(points.begin(),points.end())!=1.f||*std::min_element(points.begin(),points.end())!=-1.f)return 29;
  LoadedInstrument diskPreview;if(!loadStreamedInstrument(plain,diskPreview,134217728)||!diskPreview.samples[0].streamed||!diskPreview.samples[0].pcm.empty())return 32;
  std::array<float,2048> diskPoints{};if(!attackPreview(diskPreview,diskPoints)||points!=diskPoints)return 33;
+ // Full representative PCM overview must include frames beyond pinned pages.
+ auto longSfz=src/"long.sfz",longBank=src/"long.omnisource";
+ std::ofstream(longSfz)<<"<region> sample=long.wav key=60";
+ constexpr uint32_t frames=65536;
+ {std::ofstream wav(src/"long.wav",std::ios::binary);
+  auto put=[&](uint32_t x,int n){for(int i=0;i<n;++i)wav.put(char(x>>(8*i)));};
+  wav.write("RIFF",4);put(36+frames*2,4);wav.write("WAVEfmt ",8);put(16,4);put(1,2);put(1,2);put(48000,4);put(96000,4);put(2,2);put(16,2);wav.write("data",4);put(frames*2,4);
+  for(unsigned i=0;i<frames;++i)put(uint16_t(i<frames/2?4096:-16384),2);}
+ {std::ofstream out(longBank,std::ios::binary);if(!importSfz(longSfz,out,Metadata{"Long QA","Acoustic","",""},{},err))return 34;}
+ LoadedInstrument fullResident,fullStream;{std::ifstream in(longBank,std::ios::binary);if(!loadInstrument(in,fullResident))return 35;}
+ if(!loadStreamedInstrument(longBank,fullStream,134217728)||!fullPreview(fullResident,points)||!fullPreview(fullStream,diskPoints)||points!=diskPoints||points.front()!=.25f||points.back()!=-1.f)return 36;
  auto generated=dst/"fixture.omnisource",existing=dst/"original.omnisource";
  fs::copy_file(plain,generated);fs::copy_file(plain,existing);
  if(lib::exactDuplicate(dst,generated)!=fs::canonical(existing))return 30;

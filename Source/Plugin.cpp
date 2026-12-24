@@ -130,7 +130,7 @@ State::ParameterLayout layout(){
       auto of=[&](const char* n,float lo,float hi,float def,float step=0.f){p.add(std::make_unique<F>(ID{key(n),1},key(n),juce::NormalisableRange<float>(lo,hi,step),def));};
       p.add(std::make_unique<C>(ID{key("mode"),1},key("mode"),juce::StringArray{"Analogique","Wavetable HD","FM / PM","AM","Sample","Granulaire"},0));
       if(o!=0)p.add(std::make_unique<C>(ID{key("wave"),1},key("wave"),juce::StringArray{"Sinus","Dent de scie",juce::String::fromUTF8("Carrée"),"Triangle"},1));
-      of("level",0,1,o==0?1.f:0.f);of("tune",-24,24,0);of("unison",1,16,1,1);of("detune",0,100,0);of("drift",0,35,0);of("morph",0,1,0);of("ratio",.125f,16,2);of("depth",0,1,0);of("drive",0,1,0);
+      of("acousticTrim",-18,18,0,.1f);of("acousticDynamics",-1,1,0,.01f);of("level",0,1,o==0?1.f:0.f);of("tune",-24,24,0);of("unison",1,16,1,1);of("detune",0,100,0);of("drift",0,35,0);of("morph",0,1,0);of("ratio",.125f,16,2);of("depth",0,1,0);of("drive",0,1,0);
       p.add(std::make_unique<C>(ID{key("tableSource"),1},key("tableSource"),juce::StringArray{"Historique 16","Factory HD 256","WAV personnel"},0));
       of("gSize",5,500,100);of("gDensity",1,80,20);of("gPosition",0,1,.5f);of("gSpread",0,1,.12f);of("gStretch",.125f,8,1);of("gPitch",0,1200,0);of("gBlur",0,1,0);of("gStart",0,1,0);of("gEnd",0,1,1);
       for(auto flag:grainFlags)p.add(std::make_unique<B>(ID{key(flag),1},key(flag),false));
@@ -399,7 +399,7 @@ public:
     }
   }
   cosmos::Engine engine;
-  static constexpr int multiOscFields=28;
+  static constexpr int multiOscFields=30;
   // A preset and its editable synthesis controls share a lifetime. A block
   // rendering the previous voice cannot pick up the incoming preset's values.
   struct MultiVoice{
@@ -513,13 +513,13 @@ public:
     if(auto* v=multi[part].voice.get())v->layer[layer][field].store(value);
   }
   static void applyMultiLayer(cosmos::Layer& l,const MultiVoice& slot,int k){auto& a=slot.layer[k];l.enabled=a[0].load()>.5f;l.gain=a[1].load();l.pan=a[2].load();l.tune=a[3].load();l.cutoff=a[4].load();l.filter1.cutoff=l.cutoff;l.attack=a[5].load();l.decay=a[6].load();l.sustain=a[7].load();l.release=a[8].load();}
-  static constexpr const char* multiOscKeys[]={"mode","wave","level","tune","unison","detune","drift","morph","ratio","depth","drive","sync","ring","tableSource","gSize","gDensity","gPosition","gSpread","gStretch","gPitch","gBlur","gStart","gEnd","gFreeze","gReverse","gSync","gWindow","gSource"};
-  static constexpr float multiOscMin[]={0,0,0,-24,1,0,0,0,.125f,0,0,0,0,0,5,1,0,0,.125f,0,0,0,0,0,0,0,0,0};
-  static constexpr float multiOscMax[]={5,3,1,24,16,100,35,1,16,1,1,1,1,2,500,80,1,1,8,1200,1,1,1,1,1,1,2,4};
-  static bool multiOscDiscrete(int f){return f==0||f==1||f==4||(f>=11&&f<=13)||f>=23;}
+  static constexpr const char* multiOscKeys[]={"mode","wave","level","tune","unison","detune","drift","morph","ratio","depth","drive","sync","ring","tableSource","gSize","gDensity","gPosition","gSpread","gStretch","gPitch","gBlur","gStart","gEnd","gFreeze","gReverse","gSync","gWindow","gSource","acousticTrim","acousticDynamics"};
+  static constexpr float multiOscMin[]={0,0,0,-24,1,0,0,0,.125f,0,0,0,0,0,5,1,0,0,.125f,0,0,0,0,0,0,0,0,0,-18,-1};
+  static constexpr float multiOscMax[]={5,3,1,24,16,100,35,1,16,1,1,1,1,2,500,80,1,1,8,1200,1,1,1,1,1,1,2,4,18,1};
+  static bool multiOscDiscrete(int f){return f==0||f==1||f==4||(f>=11&&f<=13)||(f>=23&&f<28);}
   static std::array<float,multiOscFields> multiOscValues(const cosmos::Layer& l,int o){
     const auto& v=l.osc[o];const auto& g=v.grain;
-    return {float(v.mode),float(o==0?l.wave:v.wave),v.level,v.tune,float(v.unison),v.detune,v.drift,v.morph,v.ratio,v.depth,v.drive,float(v.sync),float(v.ring),float(v.tableSource),g.size,g.density,g.position,g.spread,g.stretch,g.pitchJitter,g.blur,g.loopStart,g.loopEnd,float(g.freeze),float(g.reverse),float(g.sync),float(g.window),float(g.source)};
+    return {float(v.mode),float(o==0?l.wave:v.wave),v.level,v.tune,float(v.unison),v.detune,v.drift,v.morph,v.ratio,v.depth,v.drive,float(v.sync),float(v.ring),float(v.tableSource),g.size,g.density,g.position,g.spread,g.stretch,g.pitchJitter,g.blur,g.loopStart,g.loopEnd,float(g.freeze),float(g.reverse),float(g.sync),float(g.window),float(g.source),v.acousticTrim,v.acousticDynamics};
   }
   static juce::String multiOscId(int k,int o,int f){return o==0&&f==1?id(k,"wave"):oid(k,o,multiOscKeys[f]);}
   float readMultiOsc(int j,int k,int o,int f)const{
@@ -527,6 +527,11 @@ public:
     if(j==0){if(auto* a=state.getRawParameterValue(multiOscId(k,o,f)))return a->load();return 0;}
     std::lock_guard<std::mutex> lock(multiMutex);
     auto* v=multi[j].voice.get();return v?v->osc[k][o][f].load(std::memory_order_relaxed):0.f;
+  }
+  float readMultiAcousticPeak(int j,int k,int o)const {
+    if(j<0||j>=8||k<0||k>=4||o<0||o>=5)return 0;
+    if(j==0)return engine.acousticPeak(k,o);
+    std::lock_guard<std::mutex> lock(multiMutex);auto* v=multi[j].voice.get();return v?v->synth.acousticPeak(k,o):0.f;
   }
   void writeMultiOsc(int j,int k,int o,int f,float x){
     if(j<0||j>=8||k<0||k>=4||o<0||o>=5||f<0||f>=multiOscFields||!std::isfinite(x))return;
@@ -540,7 +545,7 @@ public:
     for(int o=0;o<5;++o){const auto& a=slot.osc[k][o];auto r=[&](int f){return a[f].load(std::memory_order_relaxed);};auto& v=l.osc[o];auto& g=v.grain;
       v.mode=cosmos::OscMode(int(r(0)));v.wave=int(r(1));if(o==0)l.wave=v.wave;l.acoustic[o]=v.mode==cosmos::OscMode::sample?slot.acousticSlots[k][o].load(std::memory_order_acquire):nullptr;
       v.level=r(2);v.tune=r(3);v.unison=int(r(4));v.detune=r(5);v.drift=r(6);v.morph=r(7);v.ratio=r(8);v.depth=r(9);v.drive=r(10);v.sync=r(11)>.5f;v.ring=r(12)>.5f;v.tableSource=int(r(13));
-      g.size=r(14);g.density=r(15);g.position=r(16);g.spread=r(17);g.stretch=r(18);g.pitchJitter=r(19);g.blur=r(20);g.loopStart=r(21);g.loopEnd=r(22);g.freeze=r(23)>.5f;g.reverse=r(24)>.5f;g.sync=r(25)>.5f;g.window=int(r(26));g.source=int(r(27));
+      g.size=r(14);g.density=r(15);g.position=r(16);g.spread=r(17);g.stretch=r(18);g.pitchJitter=r(19);g.blur=r(20);g.loopStart=r(21);g.loopEnd=r(22);g.freeze=r(23)>.5f;g.reverse=r(24)>.5f;g.sync=r(25)>.5f;g.window=int(r(26));g.source=int(r(27));v.acousticTrim=r(28);v.acousticDynamics=r(29);
     }
   }
   static void saveMultiOsc(juce::ValueTree& layer,const MultiVoice& slot,int k){
@@ -756,7 +761,7 @@ public:
     if(!on){multiAcousticRamp[0].reset();multiMainAlign.reset();for(auto& r:multiGainRamp[0])r.reset();}
     if(on){auto& trim=multiAcousticRamp[0];trim.set(mainAcoustic?acousticGain:1.f,rampSamples);auto g=gains(0);if(!multiAudible(0))g={0,0};auto& ramp=multiGainRamp[0];ramp[0].set(g[0],rampSamples);ramp[1].set(g[1],rampSamples);float peak=0;for(int i=0;i<n;++i){multiMainAlign.tick(l[i],r[i],totalLatency-latency);const float boost=trim.tick();l[i]=acousticStage(l[i],boost)*ramp[0].tick();r[i]=acousticStage(r[i],boost)*ramp[1].tick();peak=std::max(peak,std::max(std::abs(l[i]),std::abs(r[i])));}multi[0].peak.store(peak);}
     std::array<bool,8> rendered{};
-    auto renderPart=[&](int j){auto& slot=multi[j];const auto& view=bank[j];auto* v=view.owner.get();if(!v)return;
+    auto renderPart=[&](int j){auto& slot=multi[j];const auto& view=bank[j];auto* v=view.owner.get();if(!v)return;v->synth.clearAcousticPeaks();
       int channel=slot.channel.load()-1;bool run=on&&slot.enabled.load()&&n<=multiCapacity;
       if(!run){if(v->running){v->synth.reset();view.resetEffects();v->align.reset();v->arp=cosmos::ArpEngine{};v->running=false;multiAcousticRamp[j].reset();for(auto& r:multiGainRamp[j])r.reset();for(auto& r:multiCutoffRamp[j])r.reset();}slot.peak.store(0);return;}
       if(!v->running||v->lastChannel!=channel){if(!v->preparedSynthUnused)v->synth.reset();view.resetEffects();v->align.reset();v->arp=cosmos::ArpEngine{};v->lastPattern=-1;v->wasPlaying=false;v->running=true;v->lastChannel=channel;multiAcousticRamp[j].reset();for(auto& r:multiGainRamp[j])r.reset();for(auto& r:multiCutoffRamp[j])r.reset();}
@@ -935,7 +940,7 @@ public:
   std::array<std::array<std::atomic<float>*,11>,4> filterParams{};
   std::array<std::array<std::atomic<float>*,9>,4> filterModParams{};
   std::atomic<int> program{-1};
-  std::array<std::array<std::array<std::atomic<float>*,13>,5>,4> oscillators{};
+  std::array<std::array<std::array<std::atomic<float>*,15>,5>,4> oscillators{};
   std::array<std::atomic<const cosmos::SampleData*>,4> samples{};
   std::array<std::array<std::array<std::atomic<float>*,14>,5>,4> grainParams{};
   std::array<std::array<std::array<std::atomic<float>,16>,5>,4> grainView{};
@@ -986,7 +991,7 @@ public:
     SamplePreviewSnapshot result;std::lock_guard<std::mutex> lock(omnisourceRecallMutex);
     if(layer<0||layer>=4||osc<0||osc>=5)return result;
     auto* bank=acousticSlots[layer][osc].load(std::memory_order_acquire);
-    if(bank&&bank!=missingAcoustic())result.available=cosmos::omnisource::attackPreview(*bank,result.points);
+    if(bank&&bank!=missingAcoustic())result.available=cosmos::omnisource::fullPreview(*bank,result.points);
     return result;
   }
   // Single-flight reference audit: UI owns cache, audio owns voice histories. No live deletion yet.
@@ -1083,7 +1088,7 @@ public:
   void resetOscillators(){
     for(int k=0;k<4;++k)for(int o=0;o<5;++o){
       auto reset=[&](const char* key){if(auto* p=state.getParameter(oid(k,o,key)))p->setValueNotifyingHost(p->getDefaultValue());};
-      reset("mode");if(o!=0)reset("wave");for(auto key:oscKeys)reset(key);reset("sync");reset("ring");for(auto key:grainKeys)reset(key);for(auto key:grainFlags)reset(key);reset("gWindow");reset("gSource");reset("tableSource");
+      reset("acousticTrim");reset("acousticDynamics");reset("mode");if(o!=0)reset("wave");for(auto key:oscKeys)reset(key);reset("sync");reset("ring");for(auto key:grainKeys)reset(key);for(auto key:grainFlags)reset(key);reset("gWindow");reset("gSource");reset("tableSource");
     }
   }
   explicit Processor(bool factory=false):AudioProcessor(makeBuses(factory)),engine(!factory),factoryOnly(factory){
@@ -1094,7 +1099,7 @@ public:
     for(int k=0;k<4;++k)for(int o=0;o<5;++o){
       auto& a=oscillators[k][o];a[0]=state.getRawParameterValue(oid(k,o,"mode"));a[1]=state.getRawParameterValue(o==0?id(k,"wave"):oid(k,o,"wave"));
       for(int j=0;j<9;++j)a[j+2]=state.getRawParameterValue(oid(k,o,oscKeys[j]));
-      a[11]=state.getRawParameterValue(oid(k,o,"sync"));a[12]=state.getRawParameterValue(oid(k,o,"ring"));
+      a[11]=state.getRawParameterValue(oid(k,o,"sync"));a[12]=state.getRawParameterValue(oid(k,o,"ring"));a[13]=state.getRawParameterValue(oid(k,o,"acousticTrim"));a[14]=state.getRawParameterValue(oid(k,o,"acousticDynamics"));
       tableParams[k][o]=state.getRawParameterValue(oid(k,o,"tableSource"));
       auto& g=grainParams[k][o];for(int j=0;j<9;++j)g[j]=state.getRawParameterValue(oid(k,o,grainKeys[j]));
       for(int j=0;j<3;++j)g[9+j]=state.getRawParameterValue(oid(k,o,grainFlags[j]));
@@ -1143,7 +1148,7 @@ public:
       const auto& f=filterParams[k];l.filter1={int(f[0]->load()),l.cutoff,f[3]->load(),f[4]->load()};l.filter2={int(f[1]->load()),f[5]->load(),f[6]->load(),f[7]->load()};l.filterParallel=f[2]->load()>.5f;l.filterMix=f[8]->load();l.filterTrim=f[9]->load();l.filter1.autoGain=l.filter2.autoGain=f[10]->load()>.5f;
       const auto& m=filterModParams[k];l.filter1.morph=m[0]->load();l.filter2.morph=m[1]->load();l.filterKey=m[2]->load();l.filterVelocity=m[3]->load();l.filterDepth=m[4]->load();l.filterAttack=m[5]->load();l.filterDecay=m[6]->load();l.filterSustain=m[7]->load();l.filterRelease=m[8]->load();
       for(int o=0;o<5;++o){
-        const auto& q=oscillators[k][o];auto& v=l.osc[o];v.mode=cosmos::OscMode(int(q[0]->load()));v.wave=int(q[1]->load());v.level=q[2]->load();v.tune=q[3]->load();v.unison=int(q[4]->load());v.detune=q[5]->load();v.drift=q[6]->load();v.morph=q[7]->load();v.ratio=q[8]->load();v.depth=q[9]->load();v.drive=q[10]->load();v.sync=q[11]->load()>.5f;v.ring=q[12]->load()>.5f;
+        const auto& q=oscillators[k][o];auto& v=l.osc[o];v.mode=cosmos::OscMode(int(q[0]->load()));v.wave=int(q[1]->load());v.level=q[2]->load();v.tune=q[3]->load();v.unison=int(q[4]->load());v.detune=q[5]->load();v.drift=q[6]->load();v.morph=q[7]->load();v.ratio=q[8]->load();v.depth=q[9]->load();v.drive=q[10]->load();v.sync=q[11]->load()>.5f;v.ring=q[12]->load()>.5f;v.acousticTrim=q[13]->load();v.acousticDynamics=q[14]->load();
         if(v.mode==cosmos::OscMode::sample)l.acoustic[o]=acousticSlots[k][o].load(std::memory_order_acquire);
         v.tableSource=int(tableParams[k][o]->load());v.userTable=tables[k].load(std::memory_order_acquire);
         const auto& g=grainParams[k][o];auto& z=v.grain;
@@ -1159,7 +1164,7 @@ public:
     // Nonblocking offline epoch: publish completion only after all callback locals die.
     auto sampleScopeForQA=sampleAuditEpochForQA.enterCallback();
 #endif
-    juce::ScopedNoDenormals nd;b.clear();if(b.getNumChannels()<2)return;
+    juce::ScopedNoDenormals nd;engine.clearAcousticPeaks();b.clear();if(b.getNumChannels()<2)return;
     auto p=patch();
 #if defined(COSMOS_PRESET_QA)
     if(sampleSnapshotForQA)sampleSnapshotForQA();
@@ -1373,7 +1378,7 @@ public:
     program.store(requested);
   }
   void getStateInformation(juce::MemoryBlock& dest)override{
-    auto tree=state.copyState();tree.setProperty("program",program.load(),nullptr);tree.setProperty("schema",39,nullptr);juce::String favPresets;for(auto& f:browserFavorites)favPresets+=f.load()?"1":"0";tree.setProperty("browserFavorites",favPresets,nullptr);juce::String favFX;for(auto& f:fxFav)favFX+=f.load()?"1":"0";tree.setProperty("fxFavorites",favFX,nullptr);{std::lock_guard<std::mutex> lock(snapshotMutex);if(auto old=tree.getChildWithName("COSMOS_SNAPSHOTS");old.isValid())tree.removeChild(old,nullptr);tree.addChild(snapshotBank.createCopy(),-1,nullptr);}auto tr=readTrajectory();juce::ValueTree geom("TRAJECTORY_GEOMETRY");geom.setProperty("closed",tr.closed,nullptr);geom.setProperty("curve",tr.curve,nullptr);for(int j=0;j<tr.count;++j){juce::ValueTree pt("P");pt.setProperty("x",tr.x[j],nullptr);pt.setProperty("y",tr.y[j],nullptr);geom.addChild(pt,-1,nullptr);}if(auto old=tree.getChildWithName("TRAJECTORY_GEOMETRY");old.isValid())tree.removeChild(old,nullptr);tree.addChild(geom,-1,nullptr);tree.setProperty("trajFactory",trajectoryFactory.load(),nullptr);tree.setProperty("trajClosed",trajectoryClosed.load(),nullptr);tree.setProperty("trajCurve",trajectoryCurve.load(),nullptr);juce::String fav;for(int j=0;j<50;++j)fav+=trajectoryFav[j].load()?"1":"0";tree.setProperty("trajFav",fav,nullptr);auto motion=readMotion();juce::ValueTree mt("NEXUS_MOTION");mt.setProperty("duration",motion.duration,nullptr);mt.setProperty("sync",motion.sync,nullptr);for(int j=0;j<motion.count;++j){juce::ValueTree point("P");point.setProperty("x",motion.x[j],nullptr);point.setProperty("y",motion.y[j],nullptr);mt.addChild(point,-1,nullptr);}if(auto old=tree.getChildWithName("NEXUS_MOTION");old.isValid())tree.removeChild(old,nullptr);tree.addChild(mt,-1,nullptr);
+    auto tree=state.copyState();tree.setProperty("program",program.load(),nullptr);tree.setProperty("schema",40,nullptr);juce::String favPresets;for(auto& f:browserFavorites)favPresets+=f.load()?"1":"0";tree.setProperty("browserFavorites",favPresets,nullptr);juce::String favFX;for(auto& f:fxFav)favFX+=f.load()?"1":"0";tree.setProperty("fxFavorites",favFX,nullptr);{std::lock_guard<std::mutex> lock(snapshotMutex);if(auto old=tree.getChildWithName("COSMOS_SNAPSHOTS");old.isValid())tree.removeChild(old,nullptr);tree.addChild(snapshotBank.createCopy(),-1,nullptr);}auto tr=readTrajectory();juce::ValueTree geom("TRAJECTORY_GEOMETRY");geom.setProperty("closed",tr.closed,nullptr);geom.setProperty("curve",tr.curve,nullptr);for(int j=0;j<tr.count;++j){juce::ValueTree pt("P");pt.setProperty("x",tr.x[j],nullptr);pt.setProperty("y",tr.y[j],nullptr);geom.addChild(pt,-1,nullptr);}if(auto old=tree.getChildWithName("TRAJECTORY_GEOMETRY");old.isValid())tree.removeChild(old,nullptr);tree.addChild(geom,-1,nullptr);tree.setProperty("trajFactory",trajectoryFactory.load(),nullptr);tree.setProperty("trajClosed",trajectoryClosed.load(),nullptr);tree.setProperty("trajCurve",trajectoryCurve.load(),nullptr);juce::String fav;for(int j=0;j<50;++j)fav+=trajectoryFav[j].load()?"1":"0";tree.setProperty("trajFav",fav,nullptr);auto motion=readMotion();juce::ValueTree mt("NEXUS_MOTION");mt.setProperty("duration",motion.duration,nullptr);mt.setProperty("sync",motion.sync,nullptr);for(int j=0;j<motion.count;++j){juce::ValueTree point("P");point.setProperty("x",motion.x[j],nullptr);point.setProperty("y",motion.y[j],nullptr);mt.addChild(point,-1,nullptr);}if(auto old=tree.getChildWithName("NEXUS_MOTION");old.isValid())tree.removeChild(old,nullptr);tree.addChild(mt,-1,nullptr);
     {std::lock_guard<std::mutex> lock(sampleMutex);for(int k=0;k<4;++k){tree.setProperty(juce::Identifier("sample"+juce::String(k)),samplePaths[k],nullptr);tree.setProperty(juce::Identifier("table"+juce::String(k)),tablePaths[k],nullptr);}}
     {std::lock_guard<std::mutex> lock(omnisourceRecallMutex);juce::ValueTree refs("OMNISOURCE_RECALL");for(int k=0;k<4;++k)for(int o=0;o<5;++o)if(omnisourcePaths[k][o].isNotEmpty()){juce::ValueTree ref("SOURCE");ref.setProperty("layer",k,nullptr);ref.setProperty("osc",o,nullptr);ref.setProperty("path",omnisourcePaths[k][o],nullptr);if(acousticChecksums[k][o]>=0){ref.setProperty("crc32",acousticChecksums[k][o],nullptr);auto relative=libraryRelative(omnisourcePaths[k][o]);if(relative.isNotEmpty())ref.setProperty("libraryRelative",relative,nullptr);}refs.addChild(ref,-1,nullptr);}if(auto old=tree.getChildWithName("OMNISOURCE_RECALL");old.isValid())tree.removeChild(old,nullptr);tree.addChild(refs,-1,nullptr);}
     {std::lock_guard<std::mutex> lock(multiMutex);saveMulti(tree);}if(auto xml=tree.createXml())copyXmlToBinary(*xml,dest);
@@ -1387,7 +1392,7 @@ public:
         for(auto key:grainKeys)reset(key);for(auto key:grainFlags)reset(key);reset("gWindow");reset("gSource");
       }
       if(int(t.getProperty("schema",1))<4)for(int k=0;k<4;++k)for(int o=0;o<5;++o)if(auto* par=state.getParameter(oid(k,o,"tableSource")))par->setValueNotifyingHost(0.f);
-      program.store(juce::jlimit(0,369,int(t.getProperty("program",0))));state.replaceState(t);if(int(t.getProperty("schema",1))<39)for(auto key:{"userOutputGain","acousticOutputGain"})if(auto* par=state.getParameter(key))par->setValueNotifyingHost(par->getDefaultValue());if(int(t.getProperty("schema",1))<38)if(auto* par=state.getParameter("factoryOutputGain"))par->setValueNotifyingHost(par->getDefaultValue());if(int(t.getProperty("schema",1))<37)if(auto* par=state.getParameter("presetGain"))par->setValueNotifyingHost(par->getDefaultValue());if(int(t.getProperty("schema",1))<27)resetArpParameters();else if(int(t.getProperty("schema",1))<28){setArpValue("arpHostSync",0);for(int j=0;j<32;++j){setArpValue(arpId(j,"voices"),1);for(auto k:{"pitch2","pitch3","pitch4"})setArpValue(arpId(j,k),0);}}if(int(t.getProperty("schema",1))<29){for(int j=10;j<12;++j)if(auto* par=state.getParameter(arpGlobalKeys[j]))par->setValueNotifyingHost(par->getDefaultValue());for(int j=0;j<32;++j)for(int k=8;k<17;++k)if(auto* par=state.getParameter(arpId(j,arpStepKeys[k])))par->setValueNotifyingHost(par->getDefaultValue());}if(int(t.getProperty("schema",1))<22)resetFX();else if(int(t.getProperty("schema",1))<23)for(int k=0;k<5;++k)for(int j=0;j<8;++j)for(int i=9;i<12;++i)if(auto* par=state.getParameter(fxid(k,j,fxKeys[i])))par->setValueNotifyingHost(par->getDefaultValue());if(int(t.getProperty("schema",1))<24)for(int k=0;k<5;++k)for(int j=0;j<8;++j)for(int i=12;i<14;++i)if(auto* par=state.getParameter(fxid(k,j,fxKeys[i])))par->setValueNotifyingHost(par->getDefaultValue());if(int(t.getProperty("schema",1))<25)for(int k=0;k<5;++k)for(int j=0;j<8;++j)for(int i=14;i<17;++i)if(auto* par=state.getParameter(fxid(k,j,fxKeys[i])))par->setValueNotifyingHost(par->getDefaultValue());if(int(t.getProperty("schema",1))<26)for(int k=0;k<5;++k)for(int j=0;j<8;++j)if(auto* par=state.getParameter(fxid(k,j,"fftQuality")))par->setValueNotifyingHost(par->getDefaultValue());auto favPresets=t.getProperty("browserFavorites","").toString();for(int j=0;j<370;++j)browserFavorites[j].store(j<favPresets.length()&&favPresets[j]=='1');auto favFX=t.getProperty("fxFavorites","").toString();for(int j=0;j<cosmos::fxTypes;++j)fxFav[j].store(j<favFX.length()&&favFX[j]=='1');if(int(t.getProperty("schema",1))<21)for(auto key:qcKeys)if(auto* par=state.getParameter(key))par->setValueNotifyingHost(par->getDefaultValue());mutationEpoch.fetch_add(1);if(int(t.getProperty("schema",1))<20)for(auto key:mutationKeys)if(auto* par=state.getParameter(key))par->setValueNotifyingHost(par->getDefaultValue());clearSnapshots();{auto bank=t.getChildWithName("COSMOS_SNAPSHOTS");if(bank.isValid()){for(int j=0;j<std::min(16,bank.getNumChildren());++j){auto c=bank.getChild(j);int slot=int(c.getProperty("slot",-1));if(slot>=0&&slot<16)putSnapshot(slot,c.createCopy());}}}if(int(t.getProperty("schema",1))<19)for(auto key:snapshotKeys)if(auto* par=state.getParameter(key))par->setValueNotifyingHost(par->getDefaultValue());auto geom=t.getChildWithName("TRAJECTORY_GEOMETRY");auto tr=cosmos::factoryTrajectory(std::clamp(int(t.getProperty("trajFactory",0)),0,49));if(geom.isValid()&&geom.getNumChildren()>=2){tr.count=std::min(cosmos::trajectoryCapacity,geom.getNumChildren());tr.closed=bool(geom.getProperty("closed",true));tr.curve=bool(geom.getProperty("curve",false));for(int j=0;j<tr.count;++j){auto pt=geom.getChild(j);tr.x[j]=std::clamp(float(pt.getProperty("x",.5)),0.f,1.f);tr.y[j]=std::clamp(float(pt.getProperty("y",.5)),0.f,1.f);}}saveTrajectory(tr);trajectoryFactory.store(std::clamp(int(t.getProperty("trajFactory",0)),0,49));trajectoryClosed.store(bool(t.getProperty("trajClosed",true)));trajectoryCurve.store(bool(t.getProperty("trajCurve",false)));auto fav=t.getProperty("trajFav","").toString();for(int j=0;j<50;++j)trajectoryFav[j].store(j<fav.length()&&fav[j]=='1');if(int(t.getProperty("schema",1))<18)for(auto key:trajectoryKeys)if(auto* par=state.getParameter(key))par->setValueNotifyingHost(par->getDefaultValue());resetMotion();cosmos::MotionClip restored;auto mt=t.getChildWithName("NEXUS_MOTION");if(mt.isValid()){restored.duration=std::clamp(double(mt.getProperty("duration",4)),.01,128.);restored.sync=bool(mt.getProperty("sync",true));restored.count=std::min(cosmos::motionPoints,mt.getNumChildren());for(int j=0;j<restored.count;++j){auto pt=mt.getChild(j);restored.x[j]=std::clamp(float(pt.getProperty("x",.5)),0.f,1.f);restored.y[j]=std::clamp(float(pt.getProperty("y",.5)),0.f,1.f);}}publishMotion(restored);if(int(t.getProperty("schema",1))<17)for(auto key:motionKeys)if(auto* par=state.getParameter(key))par->setValueNotifyingHost(par->getDefaultValue());if(int(t.getProperty("schema",1))<16)for(auto key:morphKeys)if(auto* par=state.getParameter(key))par->setValueNotifyingHost(par->getDefaultValue());if(int(t.getProperty("schema",1))<15)for(auto key:nexusKeys)if(auto* par=state.getParameter(key))par->setValueNotifyingHost(par->getDefaultValue());if(int(t.getProperty("schema",1))<14)for(int i=0;i<cosmos::modEnvCount;++i)for(int j=0;j<50;++j)if(auto* par=state.getParameter(eid(i,freeKey(j).toRawUTF8())))par->setValueNotifyingHost(par->getDefaultValue());if(int(t.getProperty("schema",1))<13)for(int i=0;i<cosmos::matrixCount;++i)for(int j=9;j<14;++j)if(auto* par=state.getParameter(mid(i,matrixKeys[j])))par->setValueNotifyingHost(par->getDefaultValue());learnRow.store(-1);learnResult.store(-1);
+      program.store(juce::jlimit(0,369,int(t.getProperty("program",0))));state.replaceState(t);if(int(t.getProperty("schema",1))<40)for(int k=0;k<4;++k)for(int o=0;o<5;++o)for(auto key:{"acousticTrim","acousticDynamics"})if(auto* par=state.getParameter(oid(k,o,key)))par->setValueNotifyingHost(par->getDefaultValue());if(int(t.getProperty("schema",1))<39)for(auto key:{"userOutputGain","acousticOutputGain"})if(auto* par=state.getParameter(key))par->setValueNotifyingHost(par->getDefaultValue());if(int(t.getProperty("schema",1))<38)if(auto* par=state.getParameter("factoryOutputGain"))par->setValueNotifyingHost(par->getDefaultValue());if(int(t.getProperty("schema",1))<37)if(auto* par=state.getParameter("presetGain"))par->setValueNotifyingHost(par->getDefaultValue());if(int(t.getProperty("schema",1))<27)resetArpParameters();else if(int(t.getProperty("schema",1))<28){setArpValue("arpHostSync",0);for(int j=0;j<32;++j){setArpValue(arpId(j,"voices"),1);for(auto k:{"pitch2","pitch3","pitch4"})setArpValue(arpId(j,k),0);}}if(int(t.getProperty("schema",1))<29){for(int j=10;j<12;++j)if(auto* par=state.getParameter(arpGlobalKeys[j]))par->setValueNotifyingHost(par->getDefaultValue());for(int j=0;j<32;++j)for(int k=8;k<17;++k)if(auto* par=state.getParameter(arpId(j,arpStepKeys[k])))par->setValueNotifyingHost(par->getDefaultValue());}if(int(t.getProperty("schema",1))<22)resetFX();else if(int(t.getProperty("schema",1))<23)for(int k=0;k<5;++k)for(int j=0;j<8;++j)for(int i=9;i<12;++i)if(auto* par=state.getParameter(fxid(k,j,fxKeys[i])))par->setValueNotifyingHost(par->getDefaultValue());if(int(t.getProperty("schema",1))<24)for(int k=0;k<5;++k)for(int j=0;j<8;++j)for(int i=12;i<14;++i)if(auto* par=state.getParameter(fxid(k,j,fxKeys[i])))par->setValueNotifyingHost(par->getDefaultValue());if(int(t.getProperty("schema",1))<25)for(int k=0;k<5;++k)for(int j=0;j<8;++j)for(int i=14;i<17;++i)if(auto* par=state.getParameter(fxid(k,j,fxKeys[i])))par->setValueNotifyingHost(par->getDefaultValue());if(int(t.getProperty("schema",1))<26)for(int k=0;k<5;++k)for(int j=0;j<8;++j)if(auto* par=state.getParameter(fxid(k,j,"fftQuality")))par->setValueNotifyingHost(par->getDefaultValue());auto favPresets=t.getProperty("browserFavorites","").toString();for(int j=0;j<370;++j)browserFavorites[j].store(j<favPresets.length()&&favPresets[j]=='1');auto favFX=t.getProperty("fxFavorites","").toString();for(int j=0;j<cosmos::fxTypes;++j)fxFav[j].store(j<favFX.length()&&favFX[j]=='1');if(int(t.getProperty("schema",1))<21)for(auto key:qcKeys)if(auto* par=state.getParameter(key))par->setValueNotifyingHost(par->getDefaultValue());mutationEpoch.fetch_add(1);if(int(t.getProperty("schema",1))<20)for(auto key:mutationKeys)if(auto* par=state.getParameter(key))par->setValueNotifyingHost(par->getDefaultValue());clearSnapshots();{auto bank=t.getChildWithName("COSMOS_SNAPSHOTS");if(bank.isValid()){for(int j=0;j<std::min(16,bank.getNumChildren());++j){auto c=bank.getChild(j);int slot=int(c.getProperty("slot",-1));if(slot>=0&&slot<16)putSnapshot(slot,c.createCopy());}}}if(int(t.getProperty("schema",1))<19)for(auto key:snapshotKeys)if(auto* par=state.getParameter(key))par->setValueNotifyingHost(par->getDefaultValue());auto geom=t.getChildWithName("TRAJECTORY_GEOMETRY");auto tr=cosmos::factoryTrajectory(std::clamp(int(t.getProperty("trajFactory",0)),0,49));if(geom.isValid()&&geom.getNumChildren()>=2){tr.count=std::min(cosmos::trajectoryCapacity,geom.getNumChildren());tr.closed=bool(geom.getProperty("closed",true));tr.curve=bool(geom.getProperty("curve",false));for(int j=0;j<tr.count;++j){auto pt=geom.getChild(j);tr.x[j]=std::clamp(float(pt.getProperty("x",.5)),0.f,1.f);tr.y[j]=std::clamp(float(pt.getProperty("y",.5)),0.f,1.f);}}saveTrajectory(tr);trajectoryFactory.store(std::clamp(int(t.getProperty("trajFactory",0)),0,49));trajectoryClosed.store(bool(t.getProperty("trajClosed",true)));trajectoryCurve.store(bool(t.getProperty("trajCurve",false)));auto fav=t.getProperty("trajFav","").toString();for(int j=0;j<50;++j)trajectoryFav[j].store(j<fav.length()&&fav[j]=='1');if(int(t.getProperty("schema",1))<18)for(auto key:trajectoryKeys)if(auto* par=state.getParameter(key))par->setValueNotifyingHost(par->getDefaultValue());resetMotion();cosmos::MotionClip restored;auto mt=t.getChildWithName("NEXUS_MOTION");if(mt.isValid()){restored.duration=std::clamp(double(mt.getProperty("duration",4)),.01,128.);restored.sync=bool(mt.getProperty("sync",true));restored.count=std::min(cosmos::motionPoints,mt.getNumChildren());for(int j=0;j<restored.count;++j){auto pt=mt.getChild(j);restored.x[j]=std::clamp(float(pt.getProperty("x",.5)),0.f,1.f);restored.y[j]=std::clamp(float(pt.getProperty("y",.5)),0.f,1.f);}}publishMotion(restored);if(int(t.getProperty("schema",1))<17)for(auto key:motionKeys)if(auto* par=state.getParameter(key))par->setValueNotifyingHost(par->getDefaultValue());if(int(t.getProperty("schema",1))<16)for(auto key:morphKeys)if(auto* par=state.getParameter(key))par->setValueNotifyingHost(par->getDefaultValue());if(int(t.getProperty("schema",1))<15)for(auto key:nexusKeys)if(auto* par=state.getParameter(key))par->setValueNotifyingHost(par->getDefaultValue());if(int(t.getProperty("schema",1))<14)for(int i=0;i<cosmos::modEnvCount;++i)for(int j=0;j<50;++j)if(auto* par=state.getParameter(eid(i,freeKey(j).toRawUTF8())))par->setValueNotifyingHost(par->getDefaultValue());if(int(t.getProperty("schema",1))<13)for(int i=0;i<cosmos::matrixCount;++i)for(int j=9;j<14;++j)if(auto* par=state.getParameter(mid(i,matrixKeys[j])))par->setValueNotifyingHost(par->getDefaultValue());learnRow.store(-1);learnResult.store(-1);
       if(int(t.getProperty("schema",1))<12){for(int j=0;j<cosmos::matrixCount;++j)for(auto key:{"oscillator","curve","smoothing"})if(auto* par=state.getParameter(mid(j,key)))par->setValueNotifyingHost(par->getDefaultValue());for(int j=0;j<8;++j)if(auto* par=state.getParameter(macroId(j)))par->setValueNotifyingHost(0.f);}
       if(int(t.getProperty("schema",1))<11)for(int j=0;j<cosmos::matrixCount;++j)for(auto key:matrixKeys)if(auto* par=state.getParameter(mid(j,key)))par->setValueNotifyingHost(par->getDefaultValue());
       if(int(t.getProperty("schema",1))<10)for(int j=0;j<cosmos::modEnvCount;++j)for(auto key:envKeys)if(auto* par=state.getParameter(eid(j,key)))par->setValueNotifyingHost(par->getDefaultValue());
@@ -1600,7 +1605,7 @@ public:
   }
 };
 class WavePreview final:public juce::Component{
-  cosmos::OscParams osc;std::array<float,2048> samplePoints{};bool sampleAvailable=false,acousticPreview=false;std::array<float,16> grains{};int dragging=0;
+  cosmos::OscParams osc;std::array<float,2048> samplePoints{};bool sampleAvailable=false,acousticPreview=false;float acousticPeak=0;std::array<float,16> grains{};int dragging=0;
 public:
   std::function<void(int,float,bool,bool)> onLoopEdit;
   void mouseDown(const juce::MouseEvent& e)override{
@@ -1611,7 +1616,7 @@ public:
   }
   void mouseDrag(const juce::MouseEvent& e)override{if(dragging&&onLoopEdit)onLoopEdit(dragging,juce::jlimit(0.f,1.f,float(e.x)/std::max(1,getWidth()-1)),false,false);}
   void mouseUp(const juce::MouseEvent& e)override{if(dragging&&onLoopEdit)onLoopEdit(dragging,juce::jlimit(0.f,1.f,float(e.x)/std::max(1,getWidth()-1)),false,true);dragging=0;}
-  void update(cosmos::OscParams o,const std::array<float,2048>& points,bool available,std::array<float,16> positions,bool acoustic=false){osc=o;samplePoints=points;sampleAvailable=available;acousticPreview=acoustic;grains=positions;repaint();}
+  void update(cosmos::OscParams o,const std::array<float,2048>& points,bool available,std::array<float,16> positions,bool acoustic=false,float peak=0){acousticPeak=peak;osc=o;samplePoints=points;sampleAvailable=available;acousticPreview=acoustic;grains=positions;repaint();}
   void paint(juce::Graphics& g)override{
     g.fillAll(ink);g.setColour(juce::Colour(0xff35495e));g.drawRect(getLocalBounds());
     const float mid=getHeight()*.5f;g.drawHorizontalLine(int(mid),0,float(getWidth()));
@@ -1631,8 +1636,10 @@ public:
       float py=mid-y*mid*.85f;
       if(i==0)path.startNewSubPath(float(i),py);else path.lineTo(float(i),py);
     }
-    g.setColour(cyan);g.strokePath(path,juce::PathStrokeType(1.5f));
-    if(acousticPreview){g.setColour(ink.withAlpha(.85f));g.fillRect(3,2,112,13);g.setColour(juce::Colours::lightgrey);g.setFont(10.f);g.drawText(sampleAvailable?juce::String::fromUTF8("Attaque (aperçu PCM)"):juce::String("PCM indisponible"),4,2,110,13,juce::Justification::centredLeft);}
+    g.setColour(cyan);
+    if(acousticPreview&&sampleAvailable){for(int i=0;i<getWidth();++i){auto at=std::min(samplePoints.size()-1,size_t(i)*samplePoints.size()/std::max(1,getWidth()));float a=std::abs(samplePoints[at])*mid*.85f;g.drawVerticalLine(i,mid-a,mid+a);}}
+    else g.strokePath(path,juce::PathStrokeType(1.5f));
+    if(acousticPreview){g.setColour(ink.withAlpha(.85f));g.fillRect(3,2,112,13);g.setColour(juce::Colours::lightgrey);g.setFont(10.f);g.drawText(sampleAvailable?juce::String::fromUTF8("PCM intégral (aperçu)"):juce::String("PCM indisponible"),4,2,110,13,juce::Justification::centredLeft);if(getWidth()>250){const auto db=juce::Decibels::gainToDecibels(acousticPeak,-60.f);g.setColour(ink);g.fillRect(getWidth()-125,2,122,13);g.setColour(cyan);g.fillRect(getWidth()-125,13,int(122*std::clamp((db+60.f)/60.f,0.f,1.f)),2);g.setColour(juce::Colours::lightgrey);g.drawText("Pic voix "+juce::String(db,1)+" dBFS",getWidth()-125,2,122,12,juce::Justification::centredRight);}}
     if(osc.mode==cosmos::OscMode::granular){
       g.setColour(juce::Colour(0xff456fa0).withAlpha(.22f));
       float lo=osc.grain.loopStart*getWidth(),hi=osc.grain.loopEnd*getWidth();
@@ -2046,6 +2053,14 @@ class Editor final:public juce::AudioProcessorEditor,public juce::DragAndDropCon
     }
     menu.addSeparator();menu.addItem(1,"Rechercher un instrument…");menu.addItem(3,juce::String::fromUTF8("Changer le dossier de bibliothèque…"));
     juce::PopupMenu advanced;advanced.addItem(2,juce::String::fromUTF8("Copier une banque dans la bibliothèque…"));advanced.addItem(4,juce::String::fromUTF8("Choisir la clé locale…"));advanced.addItem(5,juce::String::fromUTF8("Oublier la clé locale"));if(favoriteActions.getNumItems()>0)advanced.addSubMenu("Gérer les favoris",favoriteActions);menu.addSubMenu("Gestion avancée",advanced);
+    if(p.recalledOmnisource(k,o).isNotEmpty()){
+      juce::PopupMenu gain,dynamics;
+      const float currentGain=p.readMultiOsc(0,k,o,28),currentDynamics=p.readMultiOsc(0,k,o,29);
+      for(int i=0;i<13;++i){const int db=-18+i*3;gain.addItem(100+i,juce::String(db)+" dB",true,std::abs(currentGain-db)<.01f);}
+      const char* labels[]={"Douce +", "Douce", "Originale", "Expressive", "Expressive +"};
+      for(int i=0;i<5;++i)dynamics.addItem(120+i,labels[i],true,std::abs(currentDynamics-(i-2)*.5f)<.01f);
+      menu.addSeparator();menu.addSubMenu("Gain de cet instrument",gain);menu.addSubMenu("Dynamique de cet instrument",dynamics);
+    }
     if(fav.getNumItems()>0)menu.addSubMenu("Favoris",fav);
     if(matches==0)menu.addItem(6,"Aucune banque trouvée dans ce dossier",false);
     if(!exhaustive)menu.addItem(7,"Recherche limitée : choisissez un dossier plus précis",false);
@@ -2099,6 +2114,8 @@ class Editor final:public juce::AudioProcessorEditor,public juce::DragAndDropCon
       else if(choice==7){safe->p.rememberOmnisource(k,o,{});safe->timerCallback();}
       else if(choice==8)safe->installOmnisource();
       else if(choice==9)safe->chooseOmnisourceKey();
+      else if(choice>=100&&choice<113)safe->p.writeMultiOsc(0,k,o,28,float(-18+(choice-100)*3));
+      else if(choice>=120&&choice<125)safe->p.writeMultiOsc(0,k,o,29,float(choice-122)*.5f);
     });
   }
   void importAudioSource(int k,int o,bool importGranular,int kind=0){
@@ -2146,7 +2163,7 @@ class Editor final:public juce::AudioProcessorEditor,public juce::DragAndDropCon
     if(filterPage&&!filterModPage){auto layer=viewPatch.layer[selected];filterResponse.update(layer.filter1,layer.filter2,p.getSampleRate()>0?p.getSampleRate():48000.);}
     if(oscPage){if(!grainPage){const bool table=oscMode.getSelectedId()==2;tableBox.setVisible(table);tableImport.setVisible(table);}const auto& l=viewPatch.layer[selected];auto o=l.osc[selectedOsc];Processor::SamplePreviewSnapshot waveform;if(o.mode==cosmos::OscMode::sample&&l.acoustic[selectedOsc])waveform=p.omnisourcePreviewSnapshot(selected,selectedOsc);else if(o.mode==cosmos::OscMode::sample||o.mode==cosmos::OscMode::granular)waveform=p.samplePreviewSnapshot(selected,o.mode==cosmos::OscMode::granular?o.grain.source:0);
       std::array<float,16> positions;for(size_t i=0;i<positions.size();++i)positions[i]=p.grainView[selected][selectedOsc][i].load(std::memory_order_relaxed);
-      preview.update(o,waveform.points,waveform.available,positions,o.mode==cosmos::OscMode::sample&&l.acoustic[selectedOsc]);sampleLabel.setText(l.acoustic[selectedOsc]?p.omnisourceName(selected,selectedOsc):o.mode==cosmos::OscMode::wavetable?(o.tableSource==2?p.tableName(selected):o.tableSource==1?juce::String("Factory HD 256 × 2048"):juce::String("Historique 16 × 2048")):o.mode==cosmos::OscMode::granular&&o.grain.source?juce::String("Source d'usine"):p.sampleName(selected),juce::dontSendNotification);}
+      preview.update(o,waveform.points,waveform.available,positions,o.mode==cosmos::OscMode::sample&&l.acoustic[selectedOsc],p.engine.acousticPeak(selected,selectedOsc));sampleLabel.setText(l.acoustic[selectedOsc]?p.omnisourceName(selected,selectedOsc):o.mode==cosmos::OscMode::wavetable?(o.tableSource==2?p.tableName(selected):o.tableSource==1?juce::String("Factory HD 256 × 2048"):juce::String("Historique 16 × 2048")):o.mode==cosmos::OscMode::granular&&o.grain.source?juce::String("Source d'usine"):p.sampleName(selected),juce::dontSendNotification);}
   }
   void selectLayer(int k){
     selected=k;for(auto& a:att)a.reset();waveAtt.reset();enabledAtt.reset();
@@ -2488,6 +2505,13 @@ bool cosmosTestNativeOmnisource(juce::AudioProcessor& source,juce::AudioProcesso
   set("acousticOutputGain",12);auto acousticLouder=render(a,60,100,48000);
   ok&=energy(acousticLouder)>energy(high)*9.0;set("acousticOutputGain",0);
 
+  // Native APVTS and MULTI independent oscillator controls, recalled with the project.
+  set(oid(0,2,"acousticTrim"),6);set(oid(0,2,"acousticDynamics"),.5f);
+  auto custom=render(a,60,100,48000);ok&=energy(custom)>energy(high)*2.0&&a.engine.acousticPeak(0,2)>0&&a.engine.acousticPeak(0,1)==0;
+  juce::MemoryBlock customState;a.getStateInformation(customState);b.setStateInformation(customState.getData(),int(customState.getSize()));
+  ok&=std::abs(b.readMultiOsc(0,0,2,28)-6.f)<.01f&&std::abs(b.readMultiOsc(0,0,2,29)-.5f)<.01f&&b.readMultiOsc(0,0,1,28)==0.f;
+  auto customRecall=render(b,60,100,48000);for(size_t i=0;i<custom.size();++i)ok&=std::abs(custom[i]-customRecall[i])<1e-6f;
+  set(oid(0,2,"acousticTrim"),0);set(oid(0,2,"acousticDynamics"),0);
   ok&=energy(low)>1e-8&&stereo(low)<1e-10&&energy(high)>energy(low)&&stereo(high)>1e-8&&energy(gap)<1e-12;
   for(size_t i=0;i<62;++i)ok&=high[i]==0; // MIDI offset preserved.
   a.getStateInformation(saved);b.setStateInformation(saved.getData(),int(saved.getSize()));

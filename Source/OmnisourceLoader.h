@@ -15,20 +15,28 @@ struct LoadedInstrument {
  // Advanced mappings use bounded per-key candidate lists, never a per-sample scan.
  std::array<uint32_t,129> candidateOffsets{};
  std::vector<uint16_t> candidates;
+ std::array<float,overviewBins> overview{};bool overviewAvailable=false;
  bool advanced=false,layered=false,ccDynamic=false;int switchLow=-1,switchHigh=-1,switchDefault=-1;
  bool isSwitch(int key)const{return switchLow>=0&&key>=switchLow&&key<=switchHigh;}
 
 };
-// UI-only representative attack waveform, from immutable decoded/pinned PCM.
-inline bool attackPreview(const LoadedInstrument& bank,std::span<float> points){
- std::fill(points.begin(),points.end(),0.f);if(points.empty())return false;
+inline size_t representativeRegion(const LoadedInstrument& bank){
  size_t chosen=bank.regions.size();int best=10000;
  for(size_t i=0;i<bank.regions.size()&&i<bank.regionSamples.size();++i){
   const auto& r=bank.regions[i];if(r.trigger!=Trigger::attack||bank.regionSamples[i]>=bank.samples.size())continue;
   const int score=128*std::abs(std::clamp(60,r.low,r.high)-60)+std::abs(std::clamp(100,r.lowVel,r.highVel)-100);
   if(score<best){best=score;chosen=i;}
  }
- if(chosen==bank.regions.size())return false;
+ return chosen;
+}
+inline bool fullPreview(const LoadedInstrument& bank,std::span<float> points){
+ std::fill(points.begin(),points.end(),0.f);if(!bank.overviewAvailable||points.empty())return false;
+ for(size_t i=0;i<points.size();++i)points[i]=bank.overview[std::min(overviewBins-1,i*overviewBins/points.size())];return true;
+}
+// UI-only representative attack waveform, from immutable decoded/pinned PCM.
+inline bool attackPreview(const LoadedInstrument& bank,std::span<float> points){
+ std::fill(points.begin(),points.end(),0.f);if(points.empty())return false;
+ const auto chosen=representativeRegion(bank);if(chosen==bank.regions.size())return false;
  const auto& r=bank.regions[chosen];const auto v=bank.samples[bank.regionSamples[chosen]].view();
  if(!validSample(v)||r.offset>=v.frames())return false;
  const uint64_t end=std::min(v.frames(),r.end==unspecifiedFrame?v.frames():r.end+1);
@@ -92,6 +100,8 @@ inline bool loadInstrument(std::istream& in,LoadedInstrument& out,size_t maxSamp
  for(size_t i=0;i<bank.regions.size();++i)
   if(!validRegionPlayback(bank.samples[bank.regionSamples[i]].view(),bank.regions[i]))return false;
  if(!prepareMidiLookup(bank))return false;
+ const auto chosen=representativeRegion(bank);
+ if(chosen<bank.regions.size()){const auto& w=bank.samples[bank.regionSamples[chosen]];accumulateOverview(bank.overview,w.pcm,w.channels,0,w.view().frames());normalizeOverview(bank.overview);bank.overviewAvailable=true;}
  if(checksum)*checksum=verified;out=std::move(bank);return true;
 }
 // Disk-backed banks preserve the v1 envelope. Index/footer inspection is
@@ -106,7 +116,7 @@ inline size_t streamedMemory(const LoadedInstrument& bank){
 // Account for immutable mapping, lookup and PCM descriptors before optional
 // read-ahead. The same accounting is used by the processor-wide bank cache.
 inline size_t instrumentMetadataMemory(const LoadedInstrument& bank){
- size_t n=sizeof(SfzControl)+bank.controls.cc1Label.capacity()+1+bank.artwork.capacity()+(bank.midiLookup.capacity()+bank.releaseLookup.capacity())*sizeof(int)+bank.regions.capacity()*sizeof(SfzRegion)+bank.candidates.capacity()*sizeof(uint16_t)+sizeof(bank.candidateOffsets)+bank.regionSamples.capacity()*sizeof(size_t)+bank.samples.capacity()*sizeof(DecodedWave);
+ size_t n=sizeof(bank.overview)+sizeof(bank.overviewAvailable)+sizeof(SfzControl)+bank.controls.cc1Label.capacity()+1+bank.artwork.capacity()+(bank.midiLookup.capacity()+bank.releaseLookup.capacity())*sizeof(int)+bank.regions.capacity()*sizeof(SfzRegion)+bank.candidates.capacity()*sizeof(uint16_t)+sizeof(bank.candidateOffsets)+bank.regionSamples.capacity()*sizeof(size_t)+bank.samples.capacity()*sizeof(DecodedWave);
  for(const auto& r:bank.regions)n+=r.sample.capacity()+r.globalLabel.capacity()+r.groupLabel.capacity()+3;
  return n;
 }
@@ -167,7 +177,9 @@ inline bool loadStreamedInstrument(std::unique_ptr<std::istream> file,const std:
  }
  std::vector<DiskStreamer::ResidentPages*> resident;for(auto& sample:samples)resident.push_back(&sample->resident);
  if(diagnostic)*diagnostic="Vérification du contenu OMNISOURCE échouée (lecture, intégrité ou PCM).";
- if(!service.scanVerified(entries,verified,manifest,bytes,preload,resident))return false;
+ const auto chosen=representativeRegion(bank);const size_t preview=chosen<bank.regions.size()?bank.regionSamples[chosen]:size_t(-1);
+ if(!service.scanVerified(entries,verified,manifest,bytes,preload,resident,preview,bank.overview))return false;
+ if(preview<samples.size()){normalizeOverview(bank.overview);bank.overviewAvailable=true;}
  if(instrumentMemory(bank)>maxBytes){if(diagnostic)*diagnostic="Mémoire OMNISOURCE insuffisante après vérification.";return false;}
  service.start();out=std::move(bank);if(diagnostic)diagnostic->clear();return true;
 }

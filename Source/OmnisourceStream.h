@@ -57,6 +57,16 @@ inline bool decodeStreamPage(const WaveLayout& w,std::span<const uint8_t> bytes,
  }
  return true;
 }
+// Signed peak envelope spanning every PCM frame, with bounded storage.
+inline constexpr size_t overviewBins=128;
+inline void accumulateOverview(std::span<float> bins,std::span<const float> pcm,unsigned channels,uint64_t start,uint64_t frames) noexcept {
+ if(bins.empty()||!channels||!frames)return;
+ for(size_t f=0;f<pcm.size()/channels;++f){
+  const auto b=size_t(std::min<uint64_t>(bins.size()-1,(start+f)*bins.size()/frames));
+  for(unsigned c=0;c<channels;++c){const float x=pcm[f*channels+c];if(std::abs(x)>std::abs(bins[b]))bins[b]=x;}
+ }
+}
+inline void normalizeOverview(std::span<float> bins) noexcept {float peak=0;for(float x:bins)peak=std::max(peak,std::abs(x));if(peak>0)for(float& x:bins)x/=peak;}
 class DiskStreamer {
  static constexpr size_t slotCount=128,requestCount=256;
  static constexpr int writer=-1;
@@ -141,7 +151,8 @@ public:
  // PCM pages. Metadata/mapping read during indexing must match that same pass.
  bool scanVerified(const std::vector<Entry>& entries,uint32_t expected,
                    std::span<const uint8_t> manifest,std::span<const uint8_t> mapping,
-                   const std::vector<std::vector<uint64_t>>& preload,const std::vector<ResidentPages*>& resident){
+                   const std::vector<std::vector<uint64_t>>& preload,const std::vector<ResidentPages*>& resident,
+                   size_t previewId=size_t(-1),std::span<float> overview={}){
   if(resources.size()!=preload.size()||resources.size()!=resident.size()||entries.empty())return false;
   std::map<uint64_t,size_t> byOffset;for(size_t i=0;i<resources.size();++i)byOffset.emplace(resources[i].wave.entry.offset,i);
   input.clear();input.seekg(0);if(!input)return false;
@@ -174,7 +185,8 @@ public:
     if(!fetch(bytes))return false;r.crc[size_t(page)]=crc32Update(0xffffffffu,bytes)^0xffffffffu;
     bool pinned=std::binary_search(preload[i].begin(),preload[i].end(),page);
     // Integer PCM is valid by construction; float PCM still needs finite checks.
-    if((pinned||w.type==3)&&!decodeStreamPage(w,bytes,std::span<float>(pcm).first(n)))return false;
+    if((pinned||w.type==3||i==previewId)&&!decodeStreamPage(w,bytes,std::span<float>(pcm).first(n)))return false;
+    if(i==previewId)accumulateOverview(overview,std::span<const float>(pcm).first(n),w.channels,page*streamPageFrames,w.frames);
     if(pinned)resident[i]->emplace_back(page,std::vector<float>(pcm.begin(),pcm.begin()+n));
    }
    if(!skip(e.size-w.data-w.frames*w.channels*w.width))return false;

@@ -17,6 +17,10 @@
 namespace cosmos {
 constexpr int layers = 4, voices = 32;
 constexpr double pi = std::numbers::pi_v<double>;
+// Non-destructive amplitude response, independent of SFZ region selection/CC1.
+inline float acousticResponse(float trimDb,float dynamics,float velocity) noexcept {
+ return std::pow(10.f,std::clamp(trimDb,-18.f,18.f)/20.f)*std::pow(.25f+.75f*std::clamp(velocity,0.f,1.f),std::clamp(dynamics,-1.f,1.f));
+}
 struct Layer {
     bool enabled = true;
     int wave = 0;
@@ -133,9 +137,10 @@ struct Voice {
     std::array<float,matrixCount> routeSmooth{},routeView{};std::array<bool,matrixCount> routeInit{};std::array<float,lfoCount> lfoFeedback{},lfoPhaseView{};
     std::array<std::array<HybridVoice,oscillatorCount>,layers> hybrid{};
     std::array<std::array<omnisource::AcousticPlayback,oscillatorCount>,layers> acousticVoice{};
+    std::array<std::array<float,oscillatorCount>,layers> acousticGainState{};
     bool acousticHistory=false,acousticReleased=false;
     void reset() noexcept {
-        if(acousticHistory)for(auto& row:acousticVoice)for(auto& a:row)a.reset();acousticHistory=false;acousticReleased=false;
+        if(acousticHistory)for(auto& row:acousticVoice)for(auto& a:row)a.reset();acousticHistory=false;acousticReleased=false;for(auto& row:acousticGainState)row.fill(-1.f);
         active=held=false;browserPreview=false;note=channel=0;velocity=0;age=0;
         phase={};low={};lowR={};env={};filterEnv={};lfo={};modEnv={};
         routeSmooth={};routeView={};routeInit={};lfoFeedback={};lfoPhaseView={};
@@ -169,9 +174,13 @@ class Engine {
     std::array<float,16> bend{},channelPressure{};
     using MidiTable=std::array<std::array<float,128>,16>;
     std::array<bool,16> cc1Received{};
+    std::array<std::array<std::atomic<float>,oscillatorCount>,layers> acousticPeaks{};
     std::vector<MidiTable> midiTables=std::vector<MidiTable>(2);
 public:
     explicit Engine(bool withFX=true):fxState(withFX?fxRacks:0){}
+    void clearAcousticPeaks() noexcept {for(auto& row:acousticPeaks)for(auto& p:row)p.store(0,std::memory_order_relaxed);}
+    float acousticPeak(int k,int o) const noexcept {return acousticPeaks[k][o].load(std::memory_order_relaxed);}
+
     // Audio-owner query: inspect both active and outgoing cores without dereferencing sample pointers.
     bool referencesSample(const SampleData* p)const noexcept{if(!p)return false;for(const auto& voice:v)if(voice.active)for(const auto& layer:voice.hybrid)for(const auto& h:layer){if(h.sampleReferenceMask(p)!=0)return true;}return false;}
     void prepareDry(double rate)noexcept{sr=std::max(8000.,rate);(void)waveBank();(void)hdBank();(void)factoryGrains();(void)hannLut();prepareExactGrainWindows();(void)sineLut();reset();}
@@ -201,7 +210,7 @@ public:
       }
       return consumed;
     }
-    void reset() noexcept {for(auto& voice:v)voice.reset();for(auto& slot:performanceSlots)slot={};performanceBanks={};hasPerformance=false;physicalKeys={};physicalKeyCount={};pedal={};bend={};midiTables[0]={};cc1Received={};channelPressure={};midiTables[1]={};counter=0;freeCycles={};nexusMotion={};nexusCC.fill(-1);for(auto& rack:fxState)for(auto& slot:rack.slots)slot.reset();for(auto& a:fxLayerAlign)a.reset();}
+    void reset() noexcept {clearAcousticPeaks();for(auto& voice:v)voice.reset();for(auto& slot:performanceSlots)slot={};performanceBanks={};hasPerformance=false;physicalKeys={};physicalKeyCount={};pedal={};bend={};midiTables[0]={};cc1Received={};channelPressure={};midiTables[1]={};counter=0;freeCycles={};nexusMotion={};nexusCC.fill(-1);for(auto& rack:fxState)for(auto& slot:rack.slots)slot.reset();for(auto& a:fxLayerAlign)a.reset();}
     void noteOn(int ch,int note,float velocity,bool preview=false,bool allowSwitch=true) noexcept {
       if(ch<0||ch>=16||note<0||note>127)return;
       if(velocity<=0){if(preview)stopBrowserPreview();else noteOff(ch,note);return;}
@@ -302,7 +311,14 @@ public:
       auto analog=patch.experimentalAnalog?fastOscillator:oscillator;
       std::array<std::array<OscParams,oscillatorCount>,layers> prepared{};
       std::array<std::array<const SampleData*,oscillatorCount>,layers> sources{};
-      std::array<std::array<float,oscillatorCount>,layers> acousticDriveNorm{};
+      std::array<std::array<float,oscillatorCount>,layers> acousticDriveNorm{},peak{},response{};
+      const float responseStep=float(1.-std::exp(-1./(.005*sr)));
+      auto applyAcoustic=[&](Voice& a,int k,int o,float& l,float& r){
+        auto& current=a.acousticGainState[k][o];float target=response[k][o];
+        if(current<0)current=target;else current+=(target-current)*responseStep;
+        l*=current;r*=current;
+        peak[k][o]=std::max({peak[k][o],std::abs(l),std::abs(r)});
+      };
       for(int k=0;k<layers;++k){
         const auto& p=patch.layer[k];envelopes[k]=EnvPlan(p,sr);filterEnvelopes[k]=EnvPlan(p.filterAttack,p.filterDecay,p.filterSustain,p.filterRelease,sr);modulated[k]=p.filterKey!=0||p.filterVelocity!=0||p.filterDepth!=0;auto f=p.filter1;f.cutoff=p.cutoff;filters[k][0]=FilterPlan(f,sr);filters[k][1]=FilterPlan(p.filter2,sr);
         for(int o=0;o<oscillatorCount;++o){
@@ -364,7 +380,7 @@ public:
               if(voice.bank!=p.acoustic[o])voice.select(*p.acoustic[o],a.note,std::clamp(int(std::lround(a.velocity*127)),1,127),sr,a.acousticReleased,nullptr,a.velocity);
               float sl=0,srOut=0;voice.next(sl,srOut,pitch[k][o],bend[a.channel],cc1Received[a.channel]?midiTables[0][a.channel][1]*127.f:-1.f);
               if(base.drive>0){const float d=1.f+12.f*base.drive,norm=acousticDriveNorm[k][o];sl=std::tanh(d*sl)/norm;srOut=std::tanh(d*srOut)/norm;}
-              sl*=base.level;srOut*=base.level;
+              sl*=base.level;srOut*=base.level;applyAcoustic(a,k,o,sl,srOut);
               if(o==0){x=sl;xR=srOut;}else{x+=sl;xR+=srOut;}
             }
             a.phase[k]=a.hybrid[k][0].phase[0];
@@ -448,6 +464,7 @@ public:
         if(a.acousticHistory){for(int k=0;k<layers;++k)for(int o=0;o<oscillatorCount;++o)if(!patch.layer[k].acoustic[o]&&a.acousticVoice[k][o].bank){a.acousticVoice[k][o].reset();}a.acousticHistory=hasAcoustic;}
         std::array<std::array<double,oscillatorCount>,layers> acousticPitch{};
         if(hasAcoustic)for(int k=0;k<layers;++k)for(int o=0;o<oscillatorCount;++o)if(patch.layer[k].acoustic[o])acousticPitch[k][o]=std::exp2(std::clamp(double(patch.layer[k].tune+prepared[k][o].tune+bend[a.channel])/12.,-8.,8.));
+        if(hasAcoustic)for(int k=0;k<layers;++k)for(int o=0;o<oscillatorCount;++o)if(patch.layer[k].acoustic[o])response[k][o]=acousticResponse(prepared[k][o].acousticTrim,prepared[k][o].acousticDynamics,a.velocity);
         if(simpleAcoustic){renderSimpleAcoustic(a,acousticPitch);continue;}
         if(simpleAnalog&&std::all_of(a.hybrid.begin(),a.hybrid.end(),[](const auto& row){return row[0].modeStable(OscMode::analog);})){
           renderSimpleAnalog(a,dt);
@@ -490,7 +507,7 @@ public:
             float x=0,xR=0;
             double pitchDt=dt[k];if(modulation[k][4]!=0)pitchDt=std::clamp(pitchDt*std::exp2(std::clamp(double(modulation[k][4]),-4.,4.)),0.,.45);
             auto pitchFor=[&](int o){float v=individualOsc[k]?oscMod[k][o][0]:0.f;return v==0?pitchDt:std::clamp(dt[k]*std::exp2(std::clamp(double(modulation[k][4]+v),-4.,4.)),0.,.45);};
-            auto renderOsc=[&](int o,float& right){const auto& base=prepared[k][o];if(auto* bank=p.acoustic[o]){a.acousticHistory=true;if(base.level<=0){right=0;return 0.f;}auto& voice=a.acousticVoice[k][o];if(voice.bank!=bank)voice.select(*bank,a.note,std::clamp(int(std::lround(a.velocity*127)),1,127),sr,a.acousticReleased,nullptr,a.velocity);float left=0;double ratio=acousticPitch[k][o];if(lfoOsc[k])ratio*=std::exp2(std::clamp(double(modulation[k][4]+(individualOsc[k]?oscMod[k][o][0]:0.f)),-4.,4.));voice.next(left,right,ratio,bend[a.channel],cc1Received[a.channel]?midiTables[0][a.channel][1]*127.f:-1.f);if(base.drive>0){const float d=1.f+12.f*base.drive,norm=acousticDriveNorm[k][o];left=std::tanh(d*left)/norm;right=std::tanh(d*right)/norm;}right*=base.level;return left*base.level;}if(tiled[k][o]){right=tile[k][o][j];a.hybrid[k][o].observeMode(base,sources[k][o],right,right);return right;}
+            auto renderOsc=[&](int o,float& right){const auto& base=prepared[k][o];if(auto* bank=p.acoustic[o]){a.acousticHistory=true;if(base.level<=0){right=0;return 0.f;}auto& voice=a.acousticVoice[k][o];if(voice.bank!=bank)voice.select(*bank,a.note,std::clamp(int(std::lround(a.velocity*127)),1,127),sr,a.acousticReleased,nullptr,a.velocity);float left=0;double ratio=acousticPitch[k][o];if(lfoOsc[k])ratio*=std::exp2(std::clamp(double(modulation[k][4]+(individualOsc[k]?oscMod[k][o][0]:0.f)),-4.,4.));voice.next(left,right,ratio,bend[a.channel],cc1Received[a.channel]?midiTables[0][a.channel][1]*127.f:-1.f);if(base.drive>0){const float d=1.f+12.f*base.drive,norm=acousticDriveNorm[k][o];left=std::tanh(d*left)/norm;right=std::tanh(d*right)/norm;}right*=base.level;left*=base.level;applyAcoustic(a,k,o,left,right);return left;}if(tiled[k][o]){right=tile[k][o][j];a.hybrid[k][o].observeMode(base,sources[k][o],right,right);return right;}
               // No active oscillator modulation: preserve the exact prepared pitch and oscillator state.
               if(!lfoOsc[k])return renderHybrid(a.hybrid[k][o],base,sources[k][o],dt[k],sr,analog,patch.bpm,&right);
               auto mod=[&](int d){return modulation[k][d]+(individualOsc[k]?oscMod[k][o][d-4]:0.f);};
@@ -521,6 +538,7 @@ public:
           }
         }
       }
+      if(hasAcoustic)for(int k=0;k<layers;++k)for(int o=0;o<oscillatorCount;++o){auto& p=acousticPeaks[k][o];float old=p.load(std::memory_order_relaxed);while(old<peak[k][o]&&!p.compare_exchange_weak(old,peak[k][o],std::memory_order_relaxed)){}}
     }
 };
 }
