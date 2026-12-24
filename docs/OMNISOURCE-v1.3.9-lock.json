@@ -39,7 +39,7 @@
     "Source/OmnisourceStream.h": "1c0f595315306aeab029481466c221e44d0b63cc",
     "Source/OmnisourceVoice.h": "053fce43cd13e2f940131d16de0ce3ba9954e1af",
     "Source/OmnisourceWave.h": "56c546b4141792437b32d332a6886814231e923b",
-    "Source/Plugin.cpp": "027615ca070a27b9ce52d6a79ffc60bd7f8aead7",
+    "Source/Plugin.cpp": "faef3e3b81f7604033a577e41fac10cea309de53",
     "Source/SampleAuditEpoch.h": "4c16fe8d490b12eea10eb47e262c0bdb596c30de",
     "Source/SampleReclaimGate.h": "cc408f3c96cae5dca13ce074d4f1c499eab69a4b",
     "Source/OmnisourceProtected.h": "5568335bc9be9f713399524d9629f75b81c69d8e",

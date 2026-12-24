@@ -97,6 +97,18 @@ const std::array<const char*,18> fxKeys={"type","enabled","mix","input","output"
 juce::String fxid(int rack,int slot,const char* key){return "fx"+juce::String(rack+1)+"_"+juce::String(slot+1)+"_"+key;}
 juce::String fxroute(int rack){return "fxroute"+juce::String(rack+1);}
 static juce::String arpId(int step,const char* field){return "arpStep"+juce::String(step+1)+"_"+field;}
+// Quantise the two bipolar acoustic controls on an exact zero-centred decimal
+// grid. JUCE's default start + interval * index can leave a nonzero midpoint
+// under fused multiply-add on ARM64 (e.g. 2.68221e-7 dB instead of 0).
+juce::NormalisableRange<float> acousticControlRange(float limit,int ticksPerUnit){
+  using Range=juce::NormalisableRange<float>;
+  Range range(-limit,limit,Range::ValueRemapFunction{},Range::ValueRemapFunction{},
+    [ticksPerUnit](float lo,float hi,float value){
+      return std::clamp(float(std::floor(double(value)*ticksPerUnit+.5)/ticksPerUnit),lo,hi);
+    });
+  range.interval=1.f/float(ticksPerUnit); // retain host step count
+  return range;
+}
 State::ParameterLayout layout(){
   State::ParameterLayout p;
   p.add(std::make_unique<F>(ID{"master",1},juce::String::fromUTF8("Volume général"),0.f,1.f,.7f));
@@ -130,7 +142,9 @@ State::ParameterLayout layout(){
       auto of=[&](const char* n,float lo,float hi,float def,float step=0.f){p.add(std::make_unique<F>(ID{key(n),1},key(n),juce::NormalisableRange<float>(lo,hi,step),def));};
       p.add(std::make_unique<C>(ID{key("mode"),1},key("mode"),juce::StringArray{"Analogique","Wavetable HD","FM / PM","AM","Sample","Granulaire"},0));
       if(o!=0)p.add(std::make_unique<C>(ID{key("wave"),1},key("wave"),juce::StringArray{"Sinus","Dent de scie",juce::String::fromUTF8("Carrée"),"Triangle"},1));
-      of("acousticTrim",-18,18,0,.1f);of("acousticDynamics",-1,1,0,.01f);of("level",0,1,o==0?1.f:0.f);of("tune",-24,24,0);of("unison",1,16,1,1);of("detune",0,100,0);of("drift",0,35,0);of("morph",0,1,0);of("ratio",.125f,16,2);of("depth",0,1,0);of("drive",0,1,0);
+      p.add(std::make_unique<F>(ID{key("acousticTrim"),1},key("acousticTrim"),acousticControlRange(18.f,10),0.f));
+      p.add(std::make_unique<F>(ID{key("acousticDynamics"),1},key("acousticDynamics"),acousticControlRange(1.f,100),0.f));
+      of("level",0,1,o==0?1.f:0.f);of("tune",-24,24,0);of("unison",1,16,1,1);of("detune",0,100,0);of("drift",0,35,0);of("morph",0,1,0);of("ratio",.125f,16,2);of("depth",0,1,0);of("drive",0,1,0);
       p.add(std::make_unique<C>(ID{key("tableSource"),1},key("tableSource"),juce::StringArray{"Historique 16","Factory HD 256","WAV personnel"},0));
       of("gSize",5,500,100);of("gDensity",1,80,20);of("gPosition",0,1,.5f);of("gSpread",0,1,.12f);of("gStretch",.125f,8,1);of("gPitch",0,1200,0);of("gBlur",0,1,0);of("gStart",0,1,0);of("gEnd",0,1,1);
       for(auto flag:grainFlags)p.add(std::make_unique<B>(ID{key(flag),1},key(flag),false));
@@ -2507,6 +2521,17 @@ bool cosmosTestNativeOmnisource(juce::AudioProcessor& source,juce::AudioProcesso
   set("acousticOutputGain",12);auto acousticLouder=render(a,60,100,48000);
   nativeCheck(energy(acousticLouder)>energy(high)*9.0,"acoustic output gain");set("acousticOutputGain",0);
 
+  // Every legal decimal step must round-trip on the host's normalised grid,
+  // including exact zero for both bipolar controls of all twenty oscillators.
+  bool exactGrid=true;
+  for(int k=0;k<4;++k)for(int o=0;o<5;++o)for(int f:{28,29}){
+    auto* param=a.state.getParameter(Processor::multiOscId(k,o,f));
+    if(!param){exactGrid=false;continue;}
+    const int extent=f==28?180:100,units=f==28?10:100;
+    exactGrid&=param->convertFrom0to1(param->getDefaultValue())==0.f&&a.readMultiOsc(0,k,o,f)==0.f;
+    for(int tick=-extent;tick<=extent;++tick){const float expected=float(double(tick)/units);exactGrid&=param->convertFrom0to1(param->convertTo0to1(expected))==expected;}
+  }
+  nativeCheck(exactGrid,"exact acoustic control grid and neutral defaults");
   // Native APVTS and MULTI independent oscillator controls, recalled with the project.
   set(oid(0,2,"acousticTrim"),6);set(oid(0,2,"acousticDynamics"),.5f);
   auto custom=render(a,60,100,48000);
@@ -2515,11 +2540,16 @@ bool cosmosTestNativeOmnisource(juce::AudioProcessor& source,juce::AudioProcesso
   juce::MemoryBlock customState;a.getStateInformation(customState);b.setStateInformation(customState.getData(),int(customState.getSize()));
   std::cout<<"OMNISOURCE native QA recall trim/dynamics/other trim: "<<b.readMultiOsc(0,0,2,28)<<' '<<b.readMultiOsc(0,0,2,29)<<' '<<b.readMultiOsc(0,0,1,28)<<std::endl;
   nativeCheck(std::abs(b.readMultiOsc(0,0,2,28)-6.f)<.01f&&std::abs(b.readMultiOsc(0,0,2,29)-.5f)<.01f&&b.readMultiOsc(0,0,1,28)==0.f,"per oscillator parameter recall");
+  bool otherNeutral=true;
+  for(int k=0;k<4;++k)for(int o=0;o<5;++o)if(k!=0||o!=2)
+    otherNeutral&=b.readMultiOsc(0,k,o,28)==0.f&&b.readMultiOsc(0,k,o,29)==0.f;
+  nativeCheck(otherNeutral,"all untouched acoustic controls recall exact neutral");
   auto customRecall=render(b,60,100,48000);bool customSame=true;float customDiff=0;
   for(size_t i=0;i<custom.size();++i){const float d=std::abs(custom[i]-customRecall[i]);customSame&=d<1e-6f;customDiff=std::max(customDiff,d);}
   std::cout<<"OMNISOURCE native QA custom recall energy/max diff: "<<energy(customRecall)<<' '<<customDiff<<std::endl;
   nativeCheck(customSame,"per oscillator sample accurate recall");
   set(oid(0,2,"acousticTrim"),0);set(oid(0,2,"acousticDynamics"),0);
+  nativeCheck(a.readMultiOsc(0,0,2,28)==0.f&&a.readMultiOsc(0,0,2,29)==0.f,"explicit acoustic reset exact neutral");
   nativeCheck(energy(low)>1e-8&&stereo(low)<1e-10&&energy(high)>energy(low)&&stereo(high)>1e-8&&energy(gap)<1e-12,"velocity mapping/stereo/gap");
   {bool same=true;for(size_t i=0;i<62;++i)same&=high[i]==0;nativeCheck(same,"MIDI offset");}
   a.getStateInformation(saved);b.setStateInformation(saved.getData(),int(saved.getSize()));
