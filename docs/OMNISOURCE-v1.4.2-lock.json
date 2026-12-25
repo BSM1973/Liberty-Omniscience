@@ -188,8 +188,8 @@
     "tests/OmnisourceProtectedQA.cpp": "e9b406f131b1b2bf74ec3db9502f0ede8e8072d0",
     "tests/OmnisourceVelocityTrackQA.cpp": "81ffaa7f6053bb7f1a7b06b72f3a8ca59454d825",
     "tests/check_omnisource_lock.py": "ccb2517d069bb4956ea77c96bbe2a82e87fe1db7",
-    "tests/verify_omnisource_library_manager.py": "3aae647a3eead1c40e9029b27b687adad881250d",
-    "tests/verify_omnisource_lossless.py": "842bf06efaa2e511f7a6a2c0c27c33ca31898040",
+    "tests/verify_omnisource_library_manager.py": "2078ec80d5a87cd0eb596614753bc8e703801e94",
+    "tests/verify_omnisource_lossless.py": "b5fa1fdf055cd8ce26427a822f9e875512570471",
     "tools/OmnisourceProtect.cpp": "a5af9e8834dca176b74ba56e46127600ad14b1ec"
   },
   "release": "1.4.2",
