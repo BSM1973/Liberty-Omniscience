@@ -53,7 +53,7 @@
   },
   "baseline": "44c2718087e039034e329b7102aa84c61b56cc7c",
   "baseline_ci": 51770283277,
-  "candidate": "rc1",
+  "candidate": "rc2",
   "design_calibration": {
     "artifacts": {
       "Windows x64": {
@@ -163,7 +163,7 @@
     ]
   },
   "qualification_git_blobs": {
-    ".github/workflows/fast-diagnostic.yml": "4840afaa1687b008f92af64e26f3dbd17f38b89b",
+    ".github/workflows/fast-diagnostic.yml": "6eb3077321d041dc573eb105793e990262fa2e1a",
     ".github/workflows/omnisource-large-bank-qualification.yml": "71ce13c17acf6a4734a7d5fab076a9c01b55e06c",
     "CMakeLists.txt": "30e869c5a46c51791666f2842652117330d6dd00",
     "docs/OMNISOURCE-v1.3.2-RC.md": "9d1ed8919c69d409a2dedef5a83a9e8338c4e244",
@@ -176,8 +176,8 @@
     "docs/OMNISOURCE-v1.3.9-RC.md": "bcb0621be52469f16a45606bf8acbbe7a93c5090",
     "docs/OMNISOURCE-v1.4.0-RC.md": "9e7e2056e05d23e946e77c0e08c1b7febbd8d673",
     "docs/OMNISOURCE-v1.4.1-RC.md": "4b34e12fd6e68ca53f89997463c591d43c463b4e",
-    "docs/OMNISOURCE-v1.4.2-RC.md": "18d8d8bc4d2615d39541b4ec0aed8dd7452d8fc7",
-    "tests/OmnisourceArticulationQA.cpp": "fd33dcf89980158e4d9db02e8ebd9b48f9c78e41",
+    "docs/OMNISOURCE-v1.4.2-RC.md": "85cbab0a1950ea27c963903a14a13d453f52617e",
+    "tests/OmnisourceArticulationQA.cpp": "e658d9befb7193a861cdce17f0e180ad260d122d",
     "tests/OmnisourceCcCrossfadeQA.cpp": "6906c63b8c3ebed767774af59f4165ca2f98ad24",
     "tests/OmnisourceDynamicsQA.cpp": "2f6ec7c87946fc1d357153833117e8b99661dc9a",
     "tests/OmnisourceEngineQA.cpp": "7949628d39b9e0184a59043d079d7154109c7484",
@@ -187,13 +187,15 @@
     "tests/OmnisourceLosslessQA.cpp": "ac60382e7e05897c585c885e2fc9bdcfe55fe3cb",
     "tests/OmnisourceProtectedQA.cpp": "e9b406f131b1b2bf74ec3db9502f0ede8e8072d0",
     "tests/OmnisourceVelocityTrackQA.cpp": "81ffaa7f6053bb7f1a7b06b72f3a8ca59454d825",
-    "tests/check_omnisource_lock.py": "2f9d7f1406b865cb0d3f04168d9dbee1ed15e4f6",
+    "tests/check_omnisource_lock.py": "ccb2517d069bb4956ea77c96bbe2a82e87fe1db7",
     "tests/verify_omnisource_library_manager.py": "3aae647a3eead1c40e9029b27b687adad881250d",
     "tests/verify_omnisource_lossless.py": "842bf06efaa2e511f7a6a2c0c27c33ca31898040",
     "tools/OmnisourceProtect.cpp": "a5af9e8834dca176b74ba56e46127600ad14b1ec"
   },
   "release": "1.4.2",
   "reviewed_changes": [
+    "Source/CosmosEngine.h",
+    "Source/CosmosStudioUI.h",
     "Source/OmnisourceImport.h",
     "Source/OmnisourceLoader.h",
     "Source/OmnisourceSfz.h",
@@ -223,7 +225,7 @@
     "Source/CosmosAVX2.cpp": "6a84b6218115d8c2b2e3fde4c671981767c92975",
     "Source/CosmosArp.h": "910c87d19e0ff55ce39ee190d2502f814afc52e2",
     "Source/CosmosCreativeFX.h": "b2474f85153cfcc3da45b16d1b3190ddb618de9d",
-    "Source/CosmosEngine.h": "0670910ce1b9d9520f73df9ddcce0c3d7343c642",
+    "Source/CosmosEngine.h": "be9519e411fb5d8711ee0380bb5c26eab2045504",
     "Source/CosmosFX.h": "ce59c6a0f97b0074c8ed132f2248f6ab36f57208",
     "Source/CosmosFilter.h": "3c96e6d07e4b358a6d4c69ecee209692a0fbefaa",
     "Source/CosmosLFO.h": "85fbe5cfc41583589ca63cfd14e3f0138f4325a0",
@@ -235,7 +237,7 @@
     "Source/CosmosParallelBench.h": "a03c713b2299d5f42c55b7d44f5445a304e88439",
     "Source/CosmosRealtimeClock.h": "5bd22fe55b06c99f3859657bc9932f1fbc185378",
     "Source/CosmosSIMD.h": "1c584309493ceb84ef71460dee745eb830eb22f4",
-    "Source/CosmosStudioUI.h": "e9cfddf4246fca7dc5b5abbb67da6a94d384040b",
+    "Source/CosmosStudioUI.h": "72e44e490f5e5dad12c41547a11dcdadaf77c8be",
     "Source/CosmosTrajectory.h": "1b7f39d57368afad5668a4c38c67872717da71a9",
     "Source/FactoryPresetDesign.h": "3d4f429505b3b220f938f6b31ed159869ad34df4",
     "Source/FactoryPresetDesignGain.h": "0f72618d2977f716aaab6122f70974d6eeff0699",
@@ -257,7 +259,7 @@
     "Source/OmnisourceStream.h": "1c0f595315306aeab029481466c221e44d0b63cc",
     "Source/OmnisourceVoice.h": "174f91342a6230b3e4422646585312fb122d3147",
     "Source/OmnisourceWave.h": "56c546b4141792437b32d332a6886814231e923b",
-    "Source/Plugin.cpp": "d111d1d06d09b9dcd76cc610b9fb3e52700e7c50",
+    "Source/Plugin.cpp": "78b09ed7f6dcf17ad1b64b330e156c03cf8aa5ab",
     "Source/SampleAuditEpoch.h": "4c16fe8d490b12eea10eb47e262c0bdb596c30de",
     "Source/SampleReclaimGate.h": "cc408f3c96cae5dca13ce074d4f1c499eab69a4b"
   }

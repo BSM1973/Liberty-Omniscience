@@ -4,3 +4,7 @@
 - Suggested absolute oscillator trim targets -24 dBFS RMS and -6 dBFS peak, rounded down to tenths and constrained to the existing ±18 dB parameter. Cap may prevent reaching target; summed or processed output is not guaranteed to meet these thresholds. Applied only on explicit selection; recalled existing trim and all past banks remain unchanged until then. No bank rewrite or global normalization. Existing authored per-group/region volume and velocity curves remain editable via SFZ mapping. No automatic per-articulation equalization.
 - Tests: OmnisourceAcousticDynamics exercises gain/power envelopes, inheritance, malformed values, canonical import, actual resident/streamed note amplitude, legacy unity and bounded measurement. Native processor QA additionally exercises the calibration action on main and MULTI, restoring previous values.
 - No physical Cello/Horn test, no musical approval, zero-dropout or inter-instrument calibration claim. No private sample or key included.
+
+## RC2 — NorL Vintage Liberty
+
+Dans la page de couche, charger la banque sur un oscillateur Sample. Sous la forme d’onde, choisir 001 à 008 pour les prochaines notes, ou MIDI pour les touches 12 à 19. La sélection est propre à chaque oscillateur et enregistrée avec le projet. Tester deux couches distinctes, le rappel, puis le retour au MIDI.

@@ -32,7 +32,7 @@ def load_lock():
     previous = json.loads((ROOT / "docs" / "OMNISOURCE-v1.4.1-lock.json").read_text(encoding="utf-8"))
     prev, now = previous["source_git_blobs"], manifest["source_git_blobs"]
     changed = sorted(k for k in prev.keys() | now.keys() if prev.get(k) != now.get(k))
-    if changed != manifest["reviewed_changes"] or changed != ["Source/OmnisourceImport.h", "Source/OmnisourceLoader.h", "Source/OmnisourceSfz.h", "Source/OmnisourceVoice.h", "Source/Plugin.cpp"]:
+    if changed != manifest["reviewed_changes"] or changed != ["Source/CosmosEngine.h", "Source/CosmosStudioUI.h", "Source/OmnisourceImport.h", "Source/OmnisourceLoader.h", "Source/OmnisourceSfz.h", "Source/OmnisourceVoice.h", "Source/Plugin.cpp"]:
         raise ValueError("Unexpected change outside reviewed correction scope")
     evidence = manifest["previous_candidate"]
     if (evidence["release"], evidence["candidate"]) != (previous["release"], previous["candidate"]):
