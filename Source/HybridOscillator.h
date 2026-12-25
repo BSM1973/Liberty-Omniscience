@@ -44,6 +44,7 @@ struct OscParams {
     int wave=0, unison=1;
     float level=0, tune=0, detune=0, drift=0, morph=0, ratio=2, depth=0, drive=0;
     float acousticTrim=0, acousticDynamics=0;
+    float acousticExpression=0, acousticVibrato=0, acousticGlide=0;
     bool sync=false, ring=false;
     GrainParams grain{};
     int tableSource=0;

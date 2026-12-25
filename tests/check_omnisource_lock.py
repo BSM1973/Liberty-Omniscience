@@ -15,7 +15,7 @@ import zipfile
 from calibrate_factory_design import verify_frozen
 
 ROOT = Path(__file__).resolve().parents[1]
-LOCK = ROOT / "docs" / "OMNISOURCE-v1.3.9-lock.json"
+LOCK = ROOT / "docs" / "OMNISOURCE-v1.4.0-lock.json"
 
 def git(*args):
     return subprocess.check_output(["git", "-C", str(ROOT), *args], text=True).strip()
@@ -29,10 +29,10 @@ def load_lock():
     for identity in ("BUNDLE_ID com.libertymusicsoftware.omniscience", "PLUGIN_MANUFACTURER_CODE Lbty", "PLUGIN_CODE Omns"):
         if identity not in cmake:
             raise ValueError("Plugin identity changed: " + identity)
-    previous = json.loads((ROOT / "docs" / "OMNISOURCE-v1.3.8-lock.json").read_text(encoding="utf-8"))
+    previous = json.loads((ROOT / "docs" / "OMNISOURCE-v1.3.9-lock.json").read_text(encoding="utf-8"))
     prev, now = previous["source_git_blobs"], manifest["source_git_blobs"]
     changed = sorted(k for k in prev.keys() | now.keys() if prev.get(k) != now.get(k))
-    if changed != manifest["reviewed_changes"] or changed != ["Source/CosmosEngine.h", "Source/CosmosStudioUI.h", "Source/HybridOscillator.h", "Source/OmnisourceLoader.h", "Source/OmnisourceStream.h", "Source/Plugin.cpp"]:
+    if changed != manifest["reviewed_changes"] or changed != ["Source/CosmosEngine.h", "Source/CosmosStudioUI.h", "Source/HybridOscillator.h", "Source/Plugin.cpp"]:
         raise ValueError("Unexpected change outside reviewed correction scope")
     evidence = manifest["previous_candidate"]
     if (evidence["release"], evidence["candidate"]) != (previous["release"], previous["candidate"]):
@@ -146,7 +146,7 @@ def package_manifest(manifest, archive, platform, output):
         "previous_gm_run": manifest["baseline_ci"],
         "distribution": "development archive; not a signed/notarized installer",
         "design_calibration_stage": manifest["design_calibration"]["stage"],
-        "physical_evidence": "v1.3.9 acoustic oscillator trim, dynamic response, full representative PCM overview and pre-FX voice peak; synthetic QA only for this candidate; no private bank or production keys bundled",
+        "physical_evidence": "v1.4.0 opt-in acoustic CC11 amplitude, CC1 pitch vibrato and overlapped-note pitch glide; synthetic QA only; no private bank or production keys bundled",
     }
     output.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     print("Release candidate package manifest written:", output)

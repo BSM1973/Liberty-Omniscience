@@ -277,10 +277,10 @@ public:
   multiSampleImport.onClick=[this]{
     const int j=selected(),k=oscLayer.getSelectedId()-1,o=oscNumber.getSelectedId()-1;const bool grain=grainEditing;
     if(k<0||k>=4||o<0||o>=5)return;
-    juce::PopupMenu menu;menu.addItem(1,juce::String::fromUTF8("Importer SFZ / OMNISOURCE / WAV / AIFF…"));menu.addItem(2,juce::String::fromUTF8("Retirer OMNISOURCE"),p.recalledMultiOmnisource(j,k,o).isNotEmpty());
+    juce::PopupMenu menu;menu.addItem(1,juce::String::fromUTF8("Importer SFZ / OMNISOURCE / WAV / AIFF…"));menu.addItem(2,juce::String::fromUTF8("Retirer OMNISOURCE"),p.recalledMultiOmnisource(j,k,o).isNotEmpty());if(p.recalledMultiOmnisource(j,k,o).isNotEmpty())addAcousticPerformanceMenu(menu,p,j,k,o);
     auto safe=juce::Component::SafePointer<StudioMultiPage>(this);
     menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&multiSampleImport),[safe,j,k,o,grain](int choice){
-      if(!safe||!choice)return;if(choice==2){safe->p.rememberMultiOmnisource(j,k,o,{});safe->update();return;}
+      if(!safe||!choice)return;if(applyAcousticPerformanceMenu(choice,safe->p,j,k,o)){safe->update();return;}if(choice==2){safe->p.rememberMultiOmnisource(j,k,o,{});safe->update();return;}
       safe->chooser=std::make_unique<juce::FileChooser>(juce::String::fromUTF8("Importer une source audio"),juce::File{},"*.wav;*.aif;*.aiff;*.omnisource;*.sfz");
       safe->chooser->launchAsync(juce::FileBrowserComponent::openMode|juce::FileBrowserComponent::canSelectFiles,[safe,j,k,o,grain](const juce::FileChooser& f){
         if(!safe||f.getResult()==juce::File{})return;const auto file=f.getResult();auto bankFile=file;const bool sfz=file.hasFileExtension("sfz");const bool bank=sfz||file.hasFileExtension("omnisource");
