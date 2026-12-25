@@ -12,6 +12,7 @@
 #include <cmath>
 #include <sstream>
 #include <locale>
+#include <type_traits>
 namespace cosmos::omnisource {
 enum class LoopMode { noLoop, continuous, sustain };
 enum class Trigger { attack, release, first, legato };
@@ -27,7 +28,8 @@ struct SfzRegion {
  LoopMode loop=LoopMode::noLoop; Trigger trigger=Trigger::attack;
  uint64_t offset=0,end=unspecifiedFrame,loopStart=unspecifiedFrame,loopEnd=unspecifiedFrame;
  double crossfadeSeconds=0;
- int switchLow=-1,switchHigh=-1,switchLast=-1,switchDefault=-1;
+ int16_t switchLow=-1,switchHigh=-1,switchLast=-1,switchDefault=-1,previousNote=-1;
+ float rtDecay=0; // dB per second, release samples only
  int seqLength=1,seqPosition=1;
  double pitchRandom=0,ampRandom=0;
  std::string globalLabel,groupLabel;
@@ -49,7 +51,7 @@ struct SfzRegion {
    return (1.-track)+track*x*x;
  }
 
- bool advanced()const{return switchLow>=0||switchLast>=0||seqLength>1||trigger==Trigger::first||trigger==Trigger::legato||pitchRandom>0||ampRandom>0;}
+ bool advanced()const{return switchLow>=0||switchLast>=0||previousNote>=0||rtDecay>0||seqLength>1||trigger==Trigger::first||trigger==Trigger::legato||pitchRandom>0||ampRandom>0;}
 };
 inline bool sfzMapping(std::string_view input,std::vector<SfzRegion>& out,std::string& error,SfzControl* settings=nullptr){
  out.clear();error.clear();if(settings)*settings={};SfzControl parsedControl;std::vector<SfzRegion> result;
@@ -72,7 +74,7 @@ inline bool sfzMapping(std::string_view input,std::vector<SfzRegion>& out,std::s
    x.sample=sample->second; if(auto d=control.find("default_path");d!=control.end()&&!d->second.empty())x.sample=d->second+"/"+x.sample;std::replace(x.sample.begin(),x.sample.end(),'\\','/');
    if(x.sample.front()=='/'||x.sample.find(':')!=std::string::npos||x.sample.find('\0')!=std::string::npos)return false;
    for(size_t p=0;p<x.sample.size();){auto e=x.sample.find('/',p);if(x.sample.substr(p,e-p)=="..")return false;if(e==std::string::npos)break;p=e+1;}
-   auto read=[&](const char* k,int& v){auto i=region.find(k);return i==region.end()||note(i->second,v);};
+   auto read=[&](const char* k,auto& v){auto i=region.find(k);if(i==region.end())return true;int n=0;if(!note(i->second,n))return false;v=static_cast<std::remove_reference_t<decltype(v)>>(n);return true;};
    auto vel=[&](const char* k,int& v){auto i=region.find(k);if(i==region.end())return true;auto& s=i->second;auto q=std::from_chars(s.data(),s.data()+s.size(),v);return q.ec==std::errc{}&&q.ptr==s.data()+s.size()&&v>=0&&v<=127;};
    if(region.count("key")){if(!read("key",x.root))return false;x.low=x.high=x.root;}
    if(!read("lokey",x.low)||!read("hikey",x.high)||!read("pitch_keycenter",x.root)||!vel("lovel",x.lowVel)||!vel("hivel",x.highVel)||x.low>x.high||x.lowVel>x.highVel)return false;
@@ -113,7 +115,8 @@ inline bool sfzMapping(std::string_view input,std::vector<SfzRegion>& out,std::s
    for(int v=1;v<=127;++v){auto key="amp_velcurve_"+std::to_string(v);if(region.count(key)){x.hasCurve=true;if(!real(key.c_str(),points[v],1))return false;}}
    if(x.hasCurve){x.extended=true;if(points[127]<0)points[127]=1;int lo=0;for(int hi=1;hi<=127;++hi)if(points[hi]>=0){for(int v=lo;v<=hi;++v)x.velocityCurve[v]=float(points[lo]+(points[hi]-points[lo])*double(v-lo)/(hi-lo));lo=hi;}}
    if(!real("loop_crossfade",x.crossfadeSeconds,10)||!real("pitch_random",x.pitchRandom,1200)||!real("amp_random",x.ampRandom,12))return false;
-   if(!read("sw_lokey",x.switchLow)||!read("sw_hikey",x.switchHigh)||!read("sw_last",x.switchLast)||!read("sw_default",x.switchDefault))return false;
+   double rt=0;if(!real("rt_decay",rt,200))return false;x.rtDecay=float(rt);
+   if(!read("sw_previous",x.previousNote)||!read("sw_lokey",x.switchLow)||!read("sw_hikey",x.switchHigh)||!read("sw_last",x.switchLast)||!read("sw_default",x.switchDefault))return false;
    if((x.switchLow<0)!=(x.switchHigh<0)||x.switchLow>x.switchHigh)return false;
    if(x.switchLast>=0&&(x.switchLast<x.switchLow||x.switchLast>x.switchHigh))return false;
    if(x.switchDefault>=0&&(x.switchDefault<x.switchLow||x.switchDefault>x.switchHigh))return false;
@@ -143,7 +146,7 @@ inline bool sfzMapping(std::string_view input,std::vector<SfzRegion>& out,std::s
    if(k.empty()||k.find_first_of(" \t\r\n<>")!=k.npos)return fail("Opcode invalide");
    if(k=="default_path"){if(active!=&control)return fail("default_path hors de control");}else if(active==&control){if(k!="set_cc1"&&k!="label_cc1")return fail("Opcode control non pris en charge : "+std::string(k));if(!result.empty())return fail("Commande CC1 après la première région");}
    else if(k.starts_with("amp_velcurve_")){int v=0;auto a=k.substr(13);auto q=std::from_chars(a.data(),a.data()+a.size(),v);if(q.ec!=std::errc{}||q.ptr!=a.data()+a.size()||v<1||v>127)return fail("Opcode SFZ invalide : "+std::string(k));}
-   else if(k!="ampeg_vel2attack"&&k!="xf_cccurve"&&k!="xfin_locc1"&&k!="xfin_hicc1"&&k!="xfout_locc1"&&k!="xfout_hicc1"&&k!="amp_veltrack"&&k!="global_label"&&k!="group_label"&&k!="volume"&&k!="tune"&&k!="pan"&&k!="bend_up"&&k!="bend_down"&&k!="ampeg_attack"&&k!="ampeg_decay"&&k!="ampeg_sustain"&&k!="ampeg_release"&&k!="ampeg_attack_shape"&&k!="sample"&&k!="key"&&k!="lokey"&&k!="hikey"&&k!="pitch_keycenter"&&k!="lovel"&&k!="hivel"&&k!="offset"&&k!="end"&&k!="loop_mode"&&k!="loop_start"&&k!="loop_end"&&k!="loop_crossfade"&&k!="trigger"&&k!="sw_lokey"&&k!="sw_hikey"&&k!="sw_last"&&k!="sw_default"&&k!="seq_length"&&k!="seq_position"&&k!="pitch_random"&&k!="amp_random")return fail("Opcode SFZ non pris en charge : "+std::string(k)+" (ligne "+std::to_string(1+std::count(input.begin(),input.begin()+p,'\n'))+")");
+   else if(k!="sw_previous"&&k!="rt_decay"&&k!="ampeg_vel2attack"&&k!="xf_cccurve"&&k!="xfin_locc1"&&k!="xfin_hicc1"&&k!="xfout_locc1"&&k!="xfout_hicc1"&&k!="amp_veltrack"&&k!="global_label"&&k!="group_label"&&k!="volume"&&k!="tune"&&k!="pan"&&k!="bend_up"&&k!="bend_down"&&k!="ampeg_attack"&&k!="ampeg_decay"&&k!="ampeg_sustain"&&k!="ampeg_release"&&k!="ampeg_attack_shape"&&k!="sample"&&k!="key"&&k!="lokey"&&k!="hikey"&&k!="pitch_keycenter"&&k!="lovel"&&k!="hivel"&&k!="offset"&&k!="end"&&k!="loop_mode"&&k!="loop_start"&&k!="loop_end"&&k!="loop_crossfade"&&k!="trigger"&&k!="sw_lokey"&&k!="sw_hikey"&&k!="sw_last"&&k!="sw_default"&&k!="seq_length"&&k!="seq_position"&&k!="pitch_random"&&k!="amp_random")return fail("Opcode SFZ non pris en charge : "+std::string(k)+" (ligne "+std::to_string(1+std::count(input.begin(),input.begin()+p,'\n'))+")");
    p=eq+1;size_t start=p;
    while(p<input.size()&&input[p]!='<'&&input.substr(p,2)!="//"){
      if(ws(p)){size_t q=p;while(ws(q))++q;size_t z=q;while(z<input.size()&&(std::isalnum(static_cast<unsigned char>(input[z]))||input[z]=='_'))++z;if(z>q&&z<input.size()&&input[z]=='=')break;}

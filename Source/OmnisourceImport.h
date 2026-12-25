@@ -58,6 +58,8 @@ inline bool importSfz(const std::filesystem::path& source,std::ostream& out,
    if(r.switchLow>=0)mapping<<" sw_lokey="<<r.switchLow<<" sw_hikey="<<r.switchHigh;
    if(r.switchLast>=0)mapping<<" sw_last="<<r.switchLast;
    if(r.switchDefault>=0)mapping<<" sw_default="<<r.switchDefault;
+   if(r.previousNote>=0)mapping<<" sw_previous="<<r.previousNote;
+   if(r.rtDecay>0)mapping<<" rt_decay="<<r.rtDecay;
    mapping<<" seq_length="<<r.seqLength<<" seq_position="<<r.seqPosition<<" pitch_random="<<r.pitchRandom<<" amp_random="<<r.ampRandom;
    if(!r.globalLabel.empty())mapping<<" global_label="<<r.globalLabel;
    if(!r.groupLabel.empty())mapping<<" group_label="<<r.groupLabel;

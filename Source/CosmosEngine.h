@@ -182,7 +182,7 @@ class Engine {
     // Allocate the fixed voice pool once, outside the audio callback.
     std::vector<Voice> v = std::vector<Voice>(voices);
     std::array<bool,16> pedal{};
-    struct PerformanceChannel {int selectedSwitch=-1;std::array<uint32_t,128> sequence{};};
+    struct PerformanceChannel {int selectedSwitch=-1,previousNote=-1;std::array<uint32_t,128> sequence{};};
     using PerformanceChannels=std::array<PerformanceChannel,16>;
     // Fixed-size heap storage, allocated before audio processing.
     std::vector<PerformanceChannels> performanceSlots=std::vector<PerformanceChannels>(layers*oscillatorCount);
@@ -254,7 +254,8 @@ public:
       if(hasPerformance)for(int k=0;k<layers;++k)for(int o=0;o<oscillatorCount;++o){
         const int i=k*oscillatorCount+o;const auto* bank=performanceBanks[i];if(!bank)continue;
         auto& state=performanceSlots[i][ch];const uint32_t seq=preview?0:state.sequence[note]++;
-        const omnisource::PerformanceContext context{state.selectedSwitch,seq,legato,w->age*0x9e3779b97f4a7c15ull+uint64_t(i)*17+uint64_t(ch)};
+        const omnisource::PerformanceContext context{state.selectedSwitch,seq,legato,w->age*0x9e3779b97f4a7c15ull+uint64_t(i)*17+uint64_t(ch),preview?-1:state.previousNote};
+        if(!preview)state.previousNote=note;
         w->acousticVoice[k][o].select(*bank,note,std::clamp(int(std::lround(w->velocity*127)),1,127),sr,false,&context,w->velocity);
         w->acousticHistory=true;
       }
@@ -275,7 +276,7 @@ public:
     void pressure(int ch,int value)noexcept{if(ch>=0&&ch<16)channelPressure[ch]=std::clamp(value,0,127)/127.f;}
     void polyAftertouch(int ch,int note,int value)noexcept{if(ch>=0&&ch<16&&note>=0&&note<128)midiTables[1][ch][note]=std::clamp(value,0,127)/127.f;}
     void pitch(int ch,int value) noexcept {if(ch>=0&&ch<16)bend[ch]=2.f*float(value-8192)/8192.f;}
-    void allOff(int ch,bool immediate) noexcept {if(ch<0||ch>=16)return;physicalKeys[ch]={};physicalKeyCount[ch]=0;if(immediate&&hasPerformance)for(size_t i=0;i<performanceBanks.size();++i)if(auto* bank=performanceBanks[i]){performanceSlots[i][ch]={};performanceSlots[i][ch].selectedSwitch=bank->switchDefault;}for(auto& a:v)if(a.active&&a.channel==ch){if(immediate)a.reset();else a.stop();}}
+    void allOff(int ch,bool immediate) noexcept {if(ch<0||ch>=16)return;physicalKeys[ch]={};physicalKeyCount[ch]=0;if(hasPerformance)for(auto& slot:performanceSlots)slot[ch].previousNote=-1;if(immediate&&hasPerformance)for(size_t i=0;i<performanceBanks.size();++i)if(auto* bank=performanceBanks[i]){performanceSlots[i][ch]={};performanceSlots[i][ch].selectedSwitch=bank->switchDefault;}for(auto& a:v)if(a.active&&a.channel==ch){if(immediate)a.reset();else a.stop();}}
     std::array<float,16> grainPositions(int layer,int osc,const SampleData* source)const noexcept{
       std::array<float,16> out;out.fill(-1.f);
       if(!source||source->mono.empty())return out;
