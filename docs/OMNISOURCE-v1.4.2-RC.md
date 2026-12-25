@@ -8,3 +8,7 @@
 ## RC2 — NorL Vintage Liberty
 
 Dans la page de couche, charger la banque sur un oscillateur Sample. Sous la forme d’onde, choisir 001 à 008 pour les prochaines notes, ou MIDI pour les touches 12 à 19. La sélection est propre à chaque oscillateur et enregistrée avec le projet. Tester deux couches distinctes, le rappel, puis le retour au MIDI.
+
+## RC3 — Presets et menus français
+
+Mesures de référence sur 370 rendus macOS du run 51797228321, niveau RMS pour une note MIDI 60, vélocité 0,75. La correction supplémentaire vaut clamp(−12 − niveau RMS en dBFS, 6, 14), arrondie au dixième de dB. Détecteur de crête stéréo commun à 0,88, retour de 100 ms. Le jeu et la préécoute utilisent la même sortie. Les anciens projets conservent leurs réglages. Pour tester la compensation automatique à +24 dB, ouvrir un preset d’usine puis importer la banque. Vérifier les accents des menus de chargement, de gestion et de sortie.

@@ -199,10 +199,10 @@ int main(int argc,char** argv){
         return nullptr;
     };
     auto* ga=gainParam(*a);auto* gb=gainParam(*b);
-    auto outputParam=[](juce::AudioProcessor& p)->juce::RangedAudioParameter*{
-      for(auto* x:p.getParameters())if(auto* q=dynamic_cast<juce::RangedAudioParameter*>(x))if(q->paramID=="factoryOutputGain")return q;return nullptr;
+    auto outputParam=[](juce::AudioProcessor& p,const char* key="factoryOutputGain")->juce::RangedAudioParameter*{
+      for(auto* x:p.getParameters())if(auto* q=dynamic_cast<juce::RangedAudioParameter*>(x))if(q->paramID==key)return q;return nullptr;
     };
-    auto* oa=outputParam(*a);auto* ob=outputParam(*b);if(!ga||!gb||!oa||!ob)return 1;
+    auto* oa=outputParam(*a);auto* ob=outputParam(*b);auto* ba=outputParam(*a,"factoryBalance");auto* bb=outputParam(*b,"factoryBalance");if(!ga||!gb||!oa||!ob||!ba||!bb)return 1;
     std::ofstream outputReport("cosmos-preset-output-recovery.csv");
     outputReport<<"preset,baseline_rms,output_rms,output_peak,chord_peak,makeup_db,recall_error,passed\n";
     std::ofstream gainReport("cosmos-preset-gain-staging.csv");
@@ -253,10 +253,13 @@ int main(int argc,char** argv){
         juce::MemoryBlock outputState;a->getStateInformation(outputState);b->setStateInformation(outputState.getData(),int(outputState.getSize()));auto amplifiedRecall=render(*b);
         float outputRecallError=0;for(size_t j=0;j<amplified.data.size();++j)outputRecallError=std::max(outputRecallError,std::abs(amplified.data[j]-amplifiedRecall.data[j]));
         // Retest the unchanged v1.2.4 calibration independently of the new output gain.
+        const float balanceDb=ba->convertFrom0to1(ba->getValue());
+        const bool balanceOK=balanceDb>=5.99f&&balanceDb<=14.01f&&std::abs(ba->getValue()-bb->getValue())<1.e-6f;
+        ba->setValueNotifyingHost(ba->getDefaultValue());
         oa->setValueNotifyingHost(oa->getDefaultValue());
         auto designed=render(*a);
-        const bool outputOK=std::abs(outputDb-10.f)<.051f&&amplified.finite&&amplifiedChord.finite&&amplifiedRecall.finite&&amplified.rms>=.031622f&&amplified.rms>=designed.rms*3.1&&amplified.peak<.51f&&amplifiedChord.peak<=1.f&&outputRecallError<1e-4f&&std::abs(ob->getValue()-1.f*oa->convertTo0to1(outputDb))<1e-6f;
-        outputReport<<i+1<<','<<designed.rms<<','<<amplified.rms<<','<<amplified.peak<<','<<amplifiedChord.peak<<','<<outputDb<<','<<outputRecallError<<','<<outputOK<<'\n';
+        const bool outputOK=std::abs(outputDb-10.f)<.051f&&amplified.finite&&amplifiedChord.finite&&amplifiedRecall.finite&&balanceOK&&amplified.rms>=.08f&&amplified.rms>=designed.rms*5.5&&designed.peak*std::pow(10.f,outputDb/20.f)<.51f&&amplified.peak<=.881f&&amplifiedChord.peak<=.881f&&outputRecallError<1e-4f&&std::abs(ob->getValue()-1.f*oa->convertTo0to1(outputDb))<1e-6f;
+        outputReport<<i+1<<','<<designed.rms<<','<<amplified.rms<<','<<amplified.peak<<','<<amplifiedChord.peak<<','<<(outputDb+balanceDb)<<','<<outputRecallError<<','<<outputOK<<'\n';
         if(!outputOK){++failed;std::cerr<<"Factory output recovery failed: "<<i+1<<" RMS "<<amplified.rms<<" peak "<<amplified.peak<<" chord "<<amplifiedChord.peak<<" recall "<<outputRecallError<<'\n';}float designChord=0;bool chordFinite=true;
         if(i%10==0||i==269){auto chord=render(*a,4,.95f);designChord=chord.peak;chordFinite=chord.finite;}
         ga->setValueNotifyingHost(ga->getDefaultValue());auto raw=render(*a);

@@ -565,7 +565,7 @@ public:
    menu.addSectionHeader("Gain usine actif : "+juce::String(p.appliedFactoryGainDb.load(),1)+" dB");
    juce::PopupMenu general,acoustic;
    for(int i=0;i<7;++i){int db=i*6;general.addItem(i+1,juce::String("+")+juce::String(db)+" dB",true,std::abs(p.userOutputGain->load()-db)<.01f);acoustic.addItem(i+11,juce::String("+")+juce::String(db)+" dB",true,std::abs(p.acousticOutputGain->load()-db)<.01f);}
-   menu.addSubMenu("Compensation générale",general);
+   menu.addSubMenu(juce::String::fromUTF8("Compensation générale"),general);
    menu.addSubMenu("Compensation SFZ / OMNISOURCE",acoustic);
    if(p.multiOn.load()){
     menu.addSectionHeader(p.multi[0].gain.load()<=0.f?juce::String::fromUTF8("MULTI : partie 1 à volume nul"):!p.multiAudible(0)?juce::String::fromUTF8("MULTI : partie 1 muette / exclue"):juce::String("MULTI actif"));
