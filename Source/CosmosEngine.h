@@ -29,6 +29,7 @@ struct Layer {
     const SampleData* sample=nullptr;
     // Opt-in immutable bank pointers; caller pins banks until engine reset.
     std::array<const omnisource::LoadedInstrument*,oscillatorCount> acoustic{};
+    std::array<int,oscillatorCount> manualSwitch{}; // MIDI key + 1, zero follows MIDI
     FilterParams filter1{},filter2{1,8000,0,0};
     bool filterParallel=false;float filterMix=.5f,filterTrim=1.f;
     float filterKey=0,filterVelocity=0,filterDepth=0,filterAttack=.02f,filterDecay=.3f,filterSustain=.5f,filterRelease=.4f;
@@ -187,6 +188,7 @@ class Engine {
     // Fixed-size heap storage, allocated before audio processing.
     std::vector<PerformanceChannels> performanceSlots=std::vector<PerformanceChannels>(layers*oscillatorCount);
     std::array<const omnisource::LoadedInstrument*,layers*oscillatorCount> performanceBanks{};
+    std::array<int,layers*oscillatorCount> manualSwitches{};
     std::array<std::array<bool,128>,16> physicalKeys{};std::array<int,16> physicalKeyCount{};
     bool hasPerformance=false;
 
@@ -210,8 +212,11 @@ public:
         const int i=k*oscillatorCount+o;
         const auto* bank=patch.layer[k].acoustic[o];
         if(!bank||!bank->advanced||!patch.layer[k].enabled||patch.layer[k].osc[o].level<=0)bank=nullptr;
-        if(performanceBanks[i]!=bank){
-          performanceBanks[i]=bank;for(auto& ch:performanceSlots[i]){ch={};if(bank)ch.selectedSwitch=bank->switchDefault;}
+        const int requested=patch.layer[k].manualSwitch[o];
+        const int manual=bank&&requested>0&&bank->isSwitch(requested-1)?requested:0;
+        if(performanceBanks[i]!=bank||manualSwitches[i]!=manual){
+          manualSwitches[i]=manual;
+          performanceBanks[i]=bank;for(auto& ch:performanceSlots[i]){ch={};if(bank)ch.selectedSwitch=manual?manual-1:bank->switchDefault;}
         }
         hasPerformance|=bank!=nullptr;
       }
@@ -224,7 +229,7 @@ public:
       bool consumed=false;
       for(size_t i=0;i<performanceBanks.size();++i)if(auto* bank=performanceBanks[i];bank&&bank->isSwitch(note)){
         auto& state=performanceSlots[i][ch];
-        if(state.selectedSwitch!=note){state.selectedSwitch=note;state.sequence={};}
+        if(!manualSwitches[i]&&state.selectedSwitch!=note){state.selectedSwitch=note;state.sequence={};}
         consumed=true;
       }
       return consumed;

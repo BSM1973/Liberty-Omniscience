@@ -65,6 +65,12 @@ int main(){
   init();e->noteOn(0,60,1);render();e->noteOn(0,64,1);if(!near(render(),3*plain,1e-4))return 19;
   init();e->noteOn(0,60,1);render();e->noteOn(1,64,1);if(!near(render(),plain,1e-4))return 20;
   init();e->noteOn(0,60,1);render();e->noteOn(0,25,1);e->noteOn(0,64,1);if(!near(render(),plain,1e-4))return 21;
+  // Manual key 25 without MIDI, then key 24 despite a conflicting MIDI event.
+  layer.manualSwitch[0]=26;
+  init();e->noteOn(0,60,1);render();e->noteOn(0,64,1);if(!near(render(),plain,1e-4))return 31;
+  layer.manualSwitch[0]=25;
+  init();e->noteOn(0,60,1);render();e->noteOn(0,25,1);e->noteOn(0,64,1);if(!near(render(),3*plain,1e-4))return 32;
+  layer.manualSwitch[0]=0;
   init();e->noteOn(0,60,1);render();e->startBrowserPreview(61);e->stopBrowserPreview();e->noteOn(0,64,1);if(!near(render(),3*plain,1e-4))return 22;
   init();e->noteOn(0,60,1);render();e->allOff(0,true);e->noteOn(0,64,1);if(!near(render(),plain,1e-4))return 23;
  }

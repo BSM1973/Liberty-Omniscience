@@ -222,11 +222,25 @@ public:
   static const AcousticBank* missingAcoustic(){static const AcousticBank empty;return &empty;}
   void rememberOmnisource(int k,int o,const juce::String& path,juce::int64 checksum=-1){
     if(k<0||k>=4||o<0||o>=5)return;
-    std::lock_guard<std::mutex> lock(omnisourceRecallMutex);omnisourcePaths[k][o]=path;acousticChecksums[k][o]=checksum;
+    std::lock_guard<std::mutex> lock(omnisourceRecallMutex);norlChoice[k][o].store(0);omnisourcePaths[k][o]=path;acousticChecksums[k][o]=checksum;
     acousticSlots[k][o].store(path.isEmpty()?nullptr:missingAcoustic(),std::memory_order_release);
   }
   juce::String recalledOmnisource(int k,int o)const{if(k<0||k>=4||o<0||o>=5)return {};std::lock_guard<std::mutex> lock(omnisourceRecallMutex);return omnisourcePaths[k][o];}
-  void clearOmnisources(){std::lock_guard<std::mutex> lock(omnisourceRecallMutex);omnisourcePaths={};for(auto& row:acousticChecksums)row.fill(-1);for(auto& row:acousticSlots)for(auto& slot:row)slot.store(nullptr,std::memory_order_release);}
+  std::array<std::array<std::atomic<int>,5>,4> norlChoice{};
+  static bool isNorL(const AcousticBank* bank){
+    return bank && bank->switchLow==12 && bank->switchHigh==19 &&
+           bank->metadata.name=="NorL Vintage Liberty";
+  }
+  int norlSelection(int k,int o)const{
+    std::lock_guard<std::mutex> lock(omnisourceRecallMutex);
+    return isNorL(acousticSlots[k][o].load())?norlChoice[k][o].load():-1;
+  }
+  void selectNorL(int k,int o,int choice){
+    if(choice<0||choice>8)return;
+    std::lock_guard<std::mutex> lock(omnisourceRecallMutex);
+    if(isNorL(acousticSlots[k][o].load()))norlChoice[k][o].store(choice);
+  }
+  void clearOmnisources(){for(auto& row:norlChoice)for(auto& c:row)c.store(0);std::lock_guard<std::mutex> lock(omnisourceRecallMutex);omnisourcePaths={};for(auto& row:acousticChecksums)row.fill(-1);for(auto& row:acousticSlots)for(auto& slot:row)slot.store(nullptr,std::memory_order_release);}
   juce::String loadAcousticLocked(juce::String& targetPath,juce::int64& targetChecksum,std::atomic<const AcousticBank*>& targetSlot,const juce::File& file,juce::int64 expected,bool reuseGenerated=false){
     const auto path=file.getFullPathName();const auto size=file.getSize();const auto stamp=file.getLastModificationTime();
     if(!file.existsAsFile()||!path.endsWithIgnoreCase(".omnisource")||path.length()>4096||size<=0||size>juce::int64(cosmos::omnisource::protected_bank::maxFile))return juce::String::fromUTF8("Banque absente ou supérieure à 64 Gio.");
@@ -386,7 +400,9 @@ public:
   juce::String loadOmnisource(int k,int o,const juce::File& file,juce::int64 expected=-1,bool reuseGenerated=false){
     if(k<0||k>=4||o<0||o>=5)return "Oscillateur invalide."; 
     std::lock_guard<std::mutex> lock(omnisourceRecallMutex);
-    return loadAcousticLocked(omnisourcePaths[k][o],acousticChecksums[k][o],acousticSlots[k][o],file,expected,reuseGenerated);
+    auto error=loadAcousticLocked(omnisourcePaths[k][o],acousticChecksums[k][o],acousticSlots[k][o],file,expected,reuseGenerated);
+    if(error.isEmpty())norlChoice[k][o].store(0);
+    return error;
   }
   // Bank references are never reclaimed while a host callback can still own them.
   void reclaimAcousticAtQuiescence(){std::lock_guard<std::mutex> partLock(multiMutex);std::lock_guard<std::mutex> lock(omnisourceRecallMutex);
@@ -410,6 +426,7 @@ public:
       auto checksum=juce::int64(ref.getProperty("crc32",juce::int64(-1)));if(checksum<0||checksum>juce::int64(UINT32_MAX))checksum=-1;
       rememberOmnisource(k,o,path,checksum);
       if(juce::File::isAbsolutePath(path)){auto original=juce::File(path);if(original.existsAsFile())loadOmnisource(k,o,original,checksum);else if(checksum>=0){auto moved=libraryResolve(ref.getProperty("libraryRelative").toString(),checksum);if(moved!=juce::File{})loadOmnisource(k,o,moved,checksum);}}
+      selectNorL(k,o,int(ref.getProperty("norlChoice",0)));
     }
   }
   cosmos::Engine engine;
@@ -1172,7 +1189,11 @@ public:
       const auto& m=filterModParams[k];l.filter1.morph=m[0]->load();l.filter2.morph=m[1]->load();l.filterKey=m[2]->load();l.filterVelocity=m[3]->load();l.filterDepth=m[4]->load();l.filterAttack=m[5]->load();l.filterDecay=m[6]->load();l.filterSustain=m[7]->load();l.filterRelease=m[8]->load();
       for(int o=0;o<5;++o){
         const auto& q=oscillators[k][o];auto& v=l.osc[o];v.mode=cosmos::OscMode(int(q[0]->load()));v.wave=int(q[1]->load());v.level=q[2]->load();v.tune=q[3]->load();v.unison=int(q[4]->load());v.detune=q[5]->load();v.drift=q[6]->load();v.morph=q[7]->load();v.ratio=q[8]->load();v.depth=q[9]->load();v.drive=q[10]->load();v.sync=q[11]->load()>.5f;v.ring=q[12]->load()>.5f;v.acousticTrim=q[13]->load();v.acousticDynamics=q[14]->load();v.acousticExpression=q[15]->load();v.acousticVibrato=q[16]->load();v.acousticGlide=q[17]->load();
-        if(v.mode==cosmos::OscMode::sample)l.acoustic[o]=acousticSlots[k][o].load(std::memory_order_acquire);
+        if(v.mode==cosmos::OscMode::sample){
+          l.acoustic[o]=acousticSlots[k][o].load(std::memory_order_acquire);
+          const int choice=norlChoice[k][o].load();
+          l.manualSwitch[o]=choice?12+choice:0;
+        }
         v.tableSource=int(tableParams[k][o]->load());v.userTable=tables[k].load(std::memory_order_acquire);
         const auto& g=grainParams[k][o];auto& z=v.grain;
         z.size=g[0]->load();z.density=g[1]->load();z.position=g[2]->load();z.spread=g[3]->load();z.stretch=g[4]->load();z.pitchJitter=g[5]->load();z.blur=g[6]->load();z.loopStart=g[7]->load();z.loopEnd=g[8]->load();
@@ -1403,7 +1424,7 @@ public:
   void getStateInformation(juce::MemoryBlock& dest)override{
     auto tree=state.copyState();tree.setProperty("program",program.load(),nullptr);tree.setProperty("schema",41,nullptr);juce::String favPresets;for(auto& f:browserFavorites)favPresets+=f.load()?"1":"0";tree.setProperty("browserFavorites",favPresets,nullptr);juce::String favFX;for(auto& f:fxFav)favFX+=f.load()?"1":"0";tree.setProperty("fxFavorites",favFX,nullptr);{std::lock_guard<std::mutex> lock(snapshotMutex);if(auto old=tree.getChildWithName("COSMOS_SNAPSHOTS");old.isValid())tree.removeChild(old,nullptr);tree.addChild(snapshotBank.createCopy(),-1,nullptr);}auto tr=readTrajectory();juce::ValueTree geom("TRAJECTORY_GEOMETRY");geom.setProperty("closed",tr.closed,nullptr);geom.setProperty("curve",tr.curve,nullptr);for(int j=0;j<tr.count;++j){juce::ValueTree pt("P");pt.setProperty("x",tr.x[j],nullptr);pt.setProperty("y",tr.y[j],nullptr);geom.addChild(pt,-1,nullptr);}if(auto old=tree.getChildWithName("TRAJECTORY_GEOMETRY");old.isValid())tree.removeChild(old,nullptr);tree.addChild(geom,-1,nullptr);tree.setProperty("trajFactory",trajectoryFactory.load(),nullptr);tree.setProperty("trajClosed",trajectoryClosed.load(),nullptr);tree.setProperty("trajCurve",trajectoryCurve.load(),nullptr);juce::String fav;for(int j=0;j<50;++j)fav+=trajectoryFav[j].load()?"1":"0";tree.setProperty("trajFav",fav,nullptr);auto motion=readMotion();juce::ValueTree mt("NEXUS_MOTION");mt.setProperty("duration",motion.duration,nullptr);mt.setProperty("sync",motion.sync,nullptr);for(int j=0;j<motion.count;++j){juce::ValueTree point("P");point.setProperty("x",motion.x[j],nullptr);point.setProperty("y",motion.y[j],nullptr);mt.addChild(point,-1,nullptr);}if(auto old=tree.getChildWithName("NEXUS_MOTION");old.isValid())tree.removeChild(old,nullptr);tree.addChild(mt,-1,nullptr);
     {std::lock_guard<std::mutex> lock(sampleMutex);for(int k=0;k<4;++k){tree.setProperty(juce::Identifier("sample"+juce::String(k)),samplePaths[k],nullptr);tree.setProperty(juce::Identifier("table"+juce::String(k)),tablePaths[k],nullptr);}}
-    {std::lock_guard<std::mutex> lock(omnisourceRecallMutex);juce::ValueTree refs("OMNISOURCE_RECALL");for(int k=0;k<4;++k)for(int o=0;o<5;++o)if(omnisourcePaths[k][o].isNotEmpty()){juce::ValueTree ref("SOURCE");ref.setProperty("layer",k,nullptr);ref.setProperty("osc",o,nullptr);ref.setProperty("path",omnisourcePaths[k][o],nullptr);if(acousticChecksums[k][o]>=0){ref.setProperty("crc32",acousticChecksums[k][o],nullptr);auto relative=libraryRelative(omnisourcePaths[k][o]);if(relative.isNotEmpty())ref.setProperty("libraryRelative",relative,nullptr);}refs.addChild(ref,-1,nullptr);}if(auto old=tree.getChildWithName("OMNISOURCE_RECALL");old.isValid())tree.removeChild(old,nullptr);tree.addChild(refs,-1,nullptr);}
+    {std::lock_guard<std::mutex> lock(omnisourceRecallMutex);juce::ValueTree refs("OMNISOURCE_RECALL");for(int k=0;k<4;++k)for(int o=0;o<5;++o)if(omnisourcePaths[k][o].isNotEmpty()){juce::ValueTree ref("SOURCE");ref.setProperty("layer",k,nullptr);ref.setProperty("osc",o,nullptr);ref.setProperty("path",omnisourcePaths[k][o],nullptr);ref.setProperty("norlChoice",norlChoice[k][o].load(),nullptr);if(acousticChecksums[k][o]>=0){ref.setProperty("crc32",acousticChecksums[k][o],nullptr);auto relative=libraryRelative(omnisourcePaths[k][o]);if(relative.isNotEmpty())ref.setProperty("libraryRelative",relative,nullptr);}refs.addChild(ref,-1,nullptr);}if(auto old=tree.getChildWithName("OMNISOURCE_RECALL");old.isValid())tree.removeChild(old,nullptr);tree.addChild(refs,-1,nullptr);}
     {std::lock_guard<std::mutex> lock(multiMutex);saveMulti(tree);}if(auto xml=tree.createXml())copyXmlToBinary(*xml,dest);
   }
   void setStateInformation(const void* data,int size)override{

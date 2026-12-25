@@ -347,7 +347,7 @@ class StudioShell final : public juce::Component, private juce::ListBoxModel {
  std::array<juce::TextButton,5> oscButtons;
  std::array<juce::TextButton,8> lfoButtons;
  juce::TextButton sampleImport{"SOURCE AUDIO"},oscDetail{"OSC +"},grainDetail{"GRAINS +"},filterDetail{"FILTRES +"},modDetail{"MATRICE +"},envDetail{"ENV +"},nexusDetail{"NEXUS"};
- WavePreview sourcePreview;juce::Label sourceName;StudioLfoGraph lfoGraph;StudioAdsrGraph adsrGraph;FilterResponse miniFilter;std::array<juce::TextButton,5> moduleButtons;int module=0;juce::ComboBox grainSource,grainWindow;std::unique_ptr<CA> grainSourceAtt,grainWindowAtt;juce::ToggleButton grainFreeze{"Freeze"},grainReverse{"Reverse"},grainSync{"Tempo"};std::array<std::unique_ptr<BA>,3> grainFlagsAtt;int filterIndex=0;juce::TextButton filterSelect{"FILTRE A"};
+ WavePreview sourcePreview;juce::Label sourceName;juce::ComboBox norlMenu;int norlLayer=-1,norlOsc=-1;StudioLfoGraph lfoGraph;StudioAdsrGraph adsrGraph;FilterResponse miniFilter;std::array<juce::TextButton,5> moduleButtons;int module=0;juce::ComboBox grainSource,grainWindow;std::unique_ptr<CA> grainSourceAtt,grainWindowAtt;juce::ToggleButton grainFreeze{"Freeze"},grainReverse{"Reverse"},grainSync{"Tempo"};std::array<std::unique_ptr<BA>,3> grainFlagsAtt;int filterIndex=0;juce::TextButton filterSelect{"FILTRE A"};
  std::array<juce::Slider,7> layerKnob; // tune, volume, pan, cutoff, resonance, saturation, key tracking
  std::array<juce::Slider,4> adsr,oscKnob;
  std::array<juce::Slider,2> lfoKnob;
@@ -595,6 +595,18 @@ public:
   const char* modules[]={"WAVE","UNISON","FM","RING MOD","GRAINS"};for(int j=0;j<5;++j)button(layerPage,moduleButtons[j],modules[j],[this,j]{module=j;bindModule();});
   box(layerPage,grainSource,{"Sample personnel","Cosmic Analog","Metal Resonance","Nebula Noise","Crystal Bell"});box(layerPage,grainWindow,{"Hann","Triangle",juce::String::fromUTF8("Trapèze")});add(layerPage,grainFreeze);add(layerPage,grainReverse);add(layerPage,grainSync);
   sourcePreview.onLoopEdit=[this](int handle,float q,bool begin,bool end){auto* par=p.state.getParameter(oid(layer,osc,handle==1?"gStart":"gEnd"));if(!par)return;auto z=p.patch().layer[layer].osc[osc].grain;float v=handle==1?juce::jlimit(0.f,std::max(0.f,z.loopEnd-.001f),q):juce::jlimit(std::min(1.f,z.loopStart+.001f),1.f,q);if(begin)par->beginChangeGesture();par->setValueNotifyingHost(par->convertTo0to1(v));if(end)par->endChangeGesture();};sourceName.setJustificationType(juce::Justification::centred);sourceName.setColour(juce::Label::textColourId,accent());add(layerPage,sourceName);
+  for(int n=1;n<=8;++n)norlMenu.addItem(juce::String("NorL Vintage Liberty 00")+juce::String(n),n);
+  norlMenu.addSeparator();
+  norlMenu.addItem("NorL Vintage Liberty - MIDI",9);
+  norlMenu.setTooltip(juce::String::fromUTF8("Choisir un son ou suivre les notes MIDI 12 à 19"));
+  norlMenu.onChange=[this]{
+    const int id=norlMenu.getSelectedId();
+    if(id>0&&layer==norlLayer&&osc==norlOsc){
+      p.selectNorL(layer,osc,id==9?0:id);
+      p.updateHostDisplay(juce::AudioProcessorListener::ChangeDetails().withNonParameterStateChanged(true));
+    }
+  };
+  layerPage.addChildComponent(norlMenu);
   button(layerPage,sampleImport,"SOURCES...",[this]{if(importAudio)importAudio(layer,osc);});
   button(layerPage,oscDetail,"OSC +",[this]{if(openAdvanced)openAdvanced(1,layer,osc);});
   button(layerPage,grainDetail,"GRAINS +",[this]{if(openAdvanced)openAdvanced(2,layer,osc);});
@@ -633,6 +645,14 @@ public:
    std::array<float,16> positions{};for(int i=0;i<16;++i)positions[i]=p.grainView[layer][osc][i].load(std::memory_order_relaxed);
    sourcePreview.update(o,waveform.points,waveform.available,positions,selectedBank,p.engine.acousticPeak(layer,osc));bool audio=o.mode==cosmos::OscMode::sample||o.mode==cosmos::OscMode::granular;sourceArt.setVisible(audio);sourcePreview.setBounds(audio?juce::Rectangle<int>(535,407,333,37):juce::Rectangle<int>(535,305,333,139));if(!selectedBank&&audio)sourceArt.set(o.mode==cosmos::OscMode::granular&&o.grain.source?10+o.grain.source:15,0,o.mode==cosmos::OscMode::granular&&o.grain.source?juce::String{}:p.sampleArtworkPath(layer));
    juce::String title=oscModeBox.getText();if(o.mode==cosmos::OscMode::sample||o.mode==cosmos::OscMode::granular)title=o.mode==cosmos::OscMode::sample&&l.acoustic[osc]?p.omnisourceName(layer,osc):o.grain.source&&o.mode==cosmos::OscMode::granular?juce::String("Source granulaire d'usine"):p.sampleName(layer);else if(o.mode==cosmos::OscMode::wavetable)title=o.tableSource==2?p.tableName(layer):juce::String(juce::String::fromUTF8("Wavetable • "))+oscWaveBox.getText();else title+=juce::String::fromUTF8(" • ")+oscWaveBox.getText();sourceName.setText(title,juce::dontSendNotification);
+   const int choice=selectedBank?p.norlSelection(layer,osc):-1;
+   if(layer!=norlLayer||osc!=norlOsc||choice<0){
+     if(norlMenu.isPopupActive())norlMenu.hidePopup();
+     norlLayer=layer;norlOsc=osc;
+   }
+   sourceName.setVisible(choice<0);
+   norlMenu.setVisible(choice>=0);
+   if(choice>=0&&!norlMenu.isPopupActive())norlMenu.setSelectedId(choice?choice:9,juce::dontSendNotification);
   }
   if(page==2){p.studioSpectrumBank.store(rack*2+bank);for(int j=0;j<4;++j){refreshRackRow(j);int slot=bank*4+j,t=rows[j].displayedType;const auto& z=patch.fx[rack].slots[slot];juce::String readout;float a=z.a;double bpm=p.studioTempo.load();if(t>=49&&t<=63)readout=juce::String(cosmos::delaySeconds(a,z.sync,bpm)*1000,0)+" ms (cible)";else if(t>=64&&t<=78)readout="RT60 cible "+juce::String(std::clamp(.25f*std::exp2(5*a)*cosmos::reverbProfiles[t-64].decay,.12f,24.f),2)+" s";else if(cosmos::creativeSpectral(t))readout="FFT "+juce::String(cosmos::fftSize(z.fftQuality));else if(t>=19&&t<=28)readout="FIR "+juce::String(1<<z.quality)+"x";else if(signatureModulation(t))readout=juce::String(cosmos::modulationHz(a,z.sync,bpm),2)+" Hz";else readout=juce::String::fromUTF8(studioFxFace(t).family);std::array<float,24> spec{};if(cosmos::creativeSpectral(t))for(int b=0;b<24;++b)spec[b]=p.studioSpectrum[rack][slot][b].load(std::memory_order_relaxed);rows[j].meter.update(t,z.enabled,p.fxPeakView[rack][slot].load(),p.fxReductionView[rack][slot].load(),readout,spec,p.fxPhaseView[rack][slot].load(),p.fxCorrView[rack][slot].load());}repaint(280,240,908,444);}else p.studioSpectrumBank.store(-1);
  }
@@ -668,7 +688,7 @@ public:
   modDetail.setBounds(289,651,220,25);
   for(int j=0;j<5;++j)oscButtons[j].setBounds(535+67*j,233,65,27);
   oscModeBox.setBounds(535,268,166,30);oscWaveBox.setBounds(706,268,162,30);sourcePreview.setBounds(535,305,333,139);sourceArt.setBounds(535,305,333,98);sourceArt.setVisible(false);
-  sourceName.setBounds(535,449,333,21);for(int j=0;j<5;++j)moduleButtons[j].setBounds(535+67*j,475,65,28);sampleImport.setBounds(535,645,105,28);oscDetail.setBounds(644,645,108,28);grainDetail.setBounds(756,645,112,28);
+  sourceName.setBounds(535,449,333,21);norlMenu.setBounds(535,447,333,25);for(int j=0;j<5;++j)moduleButtons[j].setBounds(535+67*j,475,65,28);sampleImport.setBounds(535,645,105,28);oscDetail.setBounds(644,645,108,28);grainDetail.setBounds(756,645,112,28);
   for(int j=0;j<4;++j)oscKnob[j].setBounds(537+85*j,528,75,76);
   hardSync.setBounds(538,610,91,27);ringMod.setBounds(637,610,91,27);grainSource.setBounds(535,607,134,28);grainWindow.setBounds(673,607,70,28);grainFreeze.setBounds(747,607,60,28);grainReverse.setBounds(810,607,60,28);grainSync.setBounds(644,645,108,28);
   filterSelect.setBounds(894,239,77,29);filterBox.setBounds(976,239,204,29);miniFilter.setBounds(894,273,286,62);for(int j=0;j<4;++j)layerKnob[j+3].setBounds(893+73*j,354,70,62);
