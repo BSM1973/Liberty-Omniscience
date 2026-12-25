@@ -67,6 +67,7 @@ inline bool importSfz(const std::filesystem::path& source,std::ostream& out,
    if(r.hasEnvelope)mapping<<" ampeg_attack="<<r.attack<<" ampeg_decay="<<r.decay<<" ampeg_sustain="<<r.sustain<<" ampeg_release="<<r.release<<" ampeg_attack_shape="<<r.attackShape;
    if(r.velAttack!=0)mapping<<" ampeg_vel2attack="<<r.velAttack;
    if(r.hasCcFade()){mapping<<" xf_cccurve="<<(r.ccPower?"power":"gain");const char* edges[]={"xfin_locc1","xfin_hicc1","xfout_locc1","xfout_hicc1"};for(unsigned i=0;i<4;++i)if(r.ccFade[i]!=255)mapping<<" "<<edges[i]<<"="<<int(r.ccFade[i]);}
+   if(r.hasVelFade()){mapping<<" xf_velcurve="<<(r.velPower?"power":"gain");const char* edges[]={"xfin_lovel","xfin_hivel","xfout_lovel","xfout_hivel"};for(unsigned i=0;i<4;++i)if(r.velFade[i]!=255)mapping<<" "<<edges[i]<<"="<<int(r.velFade[i]);}
    if(r.hasVeltrack())mapping<<" amp_veltrack="<<r.ampVeltrack;
    if(r.hasCurve)for(int v=1;v<=127;++v)mapping<<" amp_velcurve_"<<v<<"="<<r.velocityCurve[v];
    mapping<<"\n";

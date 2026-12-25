@@ -37,4 +37,4 @@ if __name__ == "__main__":
         verify(args.report)
     else:
         for platform in ("macOS ARM64", "Windows x64"):
-            verify(args.directory / f"Omniscience-v1.4.1-RC1-lossless-{platform}" / "omnisource-lossless.csv")
+            verify(args.directory / f"Omniscience-v1.4.2-RC1-lossless-{platform}" / "omnisource-lossless.csv")

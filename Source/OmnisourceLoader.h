@@ -70,6 +70,37 @@ inline bool attackPreview(const LoadedInstrument& bank,std::span<float> points){
  if(peak>0.f)for(auto& x:points)x/=peak; // visual only; never alters sample gain
  return true;
 }
+// Control/UI thread only. Measure only the mandatory attack page (up to 4096 frames) of the representative
+// attack, including authored region volume, before instrument trim/DSP.
+// Never request disk pages or normalize the underlying PCM.
+struct AcousticGainMeasurement {bool available=false;float rmsDb=0,peakDb=0,trimDb=0;uint64_t frames=0;};
+inline AcousticGainMeasurement measureAcousticGain(const LoadedInstrument& bank){
+ AcousticGainMeasurement m;
+ const auto chosen=representativeRegion(bank);
+ if(chosen==bank.regions.size())return m;
+ const auto& r=bank.regions[chosen];const auto v=bank.samples[bank.regionSamples[chosen]].view();
+ if(!validSample(v)||r.offset>=v.frames())return m;
+ const auto end=std::min(v.frames(),r.end==unspecifiedFrame?v.frames():r.end+1);
+ if(end<=r.offset)return m;
+ const auto count=std::min<uint64_t>(end-r.offset,streamPageFrames-r.offset%streamPageFrames);
+ double sum=0,peak=0;uint64_t frames=0;
+ for(;frames<count;++frames){
+  const auto at=r.offset+frames;const float* pcm=nullptr;
+  if(v.stream){
+   auto it=v.stream->residentPage(at/streamPageFrames);
+   if(it==v.stream->resident.end()||it->first!=at/streamPageFrames||(at%streamPageFrames)>=it->second.size()/v.channels)break;
+   pcm=it->second.data()+(at%streamPageFrames)*v.channels;
+  }else pcm=v.pcm.data()+at*v.channels;
+  for(unsigned ch=0;ch<v.channels;++ch){const double x=pcm[ch];if(!std::isfinite(x))return m;sum+=x*x;peak=std::max(peak,std::abs(x));}
+ }
+ if(frames<256||sum<=0||peak<=0)return m;
+ const double rmsDb=10*std::log10(sum/double(frames*v.channels))+r.volume;
+ const double peakDb=20*std::log10(peak)+r.volume;
+ if(!std::isfinite(rmsDb)||!std::isfinite(peakDb)||rmsDb< -80)return m;
+ const double trim=std::min(-24-rmsDb,-6-peakDb);
+ m={true,float(rmsDb),float(peakDb),float(std::clamp(std::floor(trim*10)/10,-18.,18.)),frames};
+ return m;
+}
 inline bool prepareMidiLookup(LoadedInstrument& bank);
 // Control thread only. Canonical mapping references are decimal resource IDs + .wav.
 // Keep the instrument immutable and alive while voices reference its PCM.

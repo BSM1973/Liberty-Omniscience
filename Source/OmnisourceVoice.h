@@ -41,6 +41,7 @@ struct MultisampleVoice {
   gain=std::pow(10.,region.volume/20.)*region.velocityAmplitude(velocity);
   // The host synth already multiplies every layer by note velocity. Only
   // explicit SFZ tracking replaces that legacy factor; other regions are unchanged.
+  if(region.hasVelFade())gain*=region.velocityFadeAmplitude(velocity);
   if(region.hasVeltrack())gain/=std::clamp(outerVelocity,1./127.,1.);
   panL=1.-std::max(0.,region.pan/100.);panR=1.+std::min(0.,region.pan/100.);
   bendUp=region.bendUp;bendDown=region.bendDown;
