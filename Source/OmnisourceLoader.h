@@ -74,24 +74,27 @@ inline bool attackPreview(const LoadedInstrument& bank,std::span<float> points){
 // attack, including authored region volume, before instrument trim/DSP.
 // Never request disk pages or normalize the underlying PCM.
 struct AcousticGainMeasurement {bool available=false;float rmsDb=0,peakDb=0,trimDb=0;uint64_t frames=0;};
-inline AcousticGainMeasurement measureAcousticGain(const LoadedInstrument& bank){
+inline AcousticGainMeasurement measureAcousticRegion(const LoadedInstrument& bank,size_t chosen){
  AcousticGainMeasurement m;
- const auto chosen=representativeRegion(bank);
- if(chosen==bank.regions.size())return m;
+ if(chosen>=bank.regions.size()||chosen>=bank.regionSamples.size()||bank.regionSamples[chosen]>=bank.samples.size())return m;
  const auto& r=bank.regions[chosen];const auto v=bank.samples[bank.regionSamples[chosen]].view();
  if(!validSample(v)||r.offset>=v.frames())return m;
  const auto end=std::min(v.frames(),r.end==unspecifiedFrame?v.frames():r.end+1);
  if(end<=r.offset)return m;
- const auto count=std::min<uint64_t>(end-r.offset,streamPageFrames-r.offset%streamPageFrames);
- double sum=0,peak=0;uint64_t frames=0;
- for(;frames<count;++frames){
-  const auto at=r.offset+frames;const float* pcm=nullptr;
-  if(v.stream){
-   auto it=v.stream->residentPage(at/streamPageFrames);
-   if(it==v.stream->resident.end()||it->first!=at/streamPageFrames||(at%streamPageFrames)>=it->second.size()/v.channels)break;
-   pcm=it->second.data()+(at%streamPageFrames)*v.channels;
-  }else pcm=v.pcm.data()+at*v.channels;
-  for(unsigned ch=0;ch<v.channels;++ch){const double x=pcm[ch];if(!std::isfinite(x))return m;sum+=x*x;peak=std::max(peak,std::abs(x));}
+ auto frames=std::min<uint64_t>(end-r.offset,streamPageFrames-r.offset%streamPageFrames);
+ const float* pcm=nullptr;
+ // The measurement cannot cross this page; resolve the pinned page once,
+ // rather than searching its resident index for every frame.
+ if(v.stream){
+  const auto page=r.offset/streamPageFrames,offset=r.offset%streamPageFrames;
+  const auto it=v.stream->residentPage(page);
+  if(it==v.stream->resident.end()||it->first!=page||offset>=it->second.size()/v.channels)return m;
+  frames=std::min<uint64_t>(frames,it->second.size()/v.channels-offset);
+  pcm=it->second.data()+offset*v.channels;
+ }else pcm=v.pcm.data()+r.offset*v.channels;
+ double sum=0,peak=0;
+ for(uint64_t f=0;f<frames;++f){
+  for(unsigned ch=0;ch<v.channels;++ch){const double x=pcm[f*v.channels+ch];if(!std::isfinite(x))return m;sum+=x*x;peak=std::max(peak,std::abs(x));}
  }
  if(frames<256||sum<=0||peak<=0)return m;
  const double rmsDb=10*std::log10(sum/double(frames*v.channels))+r.volume;
@@ -100,6 +103,49 @@ inline AcousticGainMeasurement measureAcousticGain(const LoadedInstrument& bank)
  const double trim=std::min(-24-rmsDb,-6-peakDb);
  m={true,float(rmsDb),float(peakDb),float(std::clamp(std::floor(trim*10)/10,-18.,18.)),frames};
  return m;
+}
+inline AcousticGainMeasurement measureAcousticGain(const LoadedInstrument& bank){
+ return measureAcousticRegion(bank,representativeRegion(bank));
+}
+// Optional control-side shared trim: sample at most 32 evenly spaced attack zones,
+// never read disk, allocate memory, alter PCM or change articulation/velocity ratios.
+// This is an attack estimate, not LUFS, an all-zone peak bound or final mix level.
+struct AcousticLoudnessProfile {
+ bool available=false;size_t eligible=0,attempted=0,measured=0;
+ float medianDb=0,minDb=0,maxDb=0,peakDb=0,trimDb=0;
+};
+inline AcousticLoudnessProfile measureAcousticLoudness(const LoadedInstrument& bank,int selectedSwitch=-1){
+ AcousticLoudnessProfile p;
+ if(bank.regions.size()>4096)return p;
+ auto eligible=[&](size_t i){
+  const auto& r=bank.regions[i];
+  return r.trigger==Trigger::attack && (selectedSwitch<0||r.switchLast<0||r.switchLast==selectedSwitch)
+   && i<bank.regionSamples.size()&&bank.regionSamples[i]<bank.samples.size();
+ };
+ for(size_t i=0;i<bank.regions.size();++i)if(eligible(i))++p.eligible;
+ if(!p.eligible)return p;
+ constexpr size_t limit=32;
+ const size_t count=std::min(limit,p.eligible);
+ std::array<float,limit> rms{};
+ size_t ordinal=0;
+ p.peakDb=-std::numeric_limits<float>::infinity();
+ for(size_t i=0;i<bank.regions.size()&&p.attempted<count;++i){
+  if(!eligible(i))continue;
+  const size_t target=count==1?0:p.attempted*(p.eligible-1)/(count-1);
+  if(ordinal++!=target)continue;
+  ++p.attempted;
+  const auto m=measureAcousticRegion(bank,i);
+  if(!m.available)continue;
+  rms[p.measured++]=m.rmsDb;p.peakDb=std::max(p.peakDb,m.peakDb);
+ }
+ // No confident recommendation when the majority of sampled attacks are unavailable.
+ if(!p.measured||p.measured*2<p.attempted)return p;
+ std::sort(rms.begin(),rms.begin()+p.measured);
+ p.minDb=rms[0];p.maxDb=rms[p.measured-1];
+ p.medianDb=(rms[(p.measured-1)/2]+rms[p.measured/2])*.5f;
+ const double trim=std::min(-24.-p.medianDb,-6.-p.peakDb);
+ p.trimDb=float(std::clamp(std::floor(trim*10)/10,-18.,18.));
+ p.available=true;return p;
 }
 inline bool prepareMidiLookup(LoadedInstrument& bank);
 // Control thread only. Canonical mapping references are decimal resource IDs + .wav.

@@ -535,6 +535,15 @@ public:
     else if(auto* v=multi[j].voice.get())bank=v->acousticSlots[k][o].load(std::memory_order_acquire);
     return bank&&bank!=missingAcoustic()?cosmos::omnisource::measureAcousticGain(*bank):cosmos::omnisource::AcousticGainMeasurement{};
   }
+  cosmos::omnisource::AcousticLoudnessProfile multiAcousticLoudness(int j,int k,int o)const{
+    if(j<0||j>=8||k<0||k>=4||o<0||o>=5)return {};
+    std::lock_guard<std::mutex> partLock(multiMutex);
+    std::lock_guard<std::mutex> cacheLock(omnisourceRecallMutex);
+    const AcousticBank* bank=nullptr;
+    if(j==0)bank=acousticSlots[k][o].load(std::memory_order_acquire);
+    else if(auto* v=multi[j].voice.get())bank=v->acousticSlots[k][o].load(std::memory_order_acquire);
+    return bank&&bank!=missingAcoustic()?cosmos::omnisource::measureAcousticLoudness(*bank):cosmos::omnisource::AcousticLoudnessProfile{};
+  }
   double multiRate=48000.;int multiCapacity=0;bool multiWasOn=false;int multiLastChannel=0;const bool factoryOnly;
   static BusesProperties makeBuses(bool single){auto b=BusesProperties().withOutput("Output",juce::AudioChannelSet::stereo(),true);if(!single)for(int j=1;j<8;++j)b=b.withOutput("Part "+juce::String(j+1),juce::AudioChannelSet::stereo(),false);return b;}
   static constexpr const char* multiLayerKeys[]={"enabled","gain","pan","tune","cutoff","attack","decay","sustain","release"};
@@ -1950,6 +1959,13 @@ static void addAcousticPerformanceMenu(juce::PopupMenu& menu,Processor& p,int j,
     performance.addItem(160,juce::String::fromUTF8("Calibrer l’attaque : ")+juce::String(measurement.trimDb,1)+" dB");
     performance.addItem(161,"RMS "+juce::String(measurement.rmsDb,1)+" / "+juce::String::fromUTF8("crête ")+juce::String(measurement.peakDb,1)+" dBFS",false);
   }else performance.addItem(161,juce::String::fromUTF8("Calibration : attaque non mesurable"),false);
+  const auto profile=p.multiAcousticLoudness(j,k,o);
+  if(profile.available){
+    performance.addItem(162,juce::String::fromUTF8("Équilibrer la banque : ")+juce::String(profile.trimDb,1)+" dB");
+    performance.addItem(163,"RMS "+juce::String(profile.minDb,1)+" / "+juce::String(profile.maxDb,1)+" dBFS",false);
+    performance.addItem(164,juce::String(int(profile.measured))+"/"+juce::String(int(profile.eligible))+juce::String::fromUTF8(" zones mesurées — gain commun"),false);
+    performance.addItem(165,juce::String::fromUTF8("Médiane ")+juce::String(profile.medianDb,1)+juce::String::fromUTF8(" / crête ")+juce::String(profile.peakDb,1)+" dBFS",false);
+  }else performance.addItem(164,juce::String::fromUTF8("Équilibrage : mesure insuffisante"),false);
   choices(28,100,"Gain acoustique",{-18,-15,-12,-9,-6,-3,0,3,6,9,12,15,18}," dB");
   choices(29,120,"Réponse dynamique",{-1,-.5f,0,.5f,1},"");
   choices(30,130,"Expression CC11 (0 = désactivée)",{0,.25f,.5f,.75f,1},"");
@@ -1959,6 +1975,7 @@ static void addAcousticPerformanceMenu(juce::PopupMenu& menu,Processor& p,int j,
 }
 static bool applyAcousticPerformanceMenu(int choice,Processor& p,int j,int k,int o){
   if(choice==160){const auto m=p.multiAcousticMeasurement(j,k,o);if(m.available)p.writeMultiOsc(j,k,o,28,m.trimDb);}
+  else if(choice==162){const auto m=p.multiAcousticLoudness(j,k,o);if(m.available)p.writeMultiOsc(j,k,o,28,m.trimDb);}
   else if(choice>=100&&choice<113)p.writeMultiOsc(j,k,o,28,float(-18+(choice-100)*3));
   else if(choice>=120&&choice<125)p.writeMultiOsc(j,k,o,29,float(choice-122)*.5f);
   else if(choice>=130&&choice<135)p.writeMultiOsc(j,k,o,30,float(choice-130)*.25f);
@@ -2610,6 +2627,8 @@ bool cosmosTestNativeOmnisource(juce::AudioProcessor& source,juce::AudioProcesso
   {const auto m=a.multiAcousticMeasurement(0,0,2);const auto old=a.readMultiOsc(0,0,2,28);
    nativeCheck(m.available&&!a.multiAcousticMeasurement(0,0,0).available,"acoustic calibration measurement");
    nativeCheck(applyAcousticPerformanceMenu(160,a,0,0,2)&&std::abs(a.readMultiOsc(0,0,2,28)-m.trimDb)<.001f,"acoustic calibration menu");
+   const auto profile=a.multiAcousticLoudness(0,0,2);
+   nativeCheck(profile.available&&profile.measured>0&&applyAcousticPerformanceMenu(162,a,0,0,2)&&std::abs(a.readMultiOsc(0,0,2,28)-profile.trimDb)<.001f,"acoustic calibration menu shared loudness");
    a.writeMultiOsc(0,0,2,28,old);}
 
   for(int k=1;k<4;++k){const auto duplicate=folder.getChildFile("Duplicate-"+juce::String(k)+".omnisource");
@@ -2721,6 +2740,8 @@ bool cosmosTestNativeOmnisource(juce::AudioProcessor& source,juce::AudioProcesso
   }
   {const int j=7,k=j%4,o=(j+2)%5;const auto m=a.multiAcousticMeasurement(j,k,o);const auto old=a.readMultiOsc(j,k,o,28);
    nativeCheck(m.available&&applyAcousticPerformanceMenu(160,a,j,k,o)&&std::abs(a.readMultiOsc(j,k,o,28)-m.trimDb)<.001f,"MULTI acoustic calibration menu");
+   const auto profile=a.multiAcousticLoudness(j,k,o);
+   nativeCheck(profile.available&&profile.measured>0&&applyAcousticPerformanceMenu(162,a,j,k,o)&&std::abs(a.readMultiOsc(j,k,o,28)-profile.trimDb)<.001f,"MULTI acoustic calibration menu shared loudness");
    a.writeMultiOsc(j,k,o,28,old);}
   std::cout<<"OMNISOURCE MULTI assignment/cache: "<<(ok&&a.acousticCache.size()==2?"passed":"FAILED")<<std::endl;
   ok&=a.acousticCache.size()==2;
